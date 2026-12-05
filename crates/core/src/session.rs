@@ -3,7 +3,7 @@
 
 use crate::encoding::TextEncoding;
 use crate::eol::Eol;
-use crate::fileio::write_bytes_atomic;
+use crate::fileio::{restrict_dir_to_user, write_private_atomic};
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -75,6 +75,9 @@ impl SessionStore {
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(dir.join("buffers"))?;
+        // The buffers hold the text of unsaved tabs, in plain text: only the current user may get at them.
+        restrict_dir_to_user(&dir, false)?;
+        restrict_dir_to_user(&dir.join("buffers"), true)?;
         Ok(Self { dir })
     }
 
@@ -91,7 +94,7 @@ impl SessionStore {
 
     /// Stores the content of one unsaved tab.
     pub fn write_buffer(&self, id: &str, text: &str) -> Result<()> {
-        write_bytes_atomic(&self.buffer_path(id)?, text.as_bytes())
+        write_private_atomic(&self.buffer_path(id)?, text.as_bytes())
     }
 
     pub fn read_buffer(&self, id: &str) -> Result<Option<String>> {
@@ -113,7 +116,7 @@ impl SessionStore {
     /// Writes tab metadata and removes buffers that no tab refers to any more.
     pub fn write_meta(&self, meta: &SessionMeta) -> Result<()> {
         let json = serde_json::to_vec_pretty(meta)?;
-        write_bytes_atomic(&self.dir.join("session.json"), &json)?;
+        write_private_atomic(&self.dir.join("session.json"), &json)?;
         let keep: std::collections::HashSet<&str> =
             meta.tabs.iter().map(|t| t.id.as_str()).collect();
         for entry in std::fs::read_dir(self.dir.join("buffers"))? {
@@ -168,7 +171,7 @@ impl SessionStore {
             return Err(Error::Msg(format!("invalid document name: {name}")));
         }
         serde_json::from_str::<serde_json::Value>(json)?;
-        write_bytes_atomic(&self.dir.join(format!("{name}.json")), json.as_bytes())
+        write_private_atomic(&self.dir.join(format!("{name}.json")), json.as_bytes())
     }
 }
 
@@ -322,6 +325,46 @@ mod tests {
         })
         .unwrap();
         assert_eq!(s.load().tabs[0].meta.bookmarks, vec![2, 40]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_session_folder_and_its_files_are_for_the_current_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("data");
+        let s = SessionStore::new(&root).unwrap();
+        s.write_buffer("t1", "private draft").unwrap();
+        s.write_doc("bookmarks", "{}").unwrap();
+        s.write_meta(&SessionMeta {
+            tabs: vec![tab("t1", None, true)],
+            active: Some("t1".into()),
+        })
+        .unwrap();
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&root.join("buffers")), 0o700);
+        assert_eq!(mode(&root.join("buffers").join("t1.txt")), 0o600);
+        assert_eq!(mode(&root.join("session.json")), 0o600);
+        assert_eq!(mode(&root.join("bookmarks.json")), 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn buffers_from_an_older_version_are_narrowed_at_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let buffers = dir.path().join("buffers");
+        std::fs::create_dir_all(&buffers).unwrap();
+        let old = buffers.join("t1.txt");
+        std::fs::write(&old, "from 0.4.0").unwrap();
+        std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&buffers, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&buffers), 0o700);
+        assert_eq!(mode(&old), 0o600);
+        assert_eq!(s.read_buffer("t1").unwrap().as_deref(), Some("from 0.4.0"));
     }
 
     #[test]

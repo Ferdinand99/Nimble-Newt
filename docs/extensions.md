@@ -219,6 +219,21 @@ clocks, the worker bootstrap answers the heartbeat, removes the network APIs and
 - Installed extensions live in `<app data>/extensions/<id>/`. The Rust side installs from a folder or a `.nnext` zip:
   it extracts into a temporary folder with strict limits (no `..`, no absolute paths, no symlinks, no more than 200 files,
   5 MB), validates the manifest, then moves it into place (replacing an older version of the same id).
+- **What was reviewed is what is installed (NN-07).** Reviewing a package (`ext_inspect`) unpacks it into a temporary
+  folder and returns the manifest together with a SHA-256 hash over the path and content of every file. The install
+  unpacks the package again (it may have changed on disk since) and is refused unless both the manifest and the hash
+  are exactly what the user was shown, so a script swapped between the review and the install is caught, not only a
+  changed manifest. There is no trustworthy source of an *expected* hash for a package the user picked from disk (no
+  store, no signature), so this is a check against change, not against a malicious author: whoever hands out the
+  package still decides what it contains, and the consent dialog is the only judgement of that.
+- **Installed files are checked when the extension starts (NN-07).** The hash of the installed package is written to
+  `.install.json` in the extension's folder. Before the extension's script is read, the folder is hashed again (the
+  two files the app keeps itself, `.storage.json` and `.install.json`, are not part of it) and the extension is
+  refused if a file was changed, added or replaced by a link since the install; this includes a hand-edited
+  `manifest.json` that adds permissions. Extensions installed by an older version have no record yet and get one the
+  first time they start (trust on first use). The record is a guard against corruption and against edits of single
+  files; it is not a defence against something that can write to the whole app data folder, which can rewrite the
+  record as well. The user fixes a refused extension by installing it again from its package.
 - **Updates in v1 are manual** (install the newer package over the old one; the version must be higher). Consent is asked
   again when the new version requests more permissions.
 - Built-in examples ship with the app (not on disk) and use the same sandbox and API.

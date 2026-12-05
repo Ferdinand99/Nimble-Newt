@@ -670,7 +670,7 @@ fn ext_install_path(
     store: &nimble_core::extensions::ExtensionStore,
     path: &str,
     allow_same: bool,
-    expected: &nimble_core::extensions::Manifest,
+    expected: &nimble_core::extensions::Inspected,
 ) -> nimble_core::Result<nimble_core::extensions::Manifest> {
     let p = std::path::Path::new(path);
     if p.is_dir() {
@@ -803,7 +803,7 @@ async fn ext_list(
 async fn ext_inspect(
     store: State<'_, nimble_core::extensions::ExtensionStore>,
     path: String,
-) -> CmdResult<nimble_core::extensions::Manifest> {
+) -> CmdResult<nimble_core::extensions::Inspected> {
     let store = store.inner().clone();
     blocking(move || {
         store
@@ -813,14 +813,14 @@ async fn ext_inspect(
     .await?
 }
 
-/// `expected` is the manifest the user approved after `ext_inspect`; the install is refused if the package
-/// no longer has exactly that manifest.
+/// `expected` is what `ext_inspect` returned and the user approved (the manifest and a hash of every file); the
+/// install is refused if the package no longer has exactly that manifest and those files.
 #[tauri::command]
 async fn ext_install(
     store: State<'_, nimble_core::extensions::ExtensionStore>,
     path: String,
     allow_same: bool,
-    expected: nimble_core::extensions::Manifest,
+    expected: nimble_core::extensions::Inspected,
 ) -> CmdResult<nimble_core::extensions::Manifest> {
     let store = store.inner().clone();
     blocking(move || ext_install_path(&store, &path, allow_same, &expected).map_err(err)).await?
@@ -908,7 +908,8 @@ fn set_extension_menu(
 
 /// Called by the frontend once the first tab is painted. Records cold-start time
 /// (process `run()` to usable window) plus the part spent in the page (`frontend_ms`).
-/// With `NIMBLE_STARTUP_REPORT=<file>` it writes the numbers there and quits.
+/// In a build with the `test-hooks` feature, `NIMBLE_STARTUP_REPORT=<file>` writes the numbers there and quits;
+/// a normal build has no such code. The answer tells the page whether to run the extension self-test.
 #[tauri::command]
 fn app_ready(app: AppHandle, frontend_ms: f64, stages: serde_json::Value) -> bool {
     let ms = START
@@ -918,31 +919,48 @@ fn app_ready(app: AppHandle, frontend_ms: f64, stages: serde_json::Value) -> boo
     eprintln!(
         "nimble-newt: ready in {ms:.0} ms (page load to ready: {frontend_ms:.0} ms) {stages}"
     );
-    // With `NIMBLE_EXT_SELFTEST=<file>` the page runs the built-in Word Count extension and reports back through
-    // `selftest_done`, so CI can prove extensions work in a release build; the start-up report waits for that.
-    let selftest = std::env::var_os("NIMBLE_EXT_SELFTEST").is_some();
-    if let (false, Ok(path)) = (selftest, std::env::var("NIMBLE_STARTUP_REPORT")) {
-        let _ = std::fs::write(
-            path,
-            format!(
-                "{{\"startup_ms\":{ms:.1},\"frontend_ms\":{frontend_ms:.1},\"stages\":{stages}}}"
-            ),
-        );
-        app.exit(0);
+    #[cfg(feature = "test-hooks")]
+    {
+        // With `NIMBLE_EXT_SELFTEST=<file>` the page runs the built-in Word Count extension and reports back
+        // through `selftest_done`, so CI can prove extensions work in a release build; the start-up report waits
+        // for that.
+        let selftest = std::env::var_os("NIMBLE_EXT_SELFTEST").is_some();
+        if let (false, Ok(path)) = (selftest, std::env::var("NIMBLE_STARTUP_REPORT")) {
+            let _ = std::fs::write(
+                path,
+                format!(
+                    "{{\"startup_ms\":{ms:.1},\"frontend_ms\":{frontend_ms:.1},\"stages\":{stages}}}"
+                ),
+            );
+            app.exit(0);
+        }
+        selftest
     }
-    selftest
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = (&app, ms, frontend_ms, &stages);
+        false
+    }
 }
 
-/// Result of the extension self-test (see `app_ready`): writes `ok` or the failure message and exits.
+/// Result of the extension self-test (see `app_ready`). In a build with the `test-hooks` feature it writes `ok` or
+/// the failure message to the file named by `NIMBLE_EXT_SELFTEST` and exits; a normal build ignores the call.
 #[tauri::command]
 fn selftest_done(app: AppHandle, ok: bool, message: String) {
-    if let Some(path) = std::env::var_os("NIMBLE_EXT_SELFTEST") {
-        let _ = std::fs::write(
-            path,
-            format!("{}: {message}\n", if ok { "ok" } else { "failed" }),
-        );
+    #[cfg(feature = "test-hooks")]
+    {
+        if let Some(path) = std::env::var_os("NIMBLE_EXT_SELFTEST") {
+            let _ = std::fs::write(
+                path,
+                format!("{}: {message}\n", if ok { "ok" } else { "failed" }),
+            );
+        }
+        app.exit(if ok { 0 } else { 1 });
     }
-    app.exit(if ok { 0 } else { 1 });
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = (app, ok, message);
+    }
 }
 
 #[tauri::command]

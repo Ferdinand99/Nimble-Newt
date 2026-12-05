@@ -11,6 +11,11 @@ repository = "https://github.com/Ferdinand99/Nimble-Newt"
 name = "nimble_newt_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+# Test hooks for CI (NIMBLE_EXT_SELFTEST and NIMBLE_STARTUP_REPORT). Never enabled in a release build: the CI jobs
+# that make installers build without it, and a separate step builds a binary with it for the checks that need the hooks.
+test-hooks = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

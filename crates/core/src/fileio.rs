@@ -161,6 +161,43 @@ pub fn write_checked(
 /// exclusively, so a link planted at a guessable name is never written through. When no temporary
 /// file can be created next to the target (read-only directory) the file is written in place instead.
 pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic(path, bytes, false)
+}
+
+/// Like [`write_bytes_atomic`] for data that only the current user should read (the session store holds the
+/// text of unsaved tabs): on Unix the file is created with mode 0600 and keeps it, whatever mode an older
+/// version of the file had. On other systems this is the same as [`write_bytes_atomic`]; Windows relies on the
+/// access control list the per-user data folder already has.
+pub fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    write_atomic(path, bytes, true)
+}
+
+/// Makes a folder of ours accessible to the current user only (mode 0700 on Unix; a no-op elsewhere). With
+/// `files`, the plain files directly inside it are narrowed to 0600 too, for files an older version created with
+/// the default mode.
+pub fn restrict_dir_to_user(dir: &Path, files: bool) -> Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+        if files {
+            for entry in std::fs::read_dir(dir)?.flatten() {
+                // Not through links: a link in our own folder must not make us change the mode of its target.
+                if entry.file_type().is_ok_and(|t| t.is_file()) {
+                    let _ = std::fs::set_permissions(
+                        entry.path(),
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, files);
+    Ok(())
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
     let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = target
         .parent()
@@ -170,8 +207,8 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let Some((mut file, tmp)) = create_temp(dir, &name) else {
-        return write_in_place(&target, bytes);
+    let Some((mut file, tmp)) = create_temp(dir, &name, private) else {
+        return write_in_place(&target, bytes, private);
     };
     let staged = file.write_all(bytes).and_then(|()| file.sync_all());
     if let Err(e) = staged {
@@ -179,9 +216,12 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
     }
-    // Preserve permissions of an existing target, set on the open handle rather than by path.
-    if let Ok(meta) = std::fs::metadata(&target) {
-        let _ = file.set_permissions(meta.permissions());
+    // Preserve permissions of an existing target, set on the open handle rather than by path. Private files
+    // keep the temporary file's own restrictive mode instead.
+    if !private {
+        if let Ok(meta) = std::fs::metadata(&target) {
+            let _ = file.set_permissions(meta.permissions());
+        }
     }
     drop(file);
     if let Err(e) = std::fs::rename(&tmp, &target) {
@@ -193,16 +233,15 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 
 /// Creates a new, empty temporary file next to the target under an unpredictable name.
 /// `create_new` fails if anything exists at the name, links included, and never follows one.
-fn create_temp(dir: &Path, name: &str) -> Option<(std::fs::File, PathBuf)> {
+fn create_temp(dir: &Path, name: &str, private: bool) -> Option<(std::fs::File, PathBuf)> {
     // Keep the whole file name well below the usual 255 byte limit.
     let stem: String = name.chars().take(64).collect();
     for _ in 0..16 {
         let tmp = dir.join(format!(".{stem}.{:016x}.nimble-tmp", random_suffix()));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        restrict_options(&mut options, private);
+        match options.open(&tmp) {
             Ok(f) => return Some((f, tmp)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(_) => return None,
@@ -220,12 +259,27 @@ fn random_suffix() -> u64 {
     h.finish()
 }
 
-fn write_in_place(target: &Path, bytes: &[u8]) -> Result<()> {
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(target)?;
+/// On Unix a private file is created with mode 0600 (the umask can only narrow that further).
+fn restrict_options(options: &mut std::fs::OpenOptions, private: bool) {
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = (options, private);
+}
+
+fn write_in_place(target: &Path, bytes: &[u8], private: bool) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    restrict_options(&mut options, private);
+    let mut f = options.open(target)?;
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(())
@@ -380,7 +434,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("a.txt");
         std::fs::write(&p, "a much longer old content").unwrap();
-        write_in_place(&p, b"new").unwrap();
+        write_in_place(&p, b"new", false).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), b"new");
     }
 
@@ -466,8 +520,8 @@ mod tests {
     #[test]
     fn temp_names_are_unpredictable_and_exclusive() {
         let dir = tempfile::tempdir().unwrap();
-        let (_f1, a) = create_temp(dir.path(), "a.txt").unwrap();
-        let (_f2, b) = create_temp(dir.path(), "a.txt").unwrap();
+        let (_f1, a) = create_temp(dir.path(), "a.txt", false).unwrap();
+        let (_f2, b) = create_temp(dir.path(), "a.txt", false).unwrap();
         assert_ne!(a, b);
         assert_ne!(a, dir.path().join(".a.txt.nimble-tmp"));
     }
@@ -483,6 +537,69 @@ mod tests {
         write(&p, "new", TextEncoding::Utf8, Eol::Lf).unwrap();
         let mode = std::fs::metadata(&p).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o750);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_files_are_0600_whatever_the_old_file_or_the_umask_was() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("secret.txt");
+        write_private_atomic(&p, b"one").unwrap();
+        assert_eq!(mode(&p), 0o600);
+        // An older, world-readable file is narrowed by the next write (the plain writer would keep 0644).
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private_atomic(&p, b"two").unwrap();
+        assert_eq!(mode(&p), 0o600);
+        assert_eq!(std::fs::read(&p).unwrap(), b"two");
+        let plain = dir.path().join("plain.txt");
+        std::fs::write(&plain, "x").unwrap();
+        std::fs::set_permissions(&plain, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_bytes_atomic(&plain, b"y").unwrap();
+        assert_eq!(mode(&plain), 0o644);
+        // No temporary file is left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_write_in_a_read_only_folder_is_private_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("ro");
+        std::fs::create_dir(&sub).unwrap();
+        let p = sub.join("a.txt");
+        std::fs::write(&p, "old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let r = write_private_atomic(&p, b"new");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        r.unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restricting_a_folder_does_not_follow_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.txt");
+        std::fs::write(&outside, "x").unwrap();
+        std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let inside = dir.path().join("inside");
+        std::fs::create_dir(&inside).unwrap();
+        std::os::unix::fs::symlink(&outside, inside.join("link")).unwrap();
+        std::fs::write(inside.join("file"), "y").unwrap();
+        restrict_dir_to_user(&inside, true).unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&inside), 0o700);
+        assert_eq!(mode(&inside.join("file")), 0o600);
+        assert_eq!(mode(&outside), 0o644);
     }
 
     #[cfg(unix)]

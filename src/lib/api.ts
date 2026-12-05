@@ -118,6 +118,11 @@ export interface ExtManifest {
   permissions: string[];
   contributes: { commands: { id: string; title: string }[]; menus?: unknown[] };
 }
+/** What reviewing a package gives: the manifest to show and a hash of its files; the install must get both back. */
+export interface InspectedExtension {
+  manifest: ExtManifest;
+  packageHash: string;
+}
 export interface InstalledExtension {
   manifest: ExtManifest;
   enabled: boolean;
@@ -250,8 +255,8 @@ export const api = {
   sandboxStage: (html: string) => invoke<string>("sandbox_stage", { html }),
   sandboxRelease: (id: string) => invoke<void>("sandbox_release", { id }),
   extList: () => invoke<{ extensions: InstalledExtension[]; problems: string[] }>("ext_list"),
-  extInspect: (path: string) => invoke<ExtManifest>("ext_inspect", { path }),
-  extInstall: (path: string, allowSame: boolean, expected: ExtManifest) => invoke<ExtManifest>("ext_install", { path, allowSame, expected }),
+  extInspect: (path: string) => invoke<InspectedExtension>("ext_inspect", { path }),
+  extInstall: (path: string, allowSame: boolean, expected: InspectedExtension) => invoke<ExtManifest>("ext_install", { path, allowSame, expected }),
   extRemove: (id: string) => invoke<void>("ext_remove", { id }),
   extSetEnabled: (id: string, enabled: boolean) => invoke<void>("ext_set_enabled", { id, enabled }),
   extReadMain: (id: string) => invoke<string>("ext_read_main", { id }),

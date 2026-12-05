@@ -151,7 +151,7 @@ docs/           design system, update setup, code signing
 
 ## Performance
 
-Start-up is measured from the first line of `run()` to the first painted frame with content (`app_ready`), by the app itself: `NIMBLE_STARTUP_REPORT=<file> nimble-newt` writes `{"startup_ms", "frontend_ms", "stages"}` and exits. CI runs this five times per platform and prints min/median plus binary and installer sizes in the job summary of every build.
+Start-up is measured from the first line of `run()` to the first painted frame with content (`app_ready`), by the app itself. In a build made with the `test-hooks` cargo feature, `NIMBLE_STARTUP_REPORT=<file> nimble-newt` writes `{"startup_ms", "frontend_ms", "stages"}` and exits; the released binaries do not contain that code. CI builds such a binary next to the installers, runs it five times per platform and prints min/median plus the sizes of the release binary and the installers in the job summary of every build.
 
 Honest numbers so far, from the Linux build in a headless sandbox with software rendering (Xvfb, WebKitGTK), release profile:
 
