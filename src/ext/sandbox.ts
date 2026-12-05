@@ -100,6 +100,11 @@ export class Sandbox {
     const id = data.id as number;
     const checked = checkRequest(data, this.granted);
     if (!checked.ok) return this.reply(id, undefined, checked.error);
+    // Dialogs and toasts belong to a command the user started. A timer or a stray promise of the extension must not
+    // put its own text on screen while no command of this extension is running.
+    if (checked.req.method.startsWith("ui.") && this.pending.size === 0) {
+      return this.reply(id, undefined, "ui calls are only allowed while a command of this extension is running");
+    }
     try {
       if (checked.req.method === "commands.register") {
         this.registered.add(String(checked.req.params.id));

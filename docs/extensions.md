@@ -83,6 +83,19 @@ Extensions are written by third parties and may be hostile or buggy. The protect
      `setTimeout`) or that uses a lot of memory. That is CPU and memory use, out of scope here; the user can disable the
      extension.
 
+   Two more limits are enforced by the host, not by the extension's good manners:
+   - **Storage writes (NN-05).** Every `storage.set` and `storage.remove` rewrites the extension's whole store file (up
+     to 1 MB), so the Rust side allows at most 30 writes per extension in any 10 seconds (reads are not limited). An
+     extra write fails with an error the extension can catch ("too many storage writes ... try again shortly"); the
+     extension is not stopped, and refused writes are not counted, so waiting is enough. The limit is kept in the
+     backend per extension id, so restarting the extension does not reset it.
+   - **`ui.*` only inside a command (NN-05).** `ui.message`, `ui.prompt` and `ui.pick` are answered only while a command
+     of that extension, started through the app, is running. A call from a timer, a leftover promise or the top level of
+     the script gets the error "ui calls are only allowed while a command of this extension is running", and nothing is
+     shown. This keeps an extension from putting its own text or dialogs on screen when the user did nothing. Awaiting
+     the call inside the command works as before; a call that is not awaited but is sent before the command returns also
+     works. Note for authors: a `setTimeout` that fires after the command has returned can no longer show a toast.
+
    A misbehaving extension is terminated (its iframe is destroyed) and disabled until the user turns it back on.
 5. **User consent.** Installing shows the requested permissions in plain language; the user can disable or remove an
    extension at any time (Extensions… in the command palette).
@@ -143,9 +156,9 @@ ids are local (`sayHi`) and become `ext:<id>:<command>` in the app; titles are 1
 |---|---|
 | `editor.read` | read the text, the selection, the language and the file name of the active tab |
 | `editor.write` | replace the selection or the whole text, insert text (one undoable change each) |
-| `ui` | show a message (toast), ask for a line of text or a choice with a host-drawn dialog |
+| `ui` | show a message (toast), ask for a line of text or a choice with a host-drawn dialog (only while one of its commands runs) |
 | `clipboard.write` | put text on the clipboard |
-| `storage` | a small key-value store of its own (64 KB per key, 1 MB total) |
+| `storage` | a small key-value store of its own (64 KB per key, 1 MB total, at most 30 writes per 10 seconds) |
 
 There is deliberately no permission for files, network, processes, other extensions or app settings. Adding one later
 needs a design of its own.

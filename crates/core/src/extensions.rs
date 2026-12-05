@@ -2,11 +2,12 @@
 //! zip, enabled state and a tiny per-extension key-value store. Nothing from an extension is ever
 //! executed here; see `docs/extensions.md` for the design.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,11 @@ pub const MAX_COMMANDS: usize = 50;
 pub const MAX_STORAGE_KEY: usize = 100;
 pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
 pub const MAX_STORAGE_TOTAL: u64 = 1024 * 1024;
+/// At most this many storage writes (`set` and `remove`) per extension in any window of
+/// [`STORAGE_WRITE_WINDOW`]. Every write rewrites the whole store file (up to 1 MB), so an
+/// extension that writes in a loop would otherwise wear the disk.
+pub const STORAGE_WRITES_PER_WINDOW: usize = 30;
+pub const STORAGE_WRITE_WINDOW: Duration = Duration::from_secs(10);
 const MAX_DEPTH: usize = 8;
 const MAX_PATH_LEN: usize = 200;
 const MANIFEST_FILE: &str = "manifest.json";
@@ -665,14 +671,43 @@ struct State {
     disabled: BTreeSet<String>,
 }
 
+/// Sliding-window record of the recent storage writes of each extension. Shared by every clone of the store.
+type WriteLog = Arc<Mutex<HashMap<String, VecDeque<Instant>>>>;
+
 #[derive(Clone)]
 pub struct ExtensionStore {
     root: PathBuf,
+    writes: WriteLog,
 }
 
 impl ExtensionStore {
     pub fn new(root: PathBuf) -> Self {
-        ExtensionStore { root }
+        ExtensionStore {
+            root,
+            writes: WriteLog::default(),
+        }
+    }
+
+    /// Counts one storage write of `id` at `now` and refuses it when the extension already made
+    /// [`STORAGE_WRITES_PER_WINDOW`] writes in the last [`STORAGE_WRITE_WINDOW`]. Refused writes are
+    /// not counted, so a caller that backs off gets through again after the window has passed.
+    fn allow_write_at(&self, id: &str, now: Instant) -> Result<()> {
+        let mut log = self.writes.lock().unwrap_or_else(|p| p.into_inner());
+        let times = log.entry(id.to_string()).or_default();
+        while times
+            .front()
+            .is_some_and(|t| now.saturating_duration_since(*t) >= STORAGE_WRITE_WINDOW)
+        {
+            times.pop_front();
+        }
+        if times.len() >= STORAGE_WRITES_PER_WINDOW {
+            return bad(format!(
+                "too many storage writes (at most {STORAGE_WRITES_PER_WINDOW} in {} seconds); try again shortly",
+                STORAGE_WRITE_WINDOW.as_secs()
+            ));
+        }
+        times.push_back(now);
+        Ok(())
     }
 
     pub fn root(&self) -> &Path {
@@ -937,6 +972,10 @@ impl ExtensionStore {
             return bad(format!("extension \"{id}\" is not installed"));
         }
         std::fs::remove_dir_all(&dir)?;
+        self.writes
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(id);
         let mut st = self.read_state();
         if st.disabled.remove(id) {
             self.write_state(&st)?;
@@ -1000,6 +1039,7 @@ impl ExtensionStore {
     pub fn storage_set(&self, id: &str, key: &str, value: &serde_json::Value) -> Result<()> {
         Self::check_key(key)?;
         let path = self.storage_path(id)?;
+        self.allow_write_at(id, Instant::now())?;
         if serde_json::to_vec(value)?.len() > MAX_STORAGE_VALUE {
             return bad("storage value is larger than 64 KB");
         }
@@ -1015,6 +1055,7 @@ impl ExtensionStore {
     pub fn storage_remove(&self, id: &str, key: &str) -> Result<()> {
         Self::check_key(key)?;
         let path = self.storage_path(id)?;
+        self.allow_write_at(id, Instant::now())?;
         let mut map = Self::load_storage(&path);
         if map.remove(key).is_some() {
             fileio::write_bytes_atomic(&path, &serde_json::to_vec(&map)?)?;
@@ -2117,6 +2158,65 @@ mod tests {
             s.storage_get("com.example.bbb", "k").unwrap(),
             Some(json!("B"))
         );
+    }
+
+    #[test]
+    fn storage_writes_are_rate_limited_per_extension() {
+        let (t, s) = store();
+        let a = make_dir(t.path(), "com.example.aaa", "1.0.0");
+        let b = make_dir(t.path(), "com.example.bbb", "1.0.0");
+        s.install_from_dir(&a, APP, false, None).unwrap();
+        s.install_from_dir(&b, APP, false, None).unwrap();
+        let id = "com.example.aaa";
+        for i in 0..STORAGE_WRITES_PER_WINDOW {
+            s.storage_set(id, "k", &json!(i)).unwrap();
+        }
+        let e = s.storage_set(id, "k", &json!("one too many")).unwrap_err();
+        assert!(e.to_string().contains("too many storage writes"), "{e}");
+        // The refused write did not happen, removals count as writes, reads are free.
+        assert_eq!(
+            s.storage_get(id, "k").unwrap(),
+            Some(json!(STORAGE_WRITES_PER_WINDOW - 1))
+        );
+        assert!(s.storage_remove(id, "k").is_err());
+        assert!(s.storage_get(id, "k").is_ok());
+        // Another extension has its own budget.
+        s.storage_set("com.example.bbb", "k", &json!(1)).unwrap();
+    }
+
+    #[test]
+    fn storage_write_window_slides_and_refusals_are_not_counted() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        let t0 = Instant::now();
+        for _ in 0..STORAGE_WRITES_PER_WINDOW {
+            s.allow_write_at(id, t0).unwrap();
+        }
+        // A caller that keeps pushing does not extend its own ban.
+        let just_before = t0 + STORAGE_WRITE_WINDOW - Duration::from_millis(1);
+        for _ in 0..100 {
+            assert!(s.allow_write_at(id, just_before).is_err());
+        }
+        // Once the window has passed the whole budget is back.
+        let after = t0 + STORAGE_WRITE_WINDOW;
+        for _ in 0..STORAGE_WRITES_PER_WINDOW {
+            s.allow_write_at(id, after).unwrap();
+        }
+        assert!(s.allow_write_at(id, after).is_err());
+    }
+
+    #[test]
+    fn removing_an_extension_forgets_its_write_log() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        for _ in 0..STORAGE_WRITES_PER_WINDOW {
+            s.storage_set(id, "k", &json!(1)).unwrap();
+        }
+        s.remove(id).unwrap();
+        install_default(&s, &t);
+        s.storage_set(id, "k", &json!(2)).unwrap();
     }
 
     #[test]

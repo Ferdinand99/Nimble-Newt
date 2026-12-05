@@ -161,6 +161,60 @@ describe("Sandbox", () => {
     expect(handle).toHaveBeenCalledTimes(1);
   });
 
+  describe("ui calls", () => {
+    const uiCalls: [string, Record<string, unknown>][] = [
+      ["ui.message", { text: "hi" }],
+      ["ui.prompt", { title: "t" }],
+      ["ui.pick", { title: "t", items: ["a"] }],
+    ];
+
+    it.each(uiCalls)("refuses %s while no command of the extension is running", async (method, params) => {
+      const handle = vi.fn(async () => null);
+      const { posted, fromFrame, onDead, sb } = await boot(["ui"], handle);
+      await fromFrame({ event: "ready" });
+      await fromFrame({ id: 5, method, params });
+      expect(handle).not.toHaveBeenCalled();
+      expect(posted).toHaveBeenLastCalledWith({ id: 5, error: expect.stringContaining("only allowed while a command") }, "*");
+      // It is an error for the caller, not a reason to kill the extension.
+      expect(onDead).not.toHaveBeenCalled();
+      expect(sb.running).toBe(true);
+    });
+
+    it.each(uiCalls)("answers %s while a command runs", async (method, params) => {
+      const handle = vi.fn(async () => "answer");
+      const { sb, posted, fromFrame } = await boot(["ui"], handle);
+      await fromFrame({ event: "ready" });
+      void sb.run("go");
+      await fromFrame({ id: 5, method, params });
+      expect(handle).toHaveBeenCalledWith(method, params);
+      expect(posted).toHaveBeenLastCalledWith({ id: 5, result: "answer" }, "*");
+    });
+
+    it("refuses again once the command has finished, also a call that arrives late", async () => {
+      const handle = vi.fn(async () => null);
+      const { sb, posted, fromFrame } = await boot(["ui"], handle);
+      await fromFrame({ event: "ready" });
+      const done = sb.run("go");
+      await fromFrame({ id: 5, method: "ui.message", params: { text: "during" } });
+      await fromFrame({ id: 1, result: null });
+      await expect(done).resolves.toBeUndefined();
+      expect(handle).toHaveBeenCalledTimes(1);
+      await fromFrame({ id: 6, method: "ui.message", params: { text: "after" } });
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(posted).toHaveBeenLastCalledWith({ id: 6, error: expect.stringContaining("only allowed while a command") }, "*");
+    });
+
+    it("only limits ui calls: other methods work outside commands", async () => {
+      const handle = vi.fn(async () => "v");
+      const { posted, fromFrame } = await boot(["ui", "storage", "editor.read"], handle);
+      await fromFrame({ event: "ready" });
+      await fromFrame({ id: 5, method: "storage.get", params: { key: "k" } });
+      await fromFrame({ id: 6, method: "editor.getText", params: {} });
+      expect(handle).toHaveBeenCalledTimes(2);
+      expect(posted).toHaveBeenLastCalledWith({ id: 6, result: "v" }, "*");
+    });
+  });
+
   it("registers commands the extension announces", async () => {
     const { sb, fromFrame } = await boot();
     await fromFrame({ event: "ready" });
