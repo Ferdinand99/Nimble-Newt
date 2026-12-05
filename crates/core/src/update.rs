@@ -72,7 +72,13 @@ pub fn is_placeholder_key(pubkey: &str) -> bool {
 /// Maps an error message from the updater plugin or the network stack to a category.
 pub fn classify_error(message: &str) -> UpdateErrorKind {
     let m = message.to_ascii_lowercase();
-    if m.contains("signature") || m.contains("minisign") || m.contains("public key") {
+    // "signed for version": the signature names another version than `latest.json` announces (the updater plugin's
+    // check of `requireSignedVersion`); to the user that is a signature that does not fit, so the update is refused.
+    if m.contains("signature")
+        || m.contains("minisign")
+        || m.contains("public key")
+        || m.contains("signed for version")
+    {
         UpdateErrorKind::InvalidSignature
     } else if [
         "error sending request",
@@ -183,5 +189,18 @@ mod tests {
             UpdateErrorKind::BadManifest
         );
         assert_eq!(classify_error("disk full"), UpdateErrorKind::Other);
+    }
+
+    #[test]
+    fn a_signed_version_that_does_not_match_is_a_signature_problem() {
+        // The two errors of the updater plugin's `requireSignedVersion` check.
+        assert_eq!(
+            classify_error("The update was signed for version 0.3.0 but the update endpoint announced version 9.0.0. The endpoint response may have been tampered with to force installing a different release."),
+            UpdateErrorKind::InvalidSignature
+        );
+        assert_eq!(
+            classify_error("The update signature does not specify the version it was signed for, which `requireSignedVersion` requires. Re-sign and re-publish this release, or disable `requireSignedVersion`."),
+            UpdateErrorKind::InvalidSignature
+        );
     }
 }
