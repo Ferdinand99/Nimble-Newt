@@ -112,7 +112,7 @@ export function applyChanges(text: string, changes: TextChange[]): string {
 
 /** What a file looks like, for deciding whether the line ending or encoding in a config can be taken without harm. */
 export interface Shape {
-  /** No text at all. */
+  /** No bytes at all. */
   empty: boolean;
   /** No line break: the file has no line ending to convert. */
   singleLine: boolean;
@@ -120,12 +120,17 @@ export interface Shape {
   ascii: () => boolean;
 }
 
-export function shapeOf(text: string): Shape {
+/**
+ * `size` is the number of bytes the file has, when known. A file that decodes to no text can still have bytes (a byte
+ * order mark and nothing else), and then a config must not drop or change them: "empty" means zero bytes, and an
+ * unknown size counts as not empty.
+ */
+export function shapeOf(text: string, size: number | null): Shape {
   const ascii = () => {
     for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 127) return false;
     return true;
   };
-  return { empty: text.length === 0, singleLine: !/[\r\n]/.test(text), ascii };
+  return { empty: size === 0, singleLine: !/[\r\n]/.test(text), ascii };
 }
 
 /** Encodings that write plain ASCII text as the same bytes. */

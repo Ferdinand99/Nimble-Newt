@@ -131,7 +131,8 @@ struct Found {
 /// Opens one config file and checks the handle that was opened, not the name: the type and size are the ones of the
 /// file that is read, even if the name was swapped after [`usable`] looked at it.
 fn open_config(path: &Path) -> Result<Found, String> {
-    let file = File::open(path).map_err(|e| format!("{}: cannot be read ({e})", path.display()))?;
+    let file = open_without_waiting(path)
+        .map_err(|e| format!("{}: cannot be read ({e})", path.display()))?;
     let meta = file
         .metadata()
         .map_err(|e| format!("{}: cannot be read ({e})", path.display()))?;
@@ -156,6 +157,20 @@ fn open_config(path: &Path) -> Result<Found, String> {
         }),
         Err(e) => Err(describe(path, None, &e)),
     }
+}
+
+/// Opens for reading without waiting for anything: on Unix, opening a pipe that nobody writes to would block until a
+/// writer shows up (the call would never return if a pipe was swapped in for the file after it was looked at). The
+/// handle then tells what it is, and anything that is not a regular file is refused by the caller.
+fn open_without_waiting(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    options.open(path)
 }
 
 /// `Ok(true)` when the candidate is a regular file of a sensible size, `Ok(false)` when there is no file, and a
@@ -694,6 +709,33 @@ mod tests {
         );
         assert!(open_config(&ok).unwrap().parser.is_root);
         assert!(open_config(&d.path().join("missing/.editorconfig")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_in_place_of_the_file_is_refused_without_waiting_for_a_writer() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let d = tmp();
+        let fifo = d.path().join(".editorconfig");
+        let c = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        // `open_config` skips the name check that `resolve` does first: this is the case where the pipe is swapped in
+        // between that check and the open. A plain open would wait for a writer for ever.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let path = fifo.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(open_config(&path).err());
+        });
+        let err = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("opening a pipe must not block")
+            .expect("a pipe is refused");
+        assert!(err.contains("not a regular file"), "{err}");
+        // And the whole lookup, which sees it first through the name.
+        let r = resolve(&d.path().join("f.txt"));
+        assert!(!r.is_active());
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
     }
 
     #[test]

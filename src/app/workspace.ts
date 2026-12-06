@@ -302,7 +302,7 @@ export class Workspace {
           if (f.lossy) toast(t("toast.lossyOpen", { name: basename(path) }), "warning");
           doc = this.buildDoc({ text: f.text, path: f.path, encoding: f.encoding, eol: f.eol, savedMtime: f.mtimeMs, editorconfig: f.editorconfig });
           this.reportEditorConfig(f.editorconfig);
-          this.adoptEditorConfig(doc, f.text, true);
+          this.adoptEditorConfig(doc, f.text, f.size, true);
         }
         // Replace a pristine "Untitled" tab instead of piling up empty tabs.
         const only = this.docs.length === 1 ? this.docs[0] : null;
@@ -346,10 +346,10 @@ export class Workspace {
    * that asks for another line ending or encoding than the file has never converts it by itself, the status bar offers
    * the conversion. `announce` says it once with a message too.
    */
-  private adoptEditorConfig(doc: Doc, text: string, announce: boolean): void {
+  private adoptEditorConfig(doc: Doc, text: string, size: number | null, announce: boolean): void {
     const ec = doc.editorconfig;
     if (!ec) return;
-    const take = adoptable(ec, doc, shapeOf(text));
+    const take = adoptable(ec, doc, shapeOf(text, size));
     if (take.eol || take.encoding) {
       doc.ecRestore = { ...(take.eol ? { eol: doc.eol } : {}), ...(take.encoding ? { encoding: doc.encoding } : {}) };
       if (take.eol) doc.eol = take.eol;
@@ -398,7 +398,8 @@ export class Workspace {
           doc.indent = indent;
           this.applyOptions(doc);
         }
-        if (!this.isDirty(doc)) this.adoptEditorConfig(doc, this.textOf(doc), false);
+        // The size of the file is not known here, so an empty text does not count as an empty file.
+        if (!this.isDirty(doc)) this.adoptEditorConfig(doc, this.textOf(doc), null, false);
       } catch {
         doc.editorconfig = null;
       }
@@ -506,7 +507,8 @@ export class Workspace {
       doc.encoding = f.encoding;
       doc.eol = f.eol;
       doc.savedMtime = f.mtimeMs;
-      this.adoptEditorConfig(doc, f.text, true);
+      // A tab that is only restored from the last session does not repeat the message; the status bar still offers the conversion.
+      this.adoptEditorConfig(doc, f.text, f.size, false);
     } catch (e) {
       doc.missing = true;
       doc.state = makeState("", this.viewOptions(doc.indent));
@@ -984,7 +986,7 @@ export class Workspace {
     if (f.editorconfig) {
       doc.editorconfig = f.editorconfig;
       doc.ecRestore = null;
-      this.adoptEditorConfig(doc, f.text, false);
+      this.adoptEditorConfig(doc, f.text, f.size, false);
     }
     doc.savedDoc = this.stateOf(doc)!.doc;
     doc.savedMtime = f.mtimeMs;

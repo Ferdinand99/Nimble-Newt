@@ -11,6 +11,8 @@ let files: Record<string, string> = {};
 let config: Record<string, EditorConfigInfo> = {};
 /** The line ending and encoding a file really has; the backend reports these whatever a config says. */
 let detected: Record<string, { eol: string; encoding: string }> = {};
+/** Byte sizes where they differ from the text (a file that is only a byte order mark). */
+let sizes: Record<string, number> = {};
 const saved: { path: string; text: string; eol: string; encoding: string }[] = [];
 let failSave = false;
 const toasts: string[] = [];
@@ -19,7 +21,7 @@ const openFile = vi.fn(async (path: string, _eol: string, editorconfig = false) 
   if (text === undefined) throw new Error("not found");
   const c = editorconfig ? config[path] ?? none : undefined;
   const d = detected[path] ?? { eol: "LF", encoding: "UTF-8" };
-  return { path, text, encoding: d.encoding, eol: d.eol, lossy: false, mtimeMs: 1, size: text.length, ...(c ? { editorconfig: c } : {}) };
+  return { path, text, encoding: d.encoding, eol: d.eol, lossy: false, mtimeMs: 1, size: sizes[path] ?? text.length, ...(c ? { editorconfig: c } : {}) };
 });
 const editorconfigFor = vi.fn(async (path: string) => config[path] ?? none);
 
@@ -61,6 +63,7 @@ describe("EditorConfig in the workspace", () => {
     files = {};
     config = {};
     detected = {};
+    sizes = {};
     failSave = false;
     saveDialog.mockReset();
     saved.length = 0;
@@ -113,6 +116,7 @@ describe("EditorConfig in the workspace", () => {
   it("takes what changes nothing: the line ending of a one-line file, the encoding of an empty file, ASCII as ISO-8859-1", async () => {
     files["/p/one.txt"] = "single line";
     files["/p/empty.txt"] = "";
+    sizes["/p/empty.txt"] = 0;
     files["/p/ascii.txt"] = "plain\ntext\n";
     config["/p/one.txt"] = ec({ eol: "CRLF" });
     config["/p/empty.txt"] = ec({ charset: "UTF-16 LE" });
@@ -123,6 +127,30 @@ describe("EditorConfig in the workspace", () => {
     expect(by("empty.txt").encoding).toBe("UTF-16 LE");
     expect(by("ascii.txt").encoding).toBe("ISO-8859-1");
     expect(ws.docs.every((d) => !ws.isDirty(d))).toBe(true);
+    expect(toasts).toEqual([]);
+  });
+
+  it("a file that is only a byte order mark keeps its bytes: it is not empty", async () => {
+    files["/p/bom.txt"] = "";
+    sizes["/p/bom.txt"] = 3;
+    detected["/p/bom.txt"] = { eol: "LF", encoding: "UTF-8 BOM" };
+    config["/p/bom.txt"] = ec({ charset: "UTF-8" });
+    await ws.openPaths(["/p/bom.txt"]);
+    const d = ws.active!;
+    expect(d.encoding).toBe("UTF-8 BOM");
+    expect(pendingConversion(d.editorconfig, d)?.charset).toEqual({ want: "UTF-8", have: "UTF-8 BOM" });
+    expect(toasts.filter((m) => m.includes("UTF-8"))).toHaveLength(1);
+    await ws.save(d);
+    expect(saved[0].encoding).toBe("UTF-8 BOM");
+  });
+
+  it("a tab that is only restored from the session does not repeat the message", async () => {
+    files["/p/a.txt"] = "one\ntwo\n";
+    config["/p/a.txt"] = ec({ eol: "CRLF" });
+    const tab = { id: "t1", path: "/p/a.txt", title: "a.txt", encoding: "UTF-8", eol: "LF" as const, language: null, dirty: false, selectionAnchor: 0, selectionHead: 0, scrollTop: 0, scrollLeft: 0, savedMtimeMs: 1, bookmarks: [], buffer: null };
+    await ws.restore([tab], "t1");
+    expect(ws.active!.editorconfig?.eol).toBe("CRLF");
+    expect(pendingConversion(ws.active!.editorconfig, ws.active!)).not.toBeNull();
     expect(toasts).toEqual([]);
   });
 

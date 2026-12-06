@@ -137,7 +137,8 @@ test("a file takes its indentation from the config but keeps its line ending, an
   await expect(status(page, "eol")).toHaveText("LF");
   await expect(convert(page)).toBeVisible();
   await expect(convert(page)).toHaveText("Convert to EditorConfig: CRLF");
-  await expect(page.locator(".toast", { hasText: "CRLF" })).toBeVisible();
+  // The tab was restored from the session, so there is no message (opening a file shows it; see the workspace tests).
+  await expect(page.locator(".toast")).toHaveCount(0);
   // The backend was asked to read the config together with the file.
   expect((await calls(page, "open_file")).map((a) => [a.path, a.editorconfig])).toEqual([["/work/proj/main.py", true]]);
   // A file the config says nothing about has no pill.

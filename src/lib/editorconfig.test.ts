@@ -114,29 +114,37 @@ describe("saveChanges: both rules together", () => {
 describe("adoptable: what a config may take from an existing file without changing it", () => {
   const cur = { eol: "LF" as const, encoding: "UTF-8" };
   it("an empty file takes any encoding, a file without a line break any line ending", () => {
-    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-16 LE" }), cur, shapeOf(""))).toEqual({ eol: "CRLF", encoding: "UTF-16 LE" });
-    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-16 LE" }), cur, shapeOf("one line"))).toEqual({ eol: "CRLF", encoding: null });
+    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-16 LE" }), cur, shapeOf("", 0))).toEqual({ eol: "CRLF", encoding: "UTF-16 LE" });
+    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-16 LE" }), cur, shapeOf("one line", 8))).toEqual({ eol: "CRLF", encoding: null });
+  });
+  it("a file that is only a byte order mark is not empty: its bytes must stay", () => {
+    expect(adoptable(ec({ charset: "UTF-8" }), { eol: "LF", encoding: "UTF-8 BOM" }, shapeOf("", 3))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ charset: "UTF-8" }), { eol: "LF", encoding: "UTF-16 LE" }, shapeOf("", 2))).toEqual({ eol: null, encoding: null });
+    // Without a known size, no text is not taken for no bytes.
+    expect(adoptable(ec({ charset: "UTF-16 LE" }), cur, shapeOf("", null))).toEqual({ eol: null, encoding: null });
   });
   it("a file with several lines keeps its line ending and encoding", () => {
-    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-8 BOM" }), cur, shapeOf("a\nb\n"))).toEqual({ eol: null, encoding: null });
-    expect(adoptable(ec({ eol: "LF", charset: "UTF-8" }), cur, shapeOf("a\nb\n"))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-8 BOM" }), cur, shapeOf("a\nb\n", 4))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ eol: "LF", charset: "UTF-8" }), cur, shapeOf("a\nb\n", 4))).toEqual({ eol: null, encoding: null });
   });
   it("plain ASCII is the same bytes in UTF-8 and ISO-8859-1, but a BOM or UTF-16 is a change", () => {
-    expect(adoptable(ec({ charset: "ISO-8859-1" }), cur, shapeOf("plain\ntext\n"))).toEqual({ eol: null, encoding: "ISO-8859-1" });
-    expect(adoptable(ec({ charset: "ISO-8859-1" }), cur, shapeOf("caf\u00e9\n"))).toEqual({ eol: null, encoding: null });
-    expect(adoptable(ec({ charset: "UTF-8 BOM" }), cur, shapeOf("plain\n"))).toEqual({ eol: null, encoding: null });
-    expect(adoptable(ec({ charset: "UTF-8" }), { eol: "LF", encoding: "UTF-8 BOM" }, shapeOf("plain\n"))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ charset: "ISO-8859-1" }), cur, shapeOf("plain\ntext\n", 11))).toEqual({ eol: null, encoding: "ISO-8859-1" });
+    expect(adoptable(ec({ charset: "ISO-8859-1" }), cur, shapeOf("caf\u00e9\n", 6))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ charset: "UTF-8 BOM" }), cur, shapeOf("plain\n", 6))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ charset: "UTF-8" }), { eol: "LF", encoding: "UTF-8 BOM" }, shapeOf("plain\n", 9))).toEqual({ eol: null, encoding: null });
   });
   it("nothing without a config", () => {
-    expect(adoptable(null, cur, shapeOf(""))).toEqual({ eol: null, encoding: null });
-    expect(adoptable(none, cur, shapeOf(""))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(null, cur, shapeOf("", 0))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(none, cur, shapeOf("", 0))).toEqual({ eol: null, encoding: null });
   });
   it("shapeOf", () => {
-    expect(shapeOf("").empty).toBe(true);
-    expect(shapeOf("a\r").singleLine).toBe(false);
-    expect(shapeOf("abc").singleLine).toBe(true);
-    expect(shapeOf("abc").ascii()).toBe(true);
-    expect(shapeOf("\u00e5").ascii()).toBe(false);
+    expect(shapeOf("", 0).empty).toBe(true);
+    expect(shapeOf("", 3).empty).toBe(false);
+    expect(shapeOf("", null).empty).toBe(false);
+    expect(shapeOf("a\r", 2).singleLine).toBe(false);
+    expect(shapeOf("abc", 3).singleLine).toBe(true);
+    expect(shapeOf("abc", 3).ascii()).toBe(true);
+    expect(shapeOf("\u00e5", 2).ascii()).toBe(false);
   });
 });
 

@@ -2305,6 +2305,7 @@ dependencies = [
  "encoding_rs",
  "globset",
  "ignore",
+ "libc",
  "md-5",
  "memchr",
  "regex",
