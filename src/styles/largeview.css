@@ -115,3 +115,29 @@
 .lv-banner .grow {
   flex: 1;
 }
+/* Editing: the current line, lines changed since the last save (a bar in the margin), and the field of the line being edited. */
+.lv-row.lv-at .lv-no {
+  color: var(--text);
+}
+.lv-row.lv-at {
+  background: color-mix(in srgb, var(--fill-2) 45%, transparent);
+}
+.lv-row.lv-edited .lv-no {
+  box-shadow: inset -3px 0 0 var(--brand);
+}
+.lv-input {
+  flex: 1;
+  min-width: 40ch;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 1px solid var(--brand-ring);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  line-height: inherit;
+}
+.lv-banner.lv-banner-dirty {
+  color: var(--text);
+}

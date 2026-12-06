@@ -234,11 +234,45 @@ export interface LargeOpened {
   id: number;
   info: LargeOpenInfo;
   status: IndexStatus;
+  edit: LargeEditState;
 }
 export interface LineText {
   text: string;
   truncated: boolean;
   offset: number;
+  /** Changed or put in, and not saved yet. */
+  edited: boolean;
+}
+/** What the large-file viewer may do (see nimble_core::largeedit). */
+export interface LargeEditState {
+  editable: boolean;
+  /** Why it cannot edit now: the index is not complete, a save runs, or a UTF-16 file has an odd number of bytes. */
+  reason: "indexing" | "saving" | "oddLength" | null;
+  dirty: boolean;
+  lines: number | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  changes: number;
+  usedBytes: number;
+  limitBytes: number;
+  saving: boolean;
+}
+/** A line handed out for editing; `reason` says why it cannot be edited. */
+export interface LargeEditLine {
+  text: string;
+  editable: boolean;
+  reason: "long" | "cr" | "invalid" | null;
+}
+export interface LargeSaved {
+  info: LargeOpenInfo;
+  status: IndexStatus;
+  edit: LargeEditState;
+  mtimeMs: number;
+}
+/** A failed edit or save of a large file. */
+export interface LargeFailure {
+  kind: "conflict" | "space" | "limit" | "lossy" | "cancelled" | "other";
+  message: string;
 }
 export interface LinesChunk {
   first: number;
@@ -288,6 +322,19 @@ export const api = {
   /** Cancels the search or count `op`; without `op` every one running on the file. */
   lfCancel: (id: number, op: number | null = null) => invoke<void>("lf_cancel", { id, op }),
   lfRefresh: (id: number) => invoke<IndexStatus>("lf_refresh", { id }),
+  lfEditState: (id: number) => invoke<LargeEditState>("lf_edit_state", { id }),
+  lfLine: (id: number, line: number) => invoke<LargeEditLine>("lf_line", { id, line }),
+  /** Replaces lines `[first, first + count)` with `lines`: one undo step. */
+  lfEdit: (id: number, first: number, count: number, lines: string[]) => invoke<LargeEditState>("lf_edit", { id, first, count, lines }),
+  lfUndo: (id: number, redo: boolean) => invoke<{ state: LargeEditState; line: number } | null>("lf_undo", { id, redo }),
+  lfReplace: (id: number, query: LargeQuery, line: number, column: number, replacement: string) =>
+    invoke<{ state: LargeEditState; line: number; column: number }>("lf_replace", { id, query, line, column, replacement }),
+  lfReplaceAll: (id: number, query: LargeQuery, replacement: string, op: number) =>
+    invoke<{ state: LargeEditState; lines: number; replacements: number; skipped: number }>("lf_replace_all", { id, query, replacement, op }),
+  /** Saves the edits; with `path`, to another file (Save As). Without `force` a file that changed on disk is not overwritten. */
+  lfSave: (id: number, path: string | null, force: boolean, op: number) => invoke<LargeSaved>("lf_save", { id, path, force, op }),
+  lfSaveProgress: (id: number) => invoke<[number, number]>("lf_save_progress", { id }),
+  lfCheck: (id: number) => invoke<{ changed: boolean; missing: boolean }>("lf_check", { id }),
   lfClose: (id: number) => invoke<void>("lf_close", { id }),
   hashText: (text: string, algorithms: HashAlgorithm[]) => invoke<Digest[]>("hash_text", { text, algorithms }),
   hashFile: (path: string, algorithms: HashAlgorithm[]) => invoke<Digest[]>("hash_file", { path, algorithms }),

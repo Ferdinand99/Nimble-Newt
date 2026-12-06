@@ -118,7 +118,7 @@ jobs:
   sandbox:
     name: Sandbox (Playwright, Chromium and WebKit)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -126,6 +126,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # largeEdit.spec.ts edits a generated file through the real Rust code: the app's large-file commands over a pipe.
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: lf-bridge
+      - run: cargo build -p nimble-core --example lf_bridge
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:sandbox
 
@@ -175,12 +181,13 @@ jobs:
       # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
       # store and atomic file writes, the EditorConfig lookup (Windows paths against section patterns) and the Git lookup
       # (finding the repository, work trees and submodules, paths in the work tree, and that no program is started: on Windows
-      # with fake .exe and .cmd programs, see git_no_spawn_windows.rs). Only
+      # with fake .exe and .cmd programs, see git_no_spawn_windows.rs), and saving an edited large file (replacing the file
+      # the viewer has open, flushing the folder, a save killed half-way, see largeedit/sys.rs). Only
       # the core crate is built for it.
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
         run: |
-          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started largefile:: largeedit::
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22

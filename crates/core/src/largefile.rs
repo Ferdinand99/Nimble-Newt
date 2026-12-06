@@ -7,8 +7,9 @@
 //! already indexed, and (more slowly) even into regions that are not.
 //!
 //! Only `\n` terminates a line; a trailing `\r` is stripped from the text. Lines are decoded one at a
-//! time, so multi-byte sequences split across read chunks are never a problem. All ASCII-compatible
-//! encodings are supported; UTF-16 is refused because its line breaks are not byte-addressable.
+//! time, so multi-byte sequences split across read chunks are never a problem. Every encoding the
+//! editor knows is supported. In UTF-16 a line break is a two-byte code unit at an even offset (see
+//! [`Unit`]), and every offset stays on a code-unit boundary.
 
 use crate::encoding::{self, TextEncoding};
 use crate::eol::{self, Eol};
@@ -45,7 +46,7 @@ pub fn is_cancelled(e: &Error) -> bool {
     matches!(e, Error::Msg(m) if m == CANCELLED)
 }
 
-fn cancelled() -> Error {
+pub(crate) fn cancelled() -> Error {
     Error::Msg(CANCELLED.into())
 }
 
@@ -99,8 +100,11 @@ pub struct LineText {
     pub text: String,
     /// The line was longer than `max_chars` (or than the safety limit) and was cut.
     pub truncated: bool,
-    /// Byte offset of the start of the line in the file.
+    /// Byte offset of the start of the line in the file (for a line that was edited or inserted: where it was, or
+    /// where it went in, in the file).
     pub offset: u64,
+    /// The line was changed or inserted and is not saved yet.
+    pub edited: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -127,7 +131,7 @@ pub struct LargeQuery {
 }
 
 impl LargeQuery {
-    fn build(&self) -> Result<Regex> {
+    pub(crate) fn build(&self) -> Result<Regex> {
         search::build_regex(
             &self.pattern,
             self.regex,
@@ -180,10 +184,15 @@ struct State {
     checkpoints: Vec<u64>,
     /// Last bytes of the indexed region, to notice a replaced file.
     tail: Vec<u8>,
+    /// CRC-32 of the bytes `[0, indexed_bytes)`: a save reads the whole file again and checks that it read the same.
+    crc: crc32fast::Hasher,
 }
 
 impl State {
-    fn fresh(file: Arc<File>, size: u64, base: u64) -> State {
+    /// `bom` starts with the bytes `[0, base)`.
+    fn fresh(file: Arc<File>, size: u64, base: u64, bom: &[u8]) -> State {
+        let mut crc = crc32fast::Hasher::new();
+        crc.update(&bom[..(base.min(size) as usize).min(bom.len())]);
         State {
             file,
             size,
@@ -193,6 +202,7 @@ impl State {
             last_nl: false,
             checkpoints: vec![base],
             tail: Vec::new(),
+            crc,
         }
     }
 
@@ -222,8 +232,10 @@ enum Locate {
 /// A large file opened for chunked reading. `Send + Sync`: share it in an `Arc` between the thread
 /// that runs [`LargeFile::index_step`] and the readers.
 pub struct LargeFile {
-    path: PathBuf,
+    /// Changes only when a save writes the file somewhere else ("Save As").
+    path: Mutex<PathBuf>,
     encoding: TextEncoding,
+    unit: Unit,
     eol: Eol,
     opts: IndexOptions,
     /// Serialises `index_step` / `refresh`; readers never take it.
@@ -234,10 +246,104 @@ pub struct LargeFile {
 }
 
 /// Length of the BOM that `head` (the start of a file) has when read as `enc`.
-fn bom_len_for(enc: TextEncoding, head: &[u8]) -> u64 {
+pub(crate) fn bom_len_for(enc: TextEncoding, head: &[u8]) -> u64 {
     match enc {
         TextEncoding::Utf8 | TextEncoding::Utf8Bom if head.starts_with(BOM_UTF8) => 3,
+        TextEncoding::Utf16Le if head.starts_with(&[0xFF, 0xFE]) => 2,
+        TextEncoding::Utf16Be if head.starts_with(&[0xFE, 0xFF]) => 2,
         _ => 0,
+    }
+}
+
+/// How line breaks look in the bytes of an encoding. Every encoding the viewer reads stores `\n` and `\r` as the single
+/// bytes 0x0A and 0x0D, except UTF-16, whose code units are two bytes: `\n` is `0A 00` (LE) or `00 0A` (BE) at an even
+/// offset from the start of the file. All offsets handed around in this module stay on code-unit boundaries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Byte,
+    Le,
+    Be,
+}
+
+impl Unit {
+    pub(crate) fn of(enc: TextEncoding) -> Unit {
+        match enc {
+            TextEncoding::Utf16Le => Unit::Le,
+            TextEncoding::Utf16Be => Unit::Be,
+            _ => Unit::Byte,
+        }
+    }
+
+    /// Bytes per code unit (1 or 2).
+    pub(crate) fn width(self) -> usize {
+        match self {
+            Unit::Byte => 1,
+            _ => 2,
+        }
+    }
+
+    /// Rounds a buffer size down to whole code units (at least one).
+    fn round(self, n: usize) -> usize {
+        let w = self.width();
+        (n / w * w).max(w)
+    }
+
+    /// The code unit for the ASCII character `c` in this encoding.
+    pub(crate) fn ascii(self, c: u8) -> [u8; 2] {
+        match self {
+            Unit::Byte | Unit::Le => [c, 0],
+            Unit::Be => [0, c],
+        }
+    }
+
+    fn is_unit(self, s: &[u8], i: usize, c: u8) -> bool {
+        match self {
+            Unit::Byte => s.get(i) == Some(&c),
+            _ => i.is_multiple_of(2) && s.get(i..i + 2) == Some(&self.ascii(c)[..]),
+        }
+    }
+
+    /// Start of every `\n` code unit in `hay`, which begins on a unit boundary.
+    pub(crate) fn nl_iter(self, hay: &[u8]) -> impl Iterator<Item = usize> + '_ {
+        let shift = usize::from(self == Unit::Be);
+        memchr_iter(b'\n', hay).filter_map(move |i| {
+            let st = i.checked_sub(shift)?;
+            self.is_unit(hay, st, b'\n').then_some(st)
+        })
+    }
+
+    /// Start of the first `\n` code unit in `hay`.
+    pub(crate) fn find_nl(self, hay: &[u8]) -> Option<usize> {
+        match self {
+            Unit::Byte => memchr(b'\n', hay),
+            _ => self.nl_iter(hay).next(),
+        }
+    }
+
+    /// Start of the last `\n` code unit in `hay`.
+    fn rfind_nl(self, hay: &[u8]) -> Option<usize> {
+        match self {
+            Unit::Byte => memrchr(b'\n', hay),
+            _ => {
+                let shift = usize::from(self == Unit::Be);
+                memchr::memrchr_iter(b'\n', hay).find_map(|i| {
+                    let st = i.checked_sub(shift)?;
+                    self.is_unit(hay, st, b'\n').then_some(st)
+                })
+            }
+        }
+    }
+
+    /// `s` (a whole number of units) ends with a `\n` unit.
+    pub(crate) fn ends_with_nl(self, s: &[u8]) -> bool {
+        let w = self.width();
+        s.len() >= w && s.len().is_multiple_of(w) && self.is_unit(s, s.len() - w, b'\n')
+    }
+
+    /// `s` (a whole number of units) ends with a `\r` unit.
+    pub(crate) fn ends_with_cr(self, s: &[u8]) -> bool {
+        let w = self.width();
+        s.len() >= w && s.len().is_multiple_of(w) && self.is_unit(s, s.len() - w, b'\r')
     }
 }
 
@@ -287,7 +393,7 @@ impl Drop for IndexingGuard {
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -302,7 +408,7 @@ fn read_at(f: &File, buf: &mut [u8], off: u64) -> io::Result<usize> {
 }
 
 /// Reads until `buf` is full or the file ends; returns the number of bytes read.
-fn read_full_at(f: &File, buf: &mut [u8], mut off: u64) -> io::Result<usize> {
+pub(crate) fn read_full_at(f: &File, buf: &mut [u8], mut off: u64) -> io::Result<usize> {
     let mut done = 0;
     while done < buf.len() {
         match read_at(f, &mut buf[done..], off) {
@@ -324,15 +430,28 @@ enum Loc {
     Scratch,
 }
 
+/// How a line ends in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Term {
+    /// The last line of a file that does not end with a line break.
+    None,
+    Lf,
+    CrLf,
+    /// A `\r` at the very end of the file, after the last line (only `\n` ends a line; the `\r` is not shown).
+    Cr,
+}
+
 #[derive(Clone, Copy)]
-struct LineRef {
-    offset: u64,
+pub(crate) struct LineRef {
+    pub(crate) offset: u64,
     loc: Loc,
-    truncated: bool,
+    pub(crate) truncated: bool,
+    /// How the line ends. Only exact when the line is not `truncated`.
+    pub(crate) term: Term,
 }
 
 /// Iterates the lines of a file forwards from a line start, reading block by block.
-struct FwdLines {
+pub(crate) struct FwdLines {
     file: Arc<File>,
     pos: u64,
     end: u64,
@@ -340,12 +459,14 @@ struct FwdLines {
     bi: usize,
     bn: usize,
     scratch: Vec<u8>,
-    line_off: u64,
+    /// Where the next line starts (after the last one returned, including its terminator).
+    pub(crate) line_off: u64,
     block: usize,
+    unit: Unit,
 }
 
 impl FwdLines {
-    fn new(file: Arc<File>, start: u64, end: u64, block: usize) -> FwdLines {
+    pub(crate) fn new(file: Arc<File>, start: u64, end: u64, block: usize, unit: Unit) -> FwdLines {
         FwdLines {
             file,
             pos: start,
@@ -355,7 +476,8 @@ impl FwdLines {
             bn: 0,
             scratch: Vec::new(),
             line_off: start,
-            block: block.max(1),
+            block: unit.round(block),
+            unit,
         }
     }
 
@@ -374,26 +496,36 @@ impl FwdLines {
     }
 
     /// The next line, without its terminator. At most `cap` bytes are kept; the rest is skipped.
-    fn next_line(&mut self, cap: usize) -> io::Result<Option<LineRef>> {
+    pub(crate) fn next_line(&mut self, cap: usize) -> io::Result<Option<LineRef>> {
         if self.bi == self.bn && !self.refill()? {
             return Ok(None);
         }
+        let unit = self.unit;
+        let w = unit.width();
+        let cap = cap / w * w;
         let offset = self.line_off;
         self.scratch.clear();
         let mut used = false;
         let mut truncated = false;
         let mut loc = Loc::Scratch;
+        // The last unit of the line seen so far is `\r`.
+        let mut cr = false;
+        let mut found = false;
         loop {
             if self.bi == self.bn && !self.refill()? {
                 break; // an unterminated last line
             }
             let hay = &self.buf[self.bi..self.bn];
-            let (plen, found) = match memchr(b'\n', hay) {
+            let plen;
+            (plen, found) = match unit.find_nl(hay) {
                 Some(i) => (i, true),
                 None => (hay.len(), false),
             };
+            if plen >= w {
+                cr = unit.ends_with_cr(&hay[..plen]);
+            }
             let st = self.bi;
-            let used_bytes = plen + usize::from(found);
+            let used_bytes = plen + if found { w } else { 0 };
             self.bi += used_bytes;
             self.line_off += used_bytes as u64;
             if !used && found {
@@ -409,23 +541,27 @@ impl FwdLines {
                 break;
             }
         }
-        if !truncated {
+        if !truncated && cr {
             match loc {
-                Loc::Buf(s, e) if e > s && self.buf[e - 1] == b'\r' => loc = Loc::Buf(s, e - 1),
-                Loc::Scratch if self.scratch.last() == Some(&b'\r') => {
-                    self.scratch.pop();
-                }
-                _ => {}
+                Loc::Buf(s, e) => loc = Loc::Buf(s, e - w),
+                Loc::Scratch => self.scratch.truncate(self.scratch.len() - w),
             }
         }
+        let term = match (found, cr) {
+            (true, true) => Term::CrLf,
+            (true, false) => Term::Lf,
+            (false, true) => Term::Cr,
+            (false, false) => Term::None,
+        };
         Ok(Some(LineRef {
             offset,
             loc,
             truncated,
+            term,
         }))
     }
 
-    fn bytes(&self, r: &LineRef) -> &[u8] {
+    pub(crate) fn bytes(&self, r: &LineRef) -> &[u8] {
         match r.loc {
             Loc::Buf(s, e) => &self.buf[s..e],
             Loc::Scratch => &self.scratch,
@@ -434,7 +570,7 @@ impl FwdLines {
 }
 
 /// Iterates the lines of a file backwards from a line start (or the end of the file).
-struct BackLines {
+pub(crate) struct BackLines {
     file: Arc<File>,
     lo: u64,
     block: usize,
@@ -443,32 +579,45 @@ struct BackLines {
     wend: u64,
     /// Exclusive end (before the terminator) of the next line to yield; `None` when finished.
     cursor: Option<u64>,
+    /// The line that ends at `cursor` is followed by a `\n`.
+    cursor_nl: bool,
     scratch: Vec<u8>,
+    unit: Unit,
 }
 
 impl BackLines {
-    /// `boundary` must be the start of a line or the end of the file; `lo` is where line 0 starts.
-    fn new(file: Arc<File>, lo: u64, boundary: u64, block: usize) -> io::Result<BackLines> {
+    /// `boundary` must be the start of a line or the end of the file; `lo` is where the first line to yield starts.
+    pub(crate) fn new(
+        file: Arc<File>,
+        lo: u64,
+        boundary: u64,
+        block: usize,
+        unit: Unit,
+    ) -> io::Result<BackLines> {
+        let w = unit.width() as u64;
+        let mut cursor_nl = false;
         let cursor = if boundary <= lo {
             None
+        } else if boundary - lo >= w {
+            let mut b = [0u8; 2];
+            let b = &mut b[..w as usize];
+            read_full_at(&file, b, boundary - w)?;
+            cursor_nl = unit.ends_with_nl(b);
+            Some(if cursor_nl { boundary - w } else { boundary })
         } else {
-            let mut b = [0u8; 1];
-            read_full_at(&file, &mut b, boundary - 1)?;
-            Some(if b[0] == b'\n' {
-                boundary - 1
-            } else {
-                boundary
-            })
+            Some(boundary)
         };
         Ok(BackLines {
             file,
             lo,
-            block: block.max(1),
+            block: unit.round(block),
             win: Vec::new(),
             wstart: 0,
             wend: 0,
             cursor,
+            cursor_nl,
             scratch: Vec::new(),
+            unit,
         })
     }
 
@@ -488,10 +637,31 @@ impl BackLines {
         Ok(())
     }
 
-    fn prev_line(&mut self, cap: usize) -> io::Result<Option<LineRef>> {
+    /// The last code unit before `end` is `\r` (the line runs from `start` to `end`).
+    fn cr_before(&mut self, start: u64, end: u64) -> io::Result<bool> {
+        let w = self.unit.width() as u64;
+        if end < start + w {
+            return Ok(false);
+        }
+        let mut b = [0u8; 2];
+        let b = &mut b[..w as usize];
+        if self.wstart <= end - w && end <= self.wend {
+            let i = (end - w - self.wstart) as usize;
+            b.copy_from_slice(&self.win[i..i + w as usize]);
+        } else {
+            read_full_at(&self.file, b, end - w)?;
+        }
+        Ok(self.unit.ends_with_cr(b))
+    }
+
+    pub(crate) fn prev_line(&mut self, cap: usize) -> io::Result<Option<LineRef>> {
         let Some(le) = self.cursor else {
             return Ok(None);
         };
+        let unit = self.unit;
+        let w = unit.width();
+        let cap = cap / w * w;
+        let had_nl = self.cursor_nl;
         let mut pos = le;
         let mut parts: Vec<Vec<u8>> = Vec::new();
         let mut kept = 0usize;
@@ -510,13 +680,13 @@ impl BackLines {
                 self.fill(pos)?;
             }
             let slice = &self.win[..(pos - self.wstart) as usize];
-            match memrchr(b'\n', slice) {
+            match unit.rfind_nl(slice) {
                 Some(i) => {
-                    start = self.wstart + i as u64 + 1;
+                    start = self.wstart + (i + w) as u64;
                     if parts.is_empty() && !overflow {
-                        single = Some(i + 1..slice.len());
+                        single = Some(i + w..slice.len());
                     } else if !overflow {
-                        parts.push(slice[i + 1..].to_vec());
+                        parts.push(slice[i + w..].to_vec());
                     }
                     break;
                 }
@@ -533,7 +703,9 @@ impl BackLines {
                 }
             }
         }
-        self.cursor = (start > self.lo).then(|| start - 1);
+        let cr = self.cr_before(start, le)?;
+        self.cursor = (start > self.lo).then(|| start - w as u64);
+        self.cursor_nl = true;
         let line_len = (le - start) as usize;
         let truncated = line_len > cap;
         let loc = if overflow {
@@ -557,20 +729,23 @@ impl BackLines {
             offset: start,
             loc,
             truncated,
+            term: match (had_nl, cr) {
+                (true, true) => Term::CrLf,
+                (true, false) => Term::Lf,
+                (false, true) => Term::Cr,
+                (false, false) => Term::None,
+            },
         };
-        if !truncated {
+        if !truncated && cr {
             match r.loc {
-                Loc::Buf(s, e) if e > s && self.win[e - 1] == b'\r' => r.loc = Loc::Buf(s, e - 1),
-                Loc::Scratch if self.scratch.last() == Some(&b'\r') => {
-                    self.scratch.pop();
-                }
-                _ => {}
+                Loc::Buf(s, e) => r.loc = Loc::Buf(s, e - w),
+                Loc::Scratch => self.scratch.truncate(self.scratch.len() - w),
             }
         }
         Ok(Some(r))
     }
 
-    fn bytes(&self, r: &LineRef) -> &[u8] {
+    pub(crate) fn bytes(&self, r: &LineRef) -> &[u8] {
         match r.loc {
             Loc::Buf(s, e) => &self.win[s..e],
             Loc::Scratch => &self.scratch,
@@ -578,7 +753,7 @@ impl BackLines {
     }
 }
 
-fn utf16_len(s: &str) -> usize {
+pub(crate) fn utf16_len(s: &str) -> usize {
     if s.is_ascii() {
         s.len()
     } else {
@@ -587,7 +762,7 @@ fn utf16_len(s: &str) -> usize {
 }
 
 /// Byte length of the longest prefix of `s` that is at most `max` UTF-16 units, and whether it cut.
-fn cut_units(s: &str, max: usize) -> (usize, bool) {
+pub(crate) fn cut_units(s: &str, max: usize) -> (usize, bool) {
     if s.len() <= max {
         return (s.len(), false);
     }
@@ -603,18 +778,18 @@ fn cut_units(s: &str, max: usize) -> (usize, bool) {
 }
 
 /// Turns ascending byte offsets within one line into UTF-16 columns in a single pass over the line.
-struct ColumnCursor {
+pub(crate) struct ColumnCursor {
     byte: usize,
     col: usize,
 }
 
 impl ColumnCursor {
-    fn new() -> ColumnCursor {
+    pub(crate) fn new() -> ColumnCursor {
         ColumnCursor { byte: 0, col: 0 }
     }
 
     /// The column of `byte`, which must not be smaller than in the previous call.
-    fn at(&mut self, text: &str, byte: usize) -> usize {
+    pub(crate) fn at(&mut self, text: &str, byte: usize) -> usize {
         self.col += utf16_len(&text[self.byte..byte]);
         self.byte = byte;
         self.col
@@ -645,7 +820,7 @@ fn preview(text: &str, col: usize) -> String {
     rest[..end].to_owned()
 }
 
-fn line_matches<'r, 't>(
+pub(crate) fn line_matches<'r, 't>(
     re: &'r Regex,
     text: &'t str,
 ) -> impl Iterator<Item = regex::Match<'t>> + use<'r, 't> {
@@ -703,13 +878,9 @@ impl LargeFile {
                 encoding::detect(sample)
             }
         });
-        if matches!(enc, TextEncoding::Utf16Le | TextEncoding::Utf16Be) {
-            return Err(Error::Msg(format!(
-                "{} is UTF-16, which large-file mode cannot read (its line breaks are not byte-addressable)",
-                path.display()
-            )));
-        }
-        if fileio::looks_binary(&head) {
+        let unit = Unit::of(enc);
+        // UTF-16 has NUL bytes in it; when it was picked (or detected) the bytes are not checked for them.
+        if unit == Unit::Byte && fileio::looks_binary(&head) {
             return Err(Error::Msg(format!(
                 "{} looks like a binary file",
                 path.display()
@@ -718,22 +889,28 @@ impl LargeFile {
         let bom_len = bom_len_for(enc, &head);
         let mut body = &head[bom_len as usize..];
         if partial {
-            body = body.strip_suffix(b"\r").unwrap_or(body);
+            // A whole number of code units, without a `\r` whose `\n` may lie past the end of the sample.
+            body = &body[..body.len() / unit.width() * unit.width()];
+            if unit.ends_with_cr(body) {
+                body = &body[..body.len() - unit.width()];
+            }
         }
         let head_text = decode_bytes(enc, body, false);
         let eol = eol::detect(&head_text).unwrap_or_else(Eol::platform_default);
         let opts = IndexOptions {
             checkpoint_lines: opts.checkpoint_lines.max(1),
-            chunk_bytes: opts.chunk_bytes.max(1),
+            // Every read starts on a code unit boundary.
+            chunk_bytes: unit.round(opts.chunk_bytes.max(1)),
         };
         let lf = LargeFile {
-            path: path.to_path_buf(),
+            path: Mutex::new(path.to_path_buf()),
             encoding: enc,
+            unit,
             eol,
             opts,
             index_lock: Mutex::new(()),
             indexing: AtomicBool::new(false),
-            state: Mutex::new(State::fresh(Arc::new(file), size, bom_len)),
+            state: Mutex::new(State::fresh(Arc::new(file), size, bom_len, &head)),
         };
         let info = OpenInfo {
             path: path.to_string_lossy().into_owned(),
@@ -745,8 +922,8 @@ impl LargeFile {
         Ok((lf, info))
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    pub fn path(&self) -> PathBuf {
+        lock(&self.path).clone()
     }
 
     /// Length of the BOM line 0 starts after. Recomputed when `refresh` finds a replaced file.
@@ -762,11 +939,12 @@ impl LargeFile {
         self.eol
     }
 
-    fn io_block(&self, big: bool) -> usize {
-        self.opts
-            .chunk_bytes
-            .min(if big { 256 * 1024 } else { 16 * 1024 })
-            .max(1)
+    pub(crate) fn io_block(&self, big: bool) -> usize {
+        self.unit.round(
+            self.opts
+                .chunk_bytes
+                .min(if big { 256 * 1024 } else { 16 * 1024 }),
+        )
     }
 
     fn status_of(&self, s: &State, reset: bool) -> IndexStatus {
@@ -794,7 +972,7 @@ impl LargeFile {
     }
 
     fn index_step_locked(&self, budget_bytes: usize) -> Result<IndexStatus> {
-        let (file, mut pos, size, mut nl, mut tail) = {
+        let (file, mut pos, size, mut nl, mut tail, mut crc) = {
             let s = lock(&self.state);
             (
                 s.file.clone(),
@@ -802,8 +980,10 @@ impl LargeFile {
                 s.size,
                 s.newlines,
                 s.tail.clone(),
+                s.crc.clone(),
             )
         };
+        let w = self.unit.width() as u64;
         let k = self.opts.checkpoint_lines;
         let mut buf = vec![
             0u8;
@@ -823,12 +1003,13 @@ impl LargeFile {
             }
             let data = &buf[..got];
             let mut cps = Vec::new();
-            for i in memchr_iter(b'\n', data) {
+            for i in self.unit.nl_iter(data) {
                 nl += 1;
                 if nl % k == 0 {
-                    cps.push(pos + i as u64 + 1);
+                    cps.push(pos + i as u64 + w);
                 }
             }
+            crc.update(data);
             pos += got as u64;
             scanned += got;
             tail.extend_from_slice(&data[got.saturating_sub(TAIL_FINGERPRINT)..]);
@@ -840,8 +1021,9 @@ impl LargeFile {
                 s.newlines = nl;
                 s.checkpoints.extend(cps);
                 s.indexed_bytes = pos;
-                s.last_nl = data[got - 1] == b'\n';
+                s.last_nl = self.unit.ends_with_nl(data);
                 s.tail = tail.clone();
+                s.crc = crc.clone();
             }
             if scanned >= budget_bytes {
                 break;
@@ -910,7 +1092,7 @@ impl LargeFile {
     /// here; keep calling `index_step` until `done`.
     pub fn refresh(&self) -> Result<IndexStatus> {
         let _g = lock(&self.index_lock);
-        let file = File::open(&self.path)?;
+        let file = File::open(self.path())?;
         let new_size = file.metadata()?.len();
         let (indexed, tail, base) = {
             let s = lock(&self.state);
@@ -929,7 +1111,7 @@ impl LargeFile {
         {
             let mut s = lock(&self.state);
             if reset {
-                *s = State::fresh(Arc::new(file), new_size, bom);
+                *s = State::fresh(Arc::new(file), new_size, bom, &head[..got]);
             } else {
                 s.file = Arc::new(file);
                 s.size = new_size;
@@ -989,10 +1171,10 @@ impl LargeFile {
             if got == 0 {
                 break;
             }
-            for i in memchr_iter(b'\n', &buf[..got]) {
+            for i in self.unit.nl_iter(&buf[..got]) {
                 remaining -= 1;
                 if remaining == 0 {
-                    let st = pos + i as u64 + 1;
+                    let st = pos + (i + self.unit.width()) as u64;
                     return Ok(if st < limit {
                         Locate::Found(st)
                     } else {
@@ -1019,7 +1201,7 @@ impl LargeFile {
         })
     }
 
-    fn decode_line<'a>(&self, bytes: &'a [u8], truncated: bool) -> Cow<'a, str> {
+    pub(crate) fn decode_line<'a>(&self, bytes: &'a [u8], truncated: bool) -> Cow<'a, str> {
         decode_bytes(self.encoding, bytes, truncated)
     }
 
@@ -1040,7 +1222,7 @@ impl LargeFile {
         };
         let file = lock(&self.state).file.clone();
         let end = file_len(&file)?;
-        let mut f = FwdLines::new(file, off, end, self.io_block(false));
+        let mut f = FwdLines::new(file, off, end, self.io_block(false), self.unit);
         let cap = MAX_LINE_BYTES.min(max_chars.saturating_mul(4).saturating_add(8));
         let mut lines = Vec::with_capacity(count.min(4096));
         while lines.len() < count {
@@ -1051,6 +1233,7 @@ impl LargeFile {
                 text: text[..cut_at].to_owned(),
                 truncated: r.truncated || cut,
                 offset: r.offset,
+                edited: false,
             });
         }
         let eof = lines.len() < count;
@@ -1063,18 +1246,19 @@ impl LargeFile {
         })
     }
 
-    fn encoded_len(&self, s: &str) -> u64 {
+    pub(crate) fn encoded_len(&self, s: &str) -> u64 {
         match self.encoding {
             TextEncoding::Legacy(e) if !s.is_ascii() || e == encoding_rs::ISO_2022_JP => {
                 encoding::encode(s, self.encoding).bytes.len() as u64
             }
             // One byte per character, whatever the character.
             TextEncoding::Latin1 => s.chars().count() as u64,
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => 2 * utf16_len(s) as u64,
             _ => s.len() as u64,
         }
     }
 
-    fn make_hit(
+    pub(crate) fn make_hit(
         &self,
         text: &str,
         line: u64,
@@ -1119,7 +1303,7 @@ impl LargeFile {
         p: FwdPass,
         cancel: &AtomicBool,
     ) -> Result<Option<Hit>> {
-        let mut f = FwdLines::new(file.clone(), p.off, p.end, self.io_block(true));
+        let mut f = FwdLines::new(file.clone(), p.off, p.end, self.io_block(true), self.unit);
         let mut line = p.line0;
         while let Some(r) = f.next_line(MAX_LINE_BYTES)? {
             if cancel.load(Ordering::Relaxed) {
@@ -1187,7 +1371,13 @@ impl LargeFile {
         stop: u64,
         cancel: &AtomicBool,
     ) -> Result<Option<Hit>> {
-        let mut b = BackLines::new(file.clone(), self.bom_len(), boundary, self.io_block(true))?;
+        let mut b = BackLines::new(
+            file.clone(),
+            self.bom_len(),
+            boundary,
+            self.io_block(true),
+            self.unit,
+        )?;
         let mut line = top;
         while let Some(r) = b.prev_line(MAX_LINE_BYTES)? {
             if cancel.load(Ordering::Relaxed) {
@@ -1217,7 +1407,7 @@ impl LargeFile {
         let mut wrapped = false;
         if let Locate::Found(off) = first {
             let end = file_len(&file)?;
-            let mut f = FwdLines::new(file.clone(), off, end, self.io_block(true));
+            let mut f = FwdLines::new(file.clone(), off, end, self.io_block(true), self.unit);
             if let Some(r) = f.next_line(MAX_LINE_BYTES)? {
                 let text = self.decode_line(f.bytes(&r), r.truncated);
                 let mut cols = ColumnCursor::new();
@@ -1261,7 +1451,7 @@ impl LargeFile {
         let re = q.build()?;
         let file = lock(&self.state).file.clone();
         let end = file_len(&file)?;
-        let mut f = FwdLines::new(file, self.bom_len(), end, self.io_block(true));
+        let mut f = FwdLines::new(file, self.bom_len(), end, self.io_block(true), self.unit);
         let mut total = 0u64;
         let mut lines = 0u32;
         while let Some(r) = f.next_line(MAX_LINE_BYTES)? {
@@ -1280,10 +1470,160 @@ impl LargeFile {
     }
 }
 
+/// What the editor (largeedit.rs) needs to know about a file that is completely indexed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Indexed {
+    pub(crate) size: u64,
+    /// Where line 0 starts (after the BOM).
+    pub(crate) base: u64,
+    pub(crate) lines: u64,
+    /// The file ends with a `\n`.
+    pub(crate) last_nl: bool,
+    /// CRC-32 of the whole file as the indexer read it.
+    pub(crate) crc: u32,
+}
+
+/// Counts the lines of bytes as they are written (a save builds the index of the new file this way, so the file need
+/// not be read again), with the same checkpoints, tail and CRC that indexing the file would give. Every call to
+/// `feed` must start on a code unit boundary.
+pub(crate) struct Scan {
+    unit: Unit,
+    k: u64,
+    base: u64,
+    pos: u64,
+    newlines: u64,
+    checkpoints: Vec<u64>,
+    last_nl: bool,
+    tail: Vec<u8>,
+    crc: crc32fast::Hasher,
+}
+
+impl Scan {
+    pub(crate) fn new(unit: Unit, checkpoint_lines: u64, base: u64) -> Scan {
+        Scan {
+            unit,
+            k: checkpoint_lines.max(1),
+            base,
+            pos: 0,
+            newlines: 0,
+            checkpoints: vec![base],
+            last_nl: false,
+            tail: Vec::new(),
+            crc: crc32fast::Hasher::new(),
+        }
+    }
+
+    pub(crate) fn feed(&mut self, data: &[u8]) {
+        if data.is_empty() {
+            return;
+        }
+        self.crc.update(data);
+        // The BOM is not part of any line (it has no line break in it either).
+        let skip = self.base.saturating_sub(self.pos).min(data.len() as u64) as usize;
+        let body = &data[skip..];
+        let at = self.pos + skip as u64;
+        let w = self.unit.width() as u64;
+        for i in self.unit.nl_iter(body) {
+            self.newlines += 1;
+            if self.newlines.is_multiple_of(self.k) {
+                self.checkpoints.push(at + i as u64 + w);
+            }
+        }
+        if !body.is_empty() {
+            self.last_nl = self.unit.ends_with_nl(body);
+        }
+        self.tail
+            .extend_from_slice(&data[data.len().saturating_sub(TAIL_FINGERPRINT)..]);
+        if self.tail.len() > TAIL_FINGERPRINT {
+            self.tail.drain(..self.tail.len() - TAIL_FINGERPRINT);
+        }
+        self.pos += data.len() as u64;
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.pos
+    }
+}
+
+impl LargeFile {
+    pub(crate) fn unit(&self) -> Unit {
+        self.unit
+    }
+
+    pub(crate) fn options(&self) -> IndexOptions {
+        self.opts
+    }
+
+    /// The open file the index describes.
+    pub(crate) fn handle(&self) -> Arc<File> {
+        lock(&self.state).file.clone()
+    }
+
+    /// The facts of the index, once the whole file is indexed (`None` before).
+    pub(crate) fn indexed(&self) -> Option<Indexed> {
+        let s = lock(&self.state);
+        (s.indexed_bytes >= s.size).then(|| Indexed {
+            size: s.size,
+            base: s.base,
+            lines: s.lines(),
+            last_nl: s.last_nl,
+            crc: s.crc.clone().finalize(),
+        })
+    }
+
+    /// How line `line` (0-based) ends; `None` when the line is not indexed.
+    pub(crate) fn line_term(&self, line: u64) -> Result<Option<Term>> {
+        let Locate::Found(off) = self.locate(line, false, None, None)? else {
+            return Ok(None);
+        };
+        let file = self.handle();
+        let end = lock(&self.state).indexed_bytes;
+        let mut f = FwdLines::new(file, off, end, self.io_block(false), self.unit);
+        Ok(f.next_line(0)?.map(|r| r.term))
+    }
+
+    /// Points the index at a file that a save has just written: `file` is open on it, `path` is where it is, and
+    /// `scan` counted the lines of everything that was written. When the bytes on disk are not the ones the scan saw (the
+    /// file was replaced again at once), the index starts over and the indexer has to run.
+    pub(crate) fn adopt(&self, path: PathBuf, file: File, scan: Scan) -> Result<()> {
+        let _g = lock(&self.index_lock);
+        let size = file.metadata()?.len();
+        let mut tail = vec![0u8; scan.tail.len()];
+        let at = size.saturating_sub(tail.len() as u64);
+        let got = read_full_at(&file, &mut tail, at)?;
+        let same = size == scan.pos && got == tail.len() && tail == scan.tail;
+        let mut head = [0u8; 3];
+        let hn = read_full_at(&file, &mut head, 0)?;
+        let file = Arc::new(file);
+        let state = if same {
+            State {
+                file,
+                size,
+                base: scan.base.min(size),
+                indexed_bytes: size,
+                newlines: scan.newlines,
+                last_nl: scan.last_nl,
+                checkpoints: scan.checkpoints,
+                tail: scan.tail,
+                crc: scan.crc,
+            }
+        } else {
+            let base = bom_len_for(self.encoding, &head[..hn]);
+            State::fresh(file, size, base, &head[..hn])
+        };
+        *lock(&self.state) = state;
+        *lock(&self.path) = path;
+        Ok(())
+    }
+}
+
 /// Decodes one line (no BOM handling: a U+FEFF inside a file is data).
-fn decode_bytes(enc: TextEncoding, bytes: &[u8], truncated: bool) -> Cow<'_, str> {
+pub(crate) fn decode_bytes(enc: TextEncoding, bytes: &[u8], truncated: bool) -> Cow<'_, str> {
     let mut text = match enc {
         TextEncoding::Legacy(e) => e.decode_without_bom_handling(bytes).0,
+        // A U+FEFF inside the file is a character like any other: only the BOM before line 0 is skipped.
+        TextEncoding::Utf16Le => encoding_rs::UTF_16LE.decode_without_bom_handling(bytes).0,
+        TextEncoding::Utf16Be => encoding_rs::UTF_16BE.decode_without_bom_handling(bytes).0,
         // Every byte is the character with the same number.
         TextEncoding::Latin1 => Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
         _ => String::from_utf8_lossy(bytes),
@@ -1343,26 +1683,48 @@ mod tests {
     }
 
     /// (offset, content without `\n` and a trailing `\r`) of every line, split the naive way.
-    fn split_ref(raw: &[u8], bom: usize) -> Vec<(u64, Vec<u8>)> {
+    fn split_ref(raw: &[u8], bom: usize, enc: TextEncoding) -> Vec<(u64, Vec<u8>)> {
+        // A code unit is one byte, or two for UTF-16; `\n` and `\r` are the units 0x0A and 0x0D.
+        let w = Unit::of(enc).width();
+        let unit = |i: usize| -> Option<u16> {
+            let b = raw.get(i..i + w)?;
+            Some(match enc {
+                TextEncoding::Utf16Le => u16::from_le_bytes([b[0], b[1]]),
+                TextEncoding::Utf16Be => u16::from_be_bytes([b[0], b[1]]),
+                _ => u16::from(b[0]),
+            })
+        };
         let mut out = Vec::new();
         let mut st = bom;
         let push = |out: &mut Vec<(u64, Vec<u8>)>, st: usize, end: usize| {
             let mut l = &raw[st..end];
-            if l.last() == Some(&b'\r') {
-                l = &l[..l.len() - 1];
+            if l.len() >= w && unit(end - w) == Some(0x0D) {
+                l = &l[..l.len() - w];
             }
             out.push((st as u64, l.to_vec()));
         };
-        for (i, &b) in raw.iter().enumerate().skip(bom) {
-            if b == b'\n' {
+        let mut i = bom;
+        while i + w <= raw.len() {
+            if unit(i) == Some(0x0A) {
                 push(&mut out, st, i);
-                st = i + 1;
+                st = i + w;
             }
+            i += w;
         }
         if st < raw.len() {
             push(&mut out, st, raw.len());
         }
         out
+    }
+
+    /// Number of `\n` code units after the BOM.
+    fn newlines_ref(raw: &[u8], bom: usize, enc: TextEncoding) -> u64 {
+        let nl = Unit::of(enc).ascii(b'\n');
+        let w = Unit::of(enc).width();
+        raw[bom..]
+            .chunks_exact(w)
+            .filter(|c| *c == &nl[..w])
+            .count() as u64
     }
 
     fn ref_text(enc: TextEncoding, b: &[u8]) -> String {
@@ -1376,6 +1738,8 @@ mod tests {
             (TextEncoding::Windows1252, 0),
             (TextEncoding::Latin1, 0),
             (TextEncoding::Legacy(encoding_rs::SHIFT_JIS), 0),
+            (TextEncoding::Utf16Le, 2),
+            (TextEncoding::Utf16Be, 2),
         ]
     }
 
@@ -1498,17 +1862,26 @@ mod tests {
     }
 
     #[test]
-    fn refuses_utf16_and_binary() {
+    fn reads_utf16_and_refuses_binary() {
         let le = encoding::encode("hello\nworld\n", TextEncoding::Utf16Le).bytes;
         let (_d, p) = write_tmp(&le);
-        let e = LargeFile::open(&p, IndexOptions::default()).err().unwrap();
-        assert!(e.to_string().contains("UTF-16"), "{e}");
-        let be: Vec<u8> = "hello world"
+        let (lf, info) = LargeFile::open(&p, opts(3, 1)).unwrap();
+        assert_eq!((info.encoding, info.bom_len), (TextEncoding::Utf16Le, 2));
+        lf.index_all(&NO).unwrap();
+        let t: Vec<String> = all_lines(&lf, 100).into_iter().map(|l| l.text).collect();
+        assert_eq!(t, ["hello", "world"]);
+        assert_eq!(lf.line_offset(1).unwrap(), Some(14));
+        let be: Vec<u8> = "hello world\r\nagain"
             .encode_utf16()
             .flat_map(|u| u.to_be_bytes())
             .collect();
         let (_d2, p2) = write_tmp(&be);
-        assert!(LargeFile::open(&p2, IndexOptions::default()).is_err());
+        let (lf, info) = LargeFile::open(&p2, opts(5, 1)).unwrap();
+        assert_eq!((info.encoding, info.bom_len), (TextEncoding::Utf16Be, 0));
+        assert_eq!(info.eol, Eol::Crlf);
+        lf.index_all(&NO).unwrap();
+        let t: Vec<String> = all_lines(&lf, 100).into_iter().map(|l| l.text).collect();
+        assert_eq!(t, ["hello world", "again"]);
         let (_d3, p3) = write_tmp(b"abc\0\0\0\0def\n\x01\x02");
         let e = LargeFile::open(&p3, IndexOptions::default()).err().unwrap();
         assert!(e.to_string().contains("binary"), "{e}");
@@ -1523,7 +1896,7 @@ mod tests {
                     let lines = rng.below(40);
                     let raw = gen_file(&mut rng, enc, lines, eol, trailing);
                     let (_d, p) = write_tmp(&raw);
-                    let want = split_ref(&raw, bom);
+                    let want = split_ref(&raw, bom, enc);
                     for (chunk, cp) in [(1, 1), (7, 3), (7, 1), (13, 4), (1000, 3)] {
                         let lf = open_idx(&p, chunk, cp, Some(enc));
                         let st = lf.status();
@@ -1536,8 +1909,7 @@ mod tests {
                         assert_eq!(st.indexed_lines, want.len() as u64);
                         assert_eq!(st.indexed_bytes, raw.len() as u64);
                         let stored = lock(&lf.state).checkpoints.len() as u64;
-                        let expect =
-                            1 + (raw[bom..].iter().filter(|b| **b == b'\n').count() as u64) / cp;
+                        let expect = 1 + newlines_ref(&raw, bom, enc) / cp;
                         assert_eq!(stored, expect);
                     }
                 }
@@ -1571,7 +1943,7 @@ mod tests {
             for eol in 0..4 {
                 let raw = gen_file(&mut rng, enc, 37, eol, eol % 2 == 0);
                 let (_d, p) = write_tmp(&raw);
-                let want = split_ref(&raw, bom);
+                let want = split_ref(&raw, bom, enc);
                 for (chunk, cp) in [(1, 1), (7, 3), (64, 5)] {
                     let lf = open_idx(&p, chunk, cp, Some(enc));
                     for first in [0usize, 1, 2, 5, 11, 36, 37, 40] {
@@ -1686,7 +2058,7 @@ mod tests {
         for (enc, bom) in encs() {
             let raw = gen_file(&mut rng, enc, 45, 2, false);
             let (_d, p) = write_tmp(&raw);
-            let want = split_ref(&raw, bom);
+            let want = split_ref(&raw, bom, enc);
             for (chunk, cp) in [(5, 3), (64, 1), (1000, 7)] {
                 let lf = open_idx(&p, chunk, cp, Some(enc));
                 for (i, (off, _)) in want.iter().enumerate() {
@@ -1920,7 +2292,7 @@ mod tests {
     ) -> Vec<(u64, usize, usize)> {
         let re = qu.build().unwrap();
         let mut out = Vec::new();
-        for (i, (_, b)) in split_ref(raw, bom).iter().enumerate() {
+        for (i, (_, b)) in split_ref(raw, bom, enc).iter().enumerate() {
             let t = ref_text(enc, b);
             for m in re.find_iter(&t).filter(|m| !m.is_empty()) {
                 out.push((i as u64, utf16_len(&t[..m.start()]), utf16_len(m.as_str())));
@@ -2144,9 +2516,11 @@ mod tests {
                 if h.wrapped {
                     break;
                 }
+                let foo = encoding::encode("foo", enc).bytes;
+                let foo = &foo[foo.len() - Unit::of(enc).width() * 3..];
                 assert_eq!(
-                    &raw[h.byte_offset as usize..h.byte_offset as usize + 3],
-                    b"foo",
+                    &raw[h.byte_offset as usize..h.byte_offset as usize + foo.len()],
+                    foo,
                     "{enc:?}"
                 );
                 n += 1;

@@ -365,15 +365,18 @@ async fn find_files(
 
 // ---- large files ---------------------------------------------------------------
 
+use nimble_core::largeedit::{
+    DiskState, EditLine, EditState, LargeDoc, Replaced, ReplacedAll, Saved, Undone,
+};
 use nimble_core::largefile::{
-    self, CancelRegistry, Direction, Hit, IndexOptions, IndexStatus, LargeFile, LargeQuery,
-    LinesChunk, OpenInfo, SearchPos,
+    self, CancelRegistry, Direction, Hit, IndexOptions, IndexStatus, LargeQuery, LinesChunk,
+    OpenInfo, SearchPos,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
 struct LargeHandle {
-    file: Arc<LargeFile>,
-    /// One cancellation flag per running search / count, by the id the viewer picked.
+    doc: Arc<LargeDoc>,
+    /// One cancellation flag per running search / count / replace / save, by the id the viewer picked.
     ops: CancelRegistry,
     /// Stops the background indexer.
     closed: Arc<AtomicBool>,
@@ -397,14 +400,40 @@ impl LargeFiles {
 /// Indexes in the background until the whole file is done or the viewer closed. Does nothing while
 /// an indexer is already running for this file.
 fn spawn_indexer(h: &LargeHandle) {
-    let _ = h.file.spawn_indexer(h.closed.clone());
+    let _ = h.doc.file().spawn_indexer(h.closed.clone());
+}
+
+/// The message of a failed search, count or replace: "cancelled" when it was cancelled.
+fn op_err(e: nimble_core::Error) -> String {
+    if largefile::is_cancelled(&e) {
+        largefile::CANCELLED.to_string()
+    } else {
+        e.to_string()
+    }
+}
+
+/// Runs `f` on a blocking thread with the cancellation flag of `op`.
+async fn with_op<T: Send + 'static>(
+    h: Arc<LargeHandle>,
+    op: u64,
+    f: impl FnOnce(&LargeDoc, &AtomicBool) -> nimble_core::Result<T> + Send + 'static,
+) -> CmdResult<T> {
+    let cancel = h.ops.begin(op);
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = f(&h.doc, &cancel);
+        h.ops.end(op);
+        r
+    })
+    .await
+    .map_err(err)?
+    .map_err(op_err)
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileMeta {
     size: u64,
-    /// Above the limit for normal editing: such files open in the read-only large-file viewer.
+    /// Above the limit for normal editing: such files open in the large-file viewer.
     large: bool,
 }
 
@@ -425,6 +454,7 @@ struct LargeOpened {
     id: u64,
     info: OpenInfo,
     status: IndexStatus,
+    edit: EditState,
 }
 
 #[tauri::command]
@@ -433,15 +463,16 @@ async fn lf_open(
     path: String,
     encoding: Option<TextEncoding>,
 ) -> CmdResult<LargeOpened> {
-    let (file, info) = tauri::async_runtime::spawn_blocking(move || {
-        LargeFile::open_with(Path::new(&path), IndexOptions::default(), encoding)
+    let (doc, info) = tauri::async_runtime::spawn_blocking(move || {
+        LargeDoc::open(Path::new(&path), IndexOptions::default(), encoding)
     })
     .await
     .map_err(err)?
     .map_err(err)?;
-    let status = file.status();
+    let status = doc.status();
+    let edit = doc.edit_state();
     let handle = Arc::new(LargeHandle {
-        file: Arc::new(file),
+        doc: Arc::new(doc),
         ops: CancelRegistry::default(),
         closed: Arc::default(),
     });
@@ -453,12 +484,17 @@ async fn lf_open(
         id
     };
     spawn_indexer(&handle);
-    Ok(LargeOpened { id, info, status })
+    Ok(LargeOpened {
+        id,
+        info,
+        status,
+        edit,
+    })
 }
 
 #[tauri::command]
 async fn lf_status(files: State<'_, LargeFiles>, id: u64) -> CmdResult<IndexStatus> {
-    Ok(files.get(id)?.file.status())
+    Ok(files.get(id)?.doc.status())
 }
 
 #[tauri::command]
@@ -471,7 +507,7 @@ async fn lf_read(
 ) -> CmdResult<LinesChunk> {
     let h = files.get(id)?;
     tauri::async_runtime::spawn_blocking(move || {
-        h.file
+        h.doc
             .read_lines(first, count.min(500), max_chars.clamp(80, 20_000))
     })
     .await
@@ -488,21 +524,10 @@ async fn lf_search(
     direction: Direction,
     op: u64,
 ) -> CmdResult<Option<Hit>> {
-    let h = files.get(id)?;
-    let cancel = h.ops.begin(op);
-    let r = tauri::async_runtime::spawn_blocking(move || {
-        let r = h.file.search(&query, from, direction, &cancel);
-        h.ops.end(op);
-        r
+    with_op(files.get(id)?, op, move |d, c| {
+        d.search(&query, from, direction, c)
     })
-    .await;
-    r.map_err(err)?.map_err(|e| {
-        if largefile::is_cancelled(&e) {
-            largefile::CANCELLED.to_string()
-        } else {
-            e.to_string()
-        }
-    })
+    .await
 }
 
 #[tauri::command]
@@ -512,24 +537,13 @@ async fn lf_count(
     query: LargeQuery,
     op: u64,
 ) -> CmdResult<u64> {
-    let h = files.get(id)?;
-    let cancel = h.ops.begin(op);
-    let r = tauri::async_runtime::spawn_blocking(move || {
-        let r = h.file.count_matches(&query, &cancel, &mut |_| {});
-        h.ops.end(op);
-        r
+    with_op(files.get(id)?, op, move |d, c| {
+        d.count_matches(&query, c, &mut |_| {})
     })
-    .await;
-    r.map_err(err)?.map_err(|e| {
-        if largefile::is_cancelled(&e) {
-            largefile::CANCELLED.to_string()
-        } else {
-            e.to_string()
-        }
-    })
+    .await
 }
 
-/// Stops the search or count `op` of this file; without `op`, all that run now.
+/// Stops the search, count, replace or save `op` of this file; without `op`, all that run now.
 #[tauri::command]
 fn lf_cancel(files: State<'_, LargeFiles>, id: u64, op: Option<u64>) {
     if let Ok(h) = files.get(id) {
@@ -540,12 +554,12 @@ fn lf_cancel(files: State<'_, LargeFiles>, id: u64, op: Option<u64>) {
     }
 }
 
-/// Picks up appended data (follow mode) and restarts the indexer for the new part.
+/// Picks up appended data (follow mode) and restarts the indexer for the new part. Refused while the file has edits.
 #[tauri::command]
 async fn lf_refresh(files: State<'_, LargeFiles>, id: u64) -> CmdResult<IndexStatus> {
     let h = files.get(id)?;
     let h2 = h.clone();
-    let st = tauri::async_runtime::spawn_blocking(move || h2.file.refresh())
+    let st = tauri::async_runtime::spawn_blocking(move || h2.doc.refresh())
         .await
         .map_err(err)?
         .map_err(err)?;
@@ -561,6 +575,179 @@ fn lf_close(files: State<'_, LargeFiles>, id: u64) {
         h.closed.store(true, Ordering::Relaxed);
         h.ops.cancel_all();
     }
+}
+
+// Editing (see nimble_core::largeedit). Edits stay in memory until they are saved.
+
+/// A failed edit or save, with a kind the viewer can react to: "conflict" (the file changed on disk), "space" (not
+/// enough room on the drive), "limit" (the edits would not fit in memory), "lossy" (the encoding cannot hold the text),
+/// "cancelled", or "other".
+#[derive(Serialize)]
+struct LargeFailure {
+    kind: &'static str,
+    message: String,
+}
+
+fn large_failure(e: nimble_core::Error) -> LargeFailure {
+    use nimble_core::Error as E;
+    LargeFailure {
+        kind: match &e {
+            E::Conflict(_) => "conflict",
+            E::NoSpace(..) => "space",
+            E::Limit(_) => "limit",
+            E::Lossy(_) => "lossy",
+            e if largefile::is_cancelled(e) => "cancelled",
+            _ => "other",
+        },
+        message: e.to_string(),
+    }
+}
+
+async fn edit_op<T: Send + 'static>(
+    h: Arc<LargeHandle>,
+    f: impl FnOnce(&LargeDoc) -> nimble_core::Result<T> + Send + 'static,
+) -> Result<T, LargeFailure> {
+    tauri::async_runtime::spawn_blocking(move || f(&h.doc))
+        .await
+        .map_err(|e| LargeFailure {
+            kind: "other",
+            message: e.to_string(),
+        })?
+        .map_err(large_failure)
+}
+
+fn gone(e: String) -> LargeFailure {
+    LargeFailure {
+        kind: "other",
+        message: e,
+    }
+}
+
+#[tauri::command]
+async fn lf_edit_state(files: State<'_, LargeFiles>, id: u64) -> CmdResult<EditState> {
+    Ok(files.get(id)?.doc.edit_state())
+}
+
+/// The text of a line for editing, and whether it can be edited.
+#[tauri::command]
+async fn lf_line(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    line: u64,
+) -> Result<EditLine, LargeFailure> {
+    edit_op(files.get(id).map_err(gone)?, move |d| d.line_for_edit(line)).await
+}
+
+/// Replaces lines `[first, first + count)` with `lines` (one undo step).
+#[tauri::command]
+async fn lf_edit(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    first: u64,
+    count: u64,
+    lines: Vec<String>,
+) -> Result<EditState, LargeFailure> {
+    edit_op(files.get(id).map_err(gone)?, move |d| {
+        d.edit(first, count, lines)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lf_undo(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    redo: bool,
+) -> Result<Option<Undone>, LargeFailure> {
+    edit_op(files.get(id).map_err(gone)?, move |d| {
+        if redo {
+            d.redo()
+        } else {
+            d.undo()
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lf_replace(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    query: LargeQuery,
+    line: u64,
+    column: usize,
+    replacement: String,
+) -> Result<Replaced, LargeFailure> {
+    edit_op(files.get(id).map_err(gone)?, move |d| {
+        d.replace_one(&query, line, column, &replacement)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn lf_replace_all(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    query: LargeQuery,
+    replacement: String,
+    op: u64,
+) -> Result<ReplacedAll, LargeFailure> {
+    let h = files.get(id).map_err(gone)?;
+    let cancel = h.ops.begin(op);
+    let r = edit_op(h.clone(), move |d| {
+        d.replace_all(&query, &replacement, &cancel)
+    })
+    .await;
+    h.ops.end(op);
+    r
+}
+
+/// Saves the edits: to the file itself, or with `path` to another file (Save As; the tab then shows that file). Without
+/// `force`, a file that changed on disk is not overwritten (kind "conflict").
+#[tauri::command]
+async fn lf_save(
+    gate: State<'_, DocGate>,
+    files: State<'_, LargeFiles>,
+    id: u64,
+    path: Option<String>,
+    force: bool,
+    op: u64,
+) -> Result<Saved, LargeFailure> {
+    let h = files.get(id).map_err(gone)?;
+    let cancel = h.ops.begin(op);
+    let to = path.clone();
+    let r = edit_op(h.clone(), move |d| {
+        d.save(to.as_deref().map(Path::new), force, &cancel)
+    })
+    .await;
+    h.ops.end(op);
+    if let Ok(s) = &r {
+        // The index of the new file was built while it was written; only a file that was replaced again at once
+        // needs indexing.
+        if !s.status.done {
+            spawn_indexer(&h);
+        }
+        if let Some(p) = &path {
+            register_doc(&gate, p, &s.info.path);
+        }
+    }
+    r
+}
+
+/// Bytes written so far and in all by the save that runs now.
+#[tauri::command]
+fn lf_save_progress(files: State<'_, LargeFiles>, id: u64) -> CmdResult<(u64, u64)> {
+    Ok(files.get(id)?.doc.save_progress())
+}
+
+/// Whether the file on disk is still the one that was opened or last saved.
+#[tauri::command]
+async fn lf_check(files: State<'_, LargeFiles>, id: u64) -> CmdResult<DiskState> {
+    let h = files.get(id)?;
+    tauri::async_runtime::spawn_blocking(move || h.doc.check_disk())
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 // ---- hashes -------------------------------------------------------------------
@@ -1360,6 +1547,15 @@ pub fn run() {
             lf_cancel,
             lf_refresh,
             lf_close,
+            lf_edit_state,
+            lf_line,
+            lf_edit,
+            lf_undo,
+            lf_replace,
+            lf_replace_all,
+            lf_save,
+            lf_save_progress,
+            lf_check,
             hash_text,
             hash_file,
             replace_in_folder,

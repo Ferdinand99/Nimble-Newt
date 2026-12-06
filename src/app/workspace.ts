@@ -5,7 +5,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { bookmarkEffects, bookmarkedLines, setBookmarkEffect } from "../editor/bookmarks";
 import { compartments, languageExtension, makeState, onEditorUpdate, reconfigureEffects, setCompletionExtension, setMinimapExtension, type ViewOptions } from "../editor/setup";
-import { api, errorMessage, type Encoding, type Eol, type LargeOpened, type OpenedFile, type RestoredTab } from "../lib/api";
+import { api, errorMessage, type Encoding, type Eol, type LargeEditState, type LargeOpened, type OpenedFile, type RestoredTab } from "../lib/api";
+import { isLargeFailure } from "../lib/largeEdit";
 import { debounce, h } from "../lib/dom";
 import { adoptable, mergeIndent, pendingConversion, saveChanges, shapeOf, type EditorConfigInfo } from "../lib/editorconfig";
 import { t } from "../lib/i18n";
@@ -52,8 +53,8 @@ export interface Doc {
   bookmarks: number[];
   /** Reload automatically when the file grows or changes on disk, and stay at the end (like `tail -f`). */
   follow: boolean;
-  /** Set for files opened in the read-only large-file viewer instead of the editor. */
-  large: { opened: LargeOpened; viewer: LargeViewer | null } | null;
+  /** Set for files opened in the large-file viewer instead of the editor; `edit` says whether it has unsaved edits. */
+  large: { opened: LargeOpened; viewer: LargeViewer | null; edit: LargeEditState } | null;
   /** How the tab is shown when it is Markdown: editor only, editor and rendered view, or rendered view only. */
   mdView: MdView;
   /** What the `.editorconfig` files said about the file when it was last read or saved; `null` when not used. */
@@ -263,7 +264,7 @@ export class Workspace {
   }
 
   isDirty(doc: Doc): boolean {
-    if (doc.large) return false;
+    if (doc.large) return doc.large.edit.dirty;
     if (doc.forceDirty) return true;
     const st = this.stateOf(doc);
     if (!st) return false;
@@ -1085,6 +1086,12 @@ export class Workspace {
     }
     doc.follow = !doc.follow;
     if (doc.large) {
+      // Following reads the file again, which the edits of a large file refer to as it was.
+      if (doc.follow && doc.large.edit.dirty) {
+        doc.follow = false;
+        toast(t("follow.unsaved"), "warning");
+        return;
+      }
       doc.large.viewer?.setFollow(doc.follow);
       this.emit("doc");
       return;
@@ -1170,7 +1177,7 @@ export class Workspace {
       await import("../ui/largeView"); // load the viewer code before it is needed synchronously
       const opened = await api.lfOpen(doc.path!, enc);
       this.disposeLarge(doc);
-      doc.large = { opened, viewer: null };
+      doc.large = { opened, viewer: null, edit: opened.edit };
       doc.encoding = opened.info.encoding;
       doc.eol = opened.info.eol;
       doc.langId = "plaintext";
@@ -1192,7 +1199,18 @@ export class Workspace {
     this.hideLarge();
     const l = doc.large!;
     const host = document.getElementById("editor")!.parentElement!;
-    l.viewer ??= new LargeViewer(host, l.opened, { onChange: () => this.emit("selection") });
+    l.viewer ??= new LargeViewer(host, l.opened, {
+      onChange: () => this.emit("selection"),
+      onEdit: (st) => {
+        const was = l.edit.dirty;
+        l.edit = st;
+        if (was !== st.dirty) {
+          this.emit("tabs");
+          this.updateWindowTitle();
+        }
+        this.emit("doc");
+      },
+    });
     document.getElementById("editor")!.style.visibility = "hidden";
     l.viewer.setVisible(true);
     this.emit("selection");
@@ -1293,10 +1311,7 @@ export class Workspace {
    * cannot hold is refused too, unless `allowLossy`; the user then picks UTF-8, saving anyway or cancel.
    */
   async save(doc: Doc, skipCheck = false, allowLossy = false): Promise<boolean> {
-    if (doc.large) {
-      toast(t("large.readOnly"), "info");
-      return true;
-    }
+    if (doc.large) return this.saveLarge(doc, null, skipCheck);
     if (!doc.path) return this.saveAs(doc);
     if (!this.stateOf(doc)) return true;
     await this.applyEditorConfigRules(doc);
@@ -1365,9 +1380,61 @@ export class Workspace {
     return this.save(doc, skipCheck, plan.allowLossy);
   }
 
+  /**
+   * Saves the edits of a large file, to its own file or (`to`) another one. The original is never written in place: the
+   * backend writes a new file and swaps it in (see nimble_core::largeedit). A file that changed on disk is not overwritten
+   * without asking; the user can overwrite it, save under another name, or cancel (the edits stay).
+   */
+  private async saveLarge(doc: Doc, to: string | null, force = false): Promise<boolean> {
+    const l = doc.large!;
+    if (!l.viewer) return true; // never shown, so never edited
+    if (!to && !l.edit.dirty) return true;
+    try {
+      const s = await l.viewer.save(to, force);
+      l.edit = s.edit;
+      if (to) {
+        const prev = doc.path;
+        doc.path = s.info.path;
+        doc.title = basename(s.info.path);
+        this.addRecent(s.info.path);
+        if (prev && prev !== s.info.path) void api.mdForget(prev).catch(() => {});
+        this.emit("active");
+      }
+      doc.savedMtime = s.mtimeMs;
+      doc.missing = false;
+      this.emit("tabs");
+      this.emit("doc");
+      this.updateWindowTitle();
+      this.persist();
+      return true;
+    } catch (e) {
+      if (isLargeFailure(e, "conflict")) {
+        const choice = await openSheet<"overwrite" | "saveAs" | "cancel">({
+          title: t("conflict.title", { name: doc.title }),
+          alert: true,
+          body: h("p", {}, t("large.conflict")),
+          dismissValue: "cancel",
+          choices: [
+            { value: "cancel", label: t("common.cancel") },
+            { value: "saveAs", label: t("dialog.saveAs") },
+            { value: "overwrite", label: t("conflict.overwrite"), kind: "danger" },
+          ],
+        });
+        if (choice === "overwrite") return this.saveLarge(doc, to, true);
+        if (choice === "saveAs") return this.saveAs(doc);
+        return false;
+      }
+      if (isLargeFailure(e, "cancelled")) return false;
+      const { largeFailureMessage } = await import("../ui/largeView");
+      toast(t("toast.saveFailed", { name: doc.title, error: largeFailureMessage(e) }), "error", 10000);
+      return false;
+    }
+  }
+
   async saveAs(doc: Doc): Promise<boolean> {
     const path = await saveDialog({ title: t("dialog.saveAs"), defaultPath: doc.path ?? doc.title });
     if (!path) return false;
+    if (doc.large) return this.saveLarge(doc, path, true);
     const prev = { path: doc.path, title: doc.title, eol: doc.eol, encoding: doc.encoding, indent: doc.indent, editorconfig: doc.editorconfig };
     doc.path = path;
     doc.title = basename(path);
@@ -1534,6 +1601,7 @@ export class Workspace {
   async reopenWithEncoding(doc: Doc, enc: Encoding): Promise<void> {
     if (!doc.path) return;
     if (doc.large) {
+      if (doc.large.edit.dirty && !(await confirmSheet(t("reopen.title"), t("reopen.message"), t("reopen.confirm"), true))) return;
       if (!(await this.openLarge(doc, enc))) return;
       if (doc.id === this.activeId) await this.showLarge(doc);
       this.emit("tabs");
@@ -1603,6 +1671,7 @@ export class Workspace {
     if (this.checking) return;
     this.checking = true;
     try {
+      await this.checkLargeOnDisk();
       const cand = this.docs.filter((d) => d.path && d.state);
       if (!cand.length) return;
       const mtimes = await api.fileMtimes(cand.map((d) => d.path!));
@@ -1650,6 +1719,28 @@ export class Workspace {
     }
   }
 
+  /** Large files whose file was given as changed on disk already, so the warning comes once. */
+  private readonly largeWarned = new Set<number>();
+
+  /**
+   * A large file with edits that changed on disk gets a warning (once): saving will ask before overwriting it. Without
+   * edits nothing is said: a log that grows is normal, and follow mode is there for it.
+   */
+  private async checkLargeOnDisk(): Promise<void> {
+    for (const doc of this.docs.filter((d) => d.large?.edit.dirty)) {
+      const id = doc.large!.opened.id;
+      try {
+        const st = await api.lfCheck(id);
+        if ((st.changed || st.missing) && !this.largeWarned.has(id)) {
+          this.largeWarned.add(id);
+          toast(t("large.changedOnDisk", { name: doc.title }), "warning", 10000);
+        } else if (!st.changed && !st.missing) this.largeWarned.delete(id);
+      } catch {
+        /* the tab was closed meanwhile */
+      }
+    }
+  }
+
   // ---- session -----------------------------------------------------------------------------
 
   /** Writes unsaved buffers and tab metadata. Only changed buffers are rewritten. */
@@ -1685,7 +1776,8 @@ export class Workspace {
           diskEncoding: d.diskEncoding,
           eol: d.eol,
           language: d.langManual ? d.langId : null,
-          dirty: this.isDirty(d),
+          // The edits of a large file are not kept across a restart (see nimble_core::largeedit): the tab comes back clean.
+          dirty: d.large ? false : this.isDirty(d),
           selectionAnchor: d.anchor,
           selectionHead: d.head,
           scrollTop: d.scrollTop,

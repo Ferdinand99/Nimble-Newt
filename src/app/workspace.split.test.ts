@@ -48,7 +48,12 @@ vi.mock("../lib/api", async (importOriginal) => {
       }),
       lfOpen: vi.fn(async () => {
         if (lfFails) throw new Error("cannot open");
-        return { id: "lf1", info: { encoding: "UTF-8", eol: "LF" }, status: { done: true, size: 1, indexedBytes: 1, indexedLines: 1, totalLines: 1 } };
+        return {
+          id: "lf1",
+          info: { encoding: "UTF-8", eol: "LF" },
+          status: { done: true, size: 1, indexedBytes: 1, indexedLines: 1, totalLines: 1 },
+          edit: { editable: true, reason: null, dirty: false, lines: 1, canUndo: false, canRedo: false, changes: 0, usedBytes: 0, limitBytes: 1, saving: false },
+        };
       }),
       lfClose: vi.fn(async () => {}),
       saveFile: vi.fn(async (path: string, text: string) => {

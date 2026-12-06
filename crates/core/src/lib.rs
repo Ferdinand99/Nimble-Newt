@@ -12,6 +12,7 @@ mod git_guard;
 #[cfg(test)]
 mod git_testpack;
 pub mod hash;
+pub mod largeedit;
 pub mod largefile;
 pub mod mdassets;
 pub mod search;
@@ -31,6 +32,12 @@ pub enum Error {
     /// Saving would lose characters the target encoding (the label) cannot represent.
     #[error("some characters cannot be represented in {0}")]
     Lossy(String),
+    /// A save needs more room than the drive has free: (bytes needed, bytes free).
+    #[error("not enough free space on the drive: saving needs {0} bytes, {1} are free; nothing was written")]
+    NoSpace(u64, u64),
+    /// An edit of a large file would go past the limits of what is kept in memory (see largeedit.rs).
+    #[error("{0}")]
+    Limit(String),
     #[error("invalid pattern: {0}")]
     Pattern(String),
     #[error("serialization error: {0}")]

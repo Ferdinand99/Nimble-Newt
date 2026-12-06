@@ -69,3 +69,16 @@ the real worker bootstrap and without its lockdown part, so the policy is shown 
 opens the file on disk (read only) next to the buffer, that the apply button changes the buffer and writes nothing, that an
 untitled tab does not offer the command and the backend is told to grey out the native menu entry, and that a file that changed
 or was deleted on disk is said so in a notice.
+
+## Editing in the large-file viewer
+
+`largeEdit.spec.ts` uses the same real front end, but its calls for the large file go to the real Rust code: `lf_bridge`
+(`crates/core/examples/lf_bridge.rs`) runs the app's large-file commands on `nimble_core::largeedit` and answers over
+standard input and output. A file is generated for every test (`NN_E2E_LARGE_MB` MiB, 8 by default) and read back from disk
+after each save. It checks editing a line in place, splitting and joining lines, deleting a line, the modified marker, that a
+save writes exactly those edits (and the view then shows the saved file), undo and redo, Replace All in one undo step, and
+that a file another program changed is not overwritten without asking (Cancel writes nothing, Overwrite writes the edited
+version).
+
+Build the bridge first (CI does): `cargo build -p nimble-core --example lf_bridge`, or point `NN_LF_BRIDGE` at it. Without it
+the spec is skipped, except in CI, where it fails. Run it with a file above the 256 MB limit with `NN_E2E_LARGE_MB=300`.

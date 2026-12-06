@@ -1,0 +1,1282 @@
+//! The edits are checked against a naive model: the file split into lines (bytes and terminator) in a vector, edited
+//! with the same rules, and written out by concatenation. Random files in every encoding go through the real code with
+//! small index chunks and checkpoints, so pieces, chunk edges and checkpoints all get crossed.
+
+use super::*;
+use crate::largefile::{self, decode_bytes, Unit};
+use std::io::{BufRead, BufReader};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+static NO: AtomicBool = AtomicBool::new(false);
+
+struct Lcg(u64);
+impl Lcg {
+    fn next(&mut self) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize
+    }
+    fn below(&mut self, n: usize) -> usize {
+        self.next() % n.max(1)
+    }
+}
+
+fn opts(chunk: usize, cp: u64) -> IndexOptions {
+    IndexOptions {
+        checkpoint_lines: cp,
+        chunk_bytes: chunk,
+    }
+}
+
+fn open(p: &Path, o: IndexOptions, enc: Option<TextEncoding>) -> LargeDoc {
+    let (d, _) = LargeDoc::open(p, o, enc).unwrap();
+    d.file().index_all(&NO).unwrap();
+    d
+}
+
+fn q(pattern: &str, regex: bool) -> LargeQuery {
+    LargeQuery {
+        pattern: pattern.into(),
+        regex,
+        case_sensitive: false,
+        whole_word: false,
+    }
+}
+
+// ---- the model -------------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq)]
+struct Model {
+    enc: TextEncoding,
+    unit: Unit,
+    bom: Vec<u8>,
+    /// Content (without terminator) and terminator of every line.
+    lines: Vec<(Vec<u8>, Term)>,
+    dominant: Term,
+}
+
+impl Model {
+    fn parse(raw: &[u8], enc: TextEncoding, dominant: Term) -> Model {
+        let unit = Unit::of(enc);
+        let w = unit.width();
+        let bom = largefile::bom_len_for(enc, raw) as usize;
+        let mut lines = Vec::new();
+        let mut st = bom;
+        while st < raw.len() {
+            let rest = &raw[st..];
+            let (content, term, used) = match unit.find_nl(rest) {
+                Some(i) => {
+                    let c = &rest[..i];
+                    if unit.ends_with_cr(c) {
+                        (&c[..c.len() - w], Term::CrLf, i + w)
+                    } else {
+                        (c, Term::Lf, i + w)
+                    }
+                }
+                None => {
+                    if unit.ends_with_cr(rest) {
+                        (&rest[..rest.len() - w], Term::Cr, rest.len())
+                    } else {
+                        (rest, Term::None, rest.len())
+                    }
+                }
+            };
+            lines.push((content.to_vec(), term));
+            st += used;
+        }
+        Model {
+            enc,
+            unit,
+            bom: raw[..bom].to_vec(),
+            lines,
+            dominant,
+        }
+    }
+
+    fn text(&self, i: usize) -> String {
+        decode_bytes(self.enc, &self.lines[i].0, false).into_owned()
+    }
+
+    fn texts(&self) -> Vec<String> {
+        (0..self.lines.len()).map(|i| self.text(i)).collect()
+    }
+
+    fn editable(&self, i: usize) -> bool {
+        let t = self.text(i);
+        !t.contains('\r')
+            && self.lines[i].0.len() <= MAX_EDIT_LINE_BYTES
+            && encode_line(&t, self.enc).as_deref() == Some(&self.lines[i].0[..])
+    }
+
+    fn serialize(&self) -> Vec<u8> {
+        let mut out = self.bom.clone();
+        let n = self.lines.len();
+        for (i, (c, t)) in self.lines.iter().enumerate() {
+            out.extend_from_slice(c);
+            let t = match (t, i + 1 == n) {
+                (Term::None, false) => self.dominant,
+                (Term::Cr, false) => Term::CrLf,
+                (t, _) => *t,
+            };
+            out.extend_from_slice(&term_bytes(self.unit, t));
+        }
+        out
+    }
+
+    /// What `LargeDoc::edit` does. `Ok(true)` when something changed.
+    fn edit(
+        &mut self,
+        first: usize,
+        count: usize,
+        texts: &[String],
+    ) -> std::result::Result<bool, ()> {
+        let total = self.lines.len();
+        if first > total || count > total - first {
+            return Err(());
+        }
+        if !texts.is_empty() {
+            if (first..first + count).any(|i| !self.editable(i)) {
+                return Err(());
+            }
+            if count == texts.len() && (0..count).all(|k| self.text(first + k) == texts[k]) {
+                return Ok(false);
+            }
+        } else if count == 0 {
+            return Ok(false);
+        }
+        let t_first = (count > 0).then(|| self.lines[first].1);
+        let t_last = if count > 0 {
+            Some(self.lines[first + count - 1].1)
+        } else if first == total && total > 0 {
+            Some(self.lines[total - 1].1)
+        } else {
+            None
+        };
+        let fill = match t_first {
+            Some(t @ (Term::Lf | Term::CrLf)) => t,
+            _ => self.dominant,
+        };
+        let mut new = Vec::new();
+        for (i, t) in texts.iter().enumerate() {
+            let bytes = encode_line(t, self.enc).ok_or(())?;
+            let term = if i + 1 == texts.len() {
+                t_last.unwrap_or(fill)
+            } else {
+                fill
+            };
+            new.push((bytes, term));
+        }
+        self.lines.splice(first..first + count, new);
+        Ok(true)
+    }
+
+    /// Non-empty matches as (line, UTF-16 column, length).
+    fn matches(&self, re: &Regex) -> Vec<(u64, usize, usize)> {
+        let mut out = Vec::new();
+        for (i, t) in self.texts().iter().enumerate() {
+            for m in re.find_iter(t).filter(|m| !m.is_empty()) {
+                out.push((i as u64, utf16_len(&t[..m.start()]), utf16_len(m.as_str())));
+            }
+        }
+        out
+    }
+
+    fn search(
+        &self,
+        re: &Regex,
+        from: SearchPos,
+        dir: Direction,
+    ) -> Option<(u64, usize, usize, bool)> {
+        let all = self.matches(re);
+        let key = |m: &(u64, usize, usize)| (m.0, m.1);
+        let at = (from.line, from.column);
+        match dir {
+            Direction::Forward => all
+                .iter()
+                .find(|m| key(m) >= at)
+                .map(|m| (m.0, m.1, m.2, false))
+                .or_else(|| all.first().map(|m| (m.0, m.1, m.2, true))),
+            Direction::Backward => all
+                .iter()
+                .rev()
+                .find(|m| key(m) < at)
+                .map(|m| (m.0, m.1, m.2, false))
+                .or_else(|| {
+                    all.last()
+                        .map(|m| (m.0, m.1, m.2, (from.line as usize) < self.lines.len()))
+                }),
+        }
+    }
+
+    /// What `LargeDoc::replace_all` does (plain text patterns only). `Ok(true)` when something changed.
+    fn replace_all(&mut self, re: &Regex, rep: &str) -> bool {
+        let mut changed = false;
+        for i in 0..self.lines.len() {
+            let t = self.text(i);
+            if !re.find_iter(&t).any(|m| !m.is_empty()) || !self.editable(i) {
+                continue;
+            }
+            let mut out = String::new();
+            let mut last = 0;
+            for m in re.find_iter(&t).filter(|m| !m.is_empty()) {
+                out.push_str(&t[last..m.start()]);
+                out.push_str(rep);
+                last = m.end();
+            }
+            out.push_str(&t[last..]);
+            if out == t {
+                continue;
+            }
+            if let Some(b) = encode_line(&out, self.enc) {
+                self.lines[i].0 = b;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+fn dominant_of(d: &LargeDoc) -> Term {
+    d.dominant()
+}
+
+fn doc_texts(d: &LargeDoc) -> Vec<String> {
+    d.read_lines(0, 1 << 20, 100_000)
+        .unwrap()
+        .lines
+        .into_iter()
+        .map(|l| l.text)
+        .collect()
+}
+
+// ---- random files ------------------------------------------------------------------------------------------
+
+const WORDS: &[&str] = &[
+    "foo",
+    "Bar",
+    "foobar",
+    "æøå",
+    "日本語",
+    "😀",
+    "x",
+    " ",
+    "",
+    "foo bar",
+    "FOO",
+    "a.b",
+    "\t",
+    "bar",
+];
+
+fn gen_text(rng: &mut Lcg, lines: usize, eol: usize, trailing: bool) -> String {
+    let mut text = String::new();
+    for i in 0..lines {
+        for _ in 0..rng.below(5) {
+            text.push_str(WORDS[rng.below(WORDS.len())]);
+        }
+        if i + 1 < lines || trailing {
+            match eol {
+                0 => text.push('\n'),
+                1 => text.push_str("\r\n"),
+                2 => text.push_str(if rng.below(2) == 0 { "\n" } else { "\r\n" }),
+                // lone `\r` inside lines, and a `\r` at the very end
+                _ => text.push_str(["\n", "\r\n", "\r\n\r", "\r"][rng.below(4)]),
+            }
+        }
+    }
+    text
+}
+
+/// (encoding, with BOM)
+fn encodings() -> Vec<(TextEncoding, bool)> {
+    vec![
+        (TextEncoding::Utf8, false),
+        (TextEncoding::Utf8Bom, true),
+        (TextEncoding::Windows1252, false),
+        (TextEncoding::Latin1, false),
+        (TextEncoding::Legacy(encoding_rs::SHIFT_JIS), false),
+        (TextEncoding::Utf16Le, true),
+        (TextEncoding::Utf16Be, true),
+        (TextEncoding::Utf16Le, false),
+        (TextEncoding::Utf16Be, false),
+    ]
+}
+
+fn encode_file(text: &str, enc: TextEncoding, bom: bool) -> Vec<u8> {
+    let mut b = encoding::encode(text, enc).bytes;
+    if !bom && matches!(enc, TextEncoding::Utf16Le | TextEncoding::Utf16Be) {
+        b.drain(..2);
+    }
+    b
+}
+
+fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let p = dir.join(name);
+    std::fs::write(&p, bytes).unwrap();
+    p
+}
+
+fn temp_files(dir: &Path) -> Vec<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".nimble-tmp"))
+        .collect()
+}
+
+// ---- the property test ---------------------------------------------------------------------------------------
+
+fn random_texts(rng: &mut Lcg, n: usize) -> Vec<String> {
+    (0..n)
+        .map(|_| {
+            (0..rng.below(4))
+                .map(|_| WORDS[rng.below(WORDS.len())])
+                .collect::<String>()
+        })
+        .collect()
+}
+
+fn check_same(d: &LargeDoc, m: &Model, ctx: &str) {
+    assert_eq!(doc_texts(d), m.texts(), "{ctx}");
+    let st = d.edit_state();
+    assert_eq!(st.lines, Some(m.lines.len() as u64), "{ctx}");
+    assert_eq!(d.status().total_lines, Some(m.lines.len() as u64), "{ctx}");
+}
+
+fn check_search(d: &LargeDoc, m: &Model, rng: &mut Lcg, ctx: &str) {
+    let queries = [
+        q("foo", false),
+        q("ø", false),
+        q("[a-z]+", true),
+        q("😀", false),
+    ];
+    let qu = &queries[rng.below(queries.len())];
+    let re = qu.build().unwrap();
+    let total = m.lines.len() as u64;
+    for _ in 0..3 {
+        let from = SearchPos {
+            line: rng.below(total as usize + 2) as u64,
+            column: rng.below(6),
+        };
+        for dir in [Direction::Forward, Direction::Backward] {
+            let got = d
+                .search(qu, from, dir, &NO)
+                .unwrap()
+                .map(|h| (h.line, h.column, h.length, h.wrapped));
+            assert_eq!(
+                got,
+                m.search(&re, from, dir),
+                "{ctx} {qu:?} {from:?} {dir:?}"
+            );
+        }
+    }
+    assert_eq!(
+        d.count_matches(qu, &NO, &mut |_| {}).unwrap(),
+        m.matches(&re).len() as u64,
+        "{ctx} count {qu:?}"
+    );
+}
+
+#[test]
+fn random_edits_match_the_model() {
+    let mut rng = Lcg(42);
+    let rounds = if cfg!(debug_assertions) { 6 } else { 30 };
+    for round in 0..rounds {
+        for (enc, bom) in encodings() {
+            let dir = tempfile::tempdir().unwrap();
+            let lines = rng.below(30);
+            let (eol, trailing) = (rng.below(4), rng.below(2) == 0);
+            let text = gen_text(&mut rng, lines, eol, trailing);
+            let raw = encode_file(&text, enc, bom);
+            let path = write(dir.path(), "f.txt", &raw);
+            let o = opts([1, 7, 13, 64][rng.below(4)], [1, 2, 5][rng.below(3)] as u64);
+            let d = open(&path, o, Some(enc));
+            let mut m = Model::parse(&raw, enc, dominant_of(&d));
+            assert_eq!(m.serialize(), raw, "model round trip {enc:?}");
+            check_same(&d, &m, "fresh");
+            let mut undo: Vec<Model> = Vec::new();
+            let mut redo: Vec<Model> = Vec::new();
+            let mut saves = 0;
+            for step in 0..40 {
+                let ctx = format!("round {round} {enc:?} bom {bom} step {step}");
+                let total = m.lines.len();
+                match rng.below(12) {
+                    0..=4 => {
+                        let first = rng.below(total + 1);
+                        let count = rng.below((total - first).min(3) + 1);
+                        let n = rng.below(4);
+                        let texts = random_texts(&mut rng, n);
+                        let before = m.clone();
+                        let want = m.edit(first, count, &texts);
+                        let got = d.edit(first as u64, count as u64, texts.clone());
+                        match want {
+                            Err(()) => {
+                                assert!(got.is_err(), "{ctx}: edit should fail");
+                                m = before;
+                            }
+                            Ok(changed) => {
+                                got.unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                                if changed {
+                                    undo.push(before);
+                                    redo.clear();
+                                }
+                            }
+                        }
+                    }
+                    5 => {
+                        let got = d.undo().unwrap();
+                        match undo.pop() {
+                            Some(prev) => {
+                                assert!(got.is_some(), "{ctx}");
+                                redo.push(std::mem::replace(&mut m, prev));
+                            }
+                            None => assert!(got.is_none(), "{ctx}"),
+                        }
+                    }
+                    6 => {
+                        let got = d.redo().unwrap();
+                        match redo.pop() {
+                            Some(next) => {
+                                assert!(got.is_some(), "{ctx}");
+                                undo.push(std::mem::replace(&mut m, next));
+                            }
+                            None => assert!(got.is_none(), "{ctx}"),
+                        }
+                    }
+                    7 => {
+                        let (pat, rep) =
+                            [("foo", "Q"), ("ø", "oe"), ("bar", ""), ("x", "😀")][rng.below(4)];
+                        let qu = q(pat, false);
+                        let before = m.clone();
+                        let changed = m.replace_all(&qu.build().unwrap(), rep);
+                        let r = d.replace_all(&qu, rep, &NO);
+                        if encode_line(rep, enc).is_none() {
+                            assert!(r.is_err(), "{ctx}");
+                            m = before;
+                        } else {
+                            r.unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                            if changed {
+                                undo.push(before);
+                                redo.clear();
+                            }
+                        }
+                    }
+                    8 => {
+                        // Replace one real match.
+                        let qu = q("foo", false);
+                        let re = qu.build().unwrap();
+                        let all = m.matches(&re);
+                        if all.is_empty() {
+                            continue;
+                        }
+                        let (line, col, len) = all[rng.below(all.len())];
+                        let r = d.replace_one(&qu, line, col, "zz");
+                        if !m.editable(line as usize) {
+                            assert!(r.is_err(), "{ctx}");
+                            continue;
+                        }
+                        let r = r.unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                        assert_eq!((r.line, r.column), (line, col + 2), "{ctx}");
+                        let t = m.text(line as usize);
+                        let units: Vec<u16> = t.encode_utf16().collect();
+                        let mut new: Vec<u16> = units[..col].to_vec();
+                        new.extend("zz".encode_utf16());
+                        new.extend_from_slice(&units[col + len..]);
+                        let new = String::from_utf16(&new).unwrap();
+                        let before = m.clone();
+                        assert_eq!(m.edit(line as usize, 1, &[new]), Ok(true), "{ctx}");
+                        undo.push(before);
+                        redo.clear();
+                    }
+                    9 => check_search(&d, &m, &mut rng, &ctx),
+                    _ => {
+                        // Save, under another name or in place, and compare the bytes.
+                        saves += 1;
+                        let to = (saves % 2 == 0).then(|| dir.path().join(format!("s{saves}.txt")));
+                        let saved = d
+                            .save(to.as_deref(), false, &NO)
+                            .unwrap_or_else(|e| panic!("{ctx}: {e}"));
+                        let target = to.unwrap_or_else(|| d.file().path());
+                        let bytes = std::fs::read(&target).unwrap();
+                        assert_eq!(bytes, m.serialize(), "{ctx}: saved bytes");
+                        assert_eq!(saved.info.size, bytes.len() as u64, "{ctx}");
+                        assert!(
+                            saved.status.done,
+                            "{ctx}: the index of the new file is built while saving"
+                        );
+                        assert!(!saved.edit.dirty && !saved.edit.can_undo, "{ctx}");
+                        assert!(
+                            saved.edit.editable && !saved.edit.saving,
+                            "{ctx}: {:?}",
+                            saved.edit
+                        );
+                        assert!(temp_files(dir.path()).is_empty(), "{ctx}");
+                        // The index built while writing equals one built from the file.
+                        let fresh = open(&target, o, Some(enc));
+                        assert_eq!(fresh.file().indexed(), d.file().indexed(), "{ctx}: index");
+                        for l in 0..m.lines.len() as u64 {
+                            assert_eq!(
+                                fresh.file().line_offset(l).unwrap(),
+                                d.file().line_offset(l).unwrap(),
+                                "{ctx}: line {l}"
+                            );
+                        }
+                        // The file is read back the way it was written (a file that ended without a line break may
+                        // have gained one).
+                        m = Model::parse(&bytes, enc, m.dominant);
+                        undo.clear();
+                        redo.clear();
+                    }
+                }
+                check_same(&d, &m, &ctx);
+            }
+            check_search(&d, &m, &mut rng, "end");
+            d.save(None, false, &NO).unwrap();
+            assert_eq!(std::fs::read(d.file().path()).unwrap(), m.serialize());
+        }
+    }
+}
+
+// ---- byte for byte -----------------------------------------------------------------------------------------
+
+#[test]
+fn saving_without_changes_or_after_undoing_them_keeps_every_byte() {
+    let mut rng = Lcg(9);
+    for (enc, bom) in encodings() {
+        for eol in 0..4 {
+            let dir = tempfile::tempdir().unwrap();
+            let raw = encode_file(&gen_text(&mut rng, 25, eol, eol % 2 == 1), enc, bom);
+            // Bytes that are not valid in the encoding must survive too.
+            let mut raw = raw;
+            if matches!(enc, TextEncoding::Utf8) {
+                raw.extend_from_slice(b"\xFF\xFEbad\n");
+            }
+            let path = write(dir.path(), "f.txt", &raw);
+            let d = open(&path, opts(5, 2), Some(enc));
+            let copy = dir.path().join("copy.txt");
+            d.save(Some(&copy), false, &NO).unwrap();
+            assert_eq!(std::fs::read(&copy).unwrap(), raw, "{enc:?} {eol} save as");
+            let total = d.edit_state().lines.unwrap();
+            if total > 2 {
+                d.edit(1, 1, vec!["changed".into()]).ok();
+                d.edit(0, 0, vec!["new".into()]).unwrap();
+                d.edit(total, 0, vec!["end".into()]).unwrap();
+                assert!(d.edit_state().dirty);
+                while d.undo().unwrap().is_some() {}
+                assert!(!d.edit_state().dirty, "{enc:?} {eol}");
+            }
+            d.save(None, false, &NO).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), raw, "{enc:?} {eol} in place");
+        }
+    }
+}
+
+#[test]
+fn untouched_lines_keep_their_bytes_and_line_endings() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"one\r\ntwo\nthr\xFFee\r\nfour";
+    let path = write(dir.path(), "f.txt", raw);
+    let d = open(&path, opts(4, 1), Some(TextEncoding::Utf8));
+    // Line 2 has a byte that is not UTF-8: it cannot be edited, but it is kept.
+    assert!(!d.line_for_edit(2).unwrap().editable);
+    assert_eq!(d.line_for_edit(2).unwrap().reason, Some("invalid"));
+    assert!(d.edit(2, 1, vec!["x".into()]).is_err());
+    d.edit(1, 1, vec!["TWO".into(), "2b".into()]).unwrap();
+    d.edit(4, 1, vec!["FOUR".into()]).unwrap();
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"one\r\nTWO\n2b\nthr\xFFee\r\nFOUR"
+    );
+    // Deleting a line that cannot be edited is fine.
+    d.edit(3, 1, vec![]).unwrap();
+    d.edit(3, 0, vec!["tail".into()]).unwrap();
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"one\r\nTWO\n2b\ntail\r\nFOUR"
+    );
+}
+
+// ---- UTF-16 ------------------------------------------------------------------------------------------------
+
+#[test]
+fn utf16_lines_are_code_units_and_the_bom_stays() {
+    for (enc, bom) in [
+        (TextEncoding::Utf16Le, true),
+        (TextEncoding::Utf16Be, true),
+        (TextEncoding::Utf16Le, false),
+        (TextEncoding::Utf16Be, false),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        // U+0A0A has the byte 0x0A in both halves; U+010A in one: neither is a line break.
+        let text = "a\u{0A0A}b\r\n\u{010A}😀\nlast";
+        let raw = encode_file(text, enc, bom);
+        let path = write(dir.path(), "f.txt", &raw);
+        let d = if bom {
+            let (d, info) = LargeDoc::open(&path, opts(3, 1), None).unwrap();
+            assert_eq!(info.encoding, enc);
+            assert_eq!(info.bom_len, 2);
+            d.file().index_all(&NO).unwrap();
+            d
+        } else {
+            open(&path, opts(3, 1), Some(enc))
+        };
+        assert_eq!(
+            doc_texts(&d),
+            ["a\u{0A0A}b", "\u{010A}😀", "last"],
+            "{enc:?}"
+        );
+        let hit = d
+            .search(
+                &q("😀", false),
+                SearchPos { line: 0, column: 0 },
+                Direction::Forward,
+                &NO,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!((hit.line, hit.column, hit.length), (1, 1, 2));
+        // Line 1 starts after five code units (and the BOM); the emoji after one more.
+        assert_eq!(hit.byte_offset, if bom { 2 } else { 0 } + 12);
+        d.edit(1, 1, vec!["𝄞 two".into(), "three".into()]).unwrap();
+        d.edit(4, 0, vec!["end".into()]).unwrap();
+        d.save(None, false, &NO).unwrap();
+        // "last" had no line break; it gets the file's own (CRLF: one of each, and CRLF came first).
+        assert_eq!(dominant_of(&d), Term::CrLf);
+        let want = encode_file("a\u{0A0A}b\r\n𝄞 two\nthree\nlast\r\nend", enc, bom);
+        assert_eq!(std::fs::read(&path).unwrap(), want, "{enc:?} {bom}");
+        let again = open(&path, opts(3, 1), Some(enc));
+        assert_eq!(
+            doc_texts(&again),
+            ["a\u{0A0A}b", "𝄞 two", "three", "last", "end"]
+        );
+    }
+}
+
+#[test]
+fn utf16_with_an_odd_number_of_bytes_is_read_but_not_edited() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw = encode_file("one\ntwo\n", TextEncoding::Utf16Le, true);
+    raw.push(b'x');
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(4, 1), None);
+    assert_eq!(doc_texts(&d)[..2], ["one", "two"]);
+    let st = d.edit_state();
+    assert!(!st.editable);
+    assert_eq!(st.reason, Some("oddLength"));
+    assert!(d.edit(0, 1, vec!["x".into()]).is_err());
+}
+
+// ---- limits and state ----------------------------------------------------------------------------------------
+
+#[test]
+fn editing_waits_for_the_index_and_reports_its_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"a\nb\nc\n");
+    let (d, _) = LargeDoc::open(&path, opts(2, 1), None).unwrap();
+    let st = d.edit_state();
+    assert!(!st.editable);
+    assert_eq!(st.reason, Some("indexing"));
+    assert!(d.edit(0, 1, vec!["x".into()]).is_err());
+    d.file().index_all(&NO).unwrap();
+    let st = d.edit(0, 1, vec!["x".into()]).unwrap();
+    assert!(st.editable && st.dirty && st.can_undo && !st.can_redo);
+    assert_eq!(st.lines, Some(3));
+    let json = serde_json::to_value(&st).unwrap();
+    assert_eq!(json["canUndo"], true);
+    assert_eq!(json["limitBytes"], MAX_OVERLAY_BYTES);
+    let r = d.read_lines(0, 3, 100).unwrap();
+    assert!(r.lines[0].edited && !r.lines[1].edited);
+    assert!(d.refresh().is_err(), "no follow mode while there are edits");
+}
+
+#[test]
+fn typed_text_must_fit_the_encoding_and_hold_no_line_break() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"caf\xE9\nb\n");
+    let d = open(&path, opts(4, 1), Some(TextEncoding::Latin1));
+    assert!(matches!(
+        d.edit(0, 1, vec!["😀".into()]),
+        Err(Error::Lossy(_))
+    ));
+    assert!(d.edit(0, 1, vec!["a\nb".into()]).is_err());
+    assert!(d.edit(0, 1, vec!["a\rb".into()]).is_err());
+    assert!(!d.edit_state().dirty);
+    d.edit(0, 1, vec!["naïve".into()]).unwrap();
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"na\xEFve\nb\n");
+    let cr = write(dir.path(), "cr.txt", b"a\rb\nc\n");
+    let d = open(&cr, opts(4, 1), None);
+    assert_eq!(d.line_for_edit(0).unwrap().reason, Some("cr"));
+}
+
+#[test]
+fn memory_limit_drops_old_undo_steps_and_then_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw = Vec::new();
+    for i in 0..200 {
+        raw.extend_from_slice(format!("line {i}\n").as_bytes());
+    }
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(64, 4), None);
+    let big = |i: u64| format!("{i:08}{}", "x".repeat(MAX_EDIT_LINE_BYTES - 16));
+    let per = big(0).len() as u64 + LINE_COST;
+    let fit = MAX_OVERLAY_BYTES / per;
+    // The same line again and again: every step keeps the text it replaced, for undo.
+    for i in 0..fit + 5 {
+        d.edit(0, 1, vec![big(i)]).unwrap();
+        assert!(d.edit_state().used_bytes <= MAX_OVERLAY_BYTES);
+    }
+    // The oldest steps went to make room; the newest can still be undone.
+    let st = d.edit_state();
+    assert!(st.changes < fit + 5 && st.changes > fit - 5, "{st:?}");
+    assert!(d.undo().unwrap().is_some());
+    assert_eq!(d.line_for_edit(0).unwrap().text, big(fit + 3));
+    // An edit bigger than everything that can be dropped is refused and changes nothing.
+    let lines: Vec<String> = (0..70).map(big).collect();
+    let before = doc_texts(&d);
+    assert!(matches!(d.edit(150, 0, lines), Err(Error::Limit(_))));
+    assert_eq!(doc_texts(&d), before);
+}
+
+#[test]
+fn replace_all_is_one_step_and_skips_lines_it_cannot_edit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(
+        dir.path(),
+        "f.txt",
+        b"foo 1\nbar\nfoo\rfoo\nfoo \xFF\nfoo foo\n",
+    );
+    let d = open(&path, opts(3, 1), Some(TextEncoding::Utf8));
+    let r = d.replace_all(&q("foo", false), "baz", &NO).unwrap();
+    assert_eq!((r.lines, r.replacements, r.skipped), (2, 3, 2));
+    assert_eq!(doc_texts(&d)[0], "baz 1");
+    assert_eq!(doc_texts(&d)[4], "baz baz");
+    assert!(d.undo().unwrap().is_some());
+    assert!(!d.edit_state().dirty);
+    // Groups in a regular expression.
+    let r = d.replace_all(&q("(f)(o+)", true), "$2$1", &NO).unwrap();
+    assert_eq!(r.lines, 2);
+    assert_eq!(doc_texts(&d)[0], "oof 1");
+    assert!(d.replace_all(&q("bar", false), "a\nb", &NO).is_err());
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        b"oof 1\nbar\nfoo\rfoo\nfoo \xFF\noof oof\n"
+    );
+}
+
+// ---- outside changes -----------------------------------------------------------------------------------------
+
+fn wait_for_new_mtime() {
+    // Some file systems keep modification times in whole seconds.
+    std::thread::sleep(Duration::from_millis(1100));
+}
+
+#[test]
+fn a_file_changed_on_disk_is_not_overwritten_without_asking() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"one\ntwo\nthree\n".repeat(50);
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(16, 2), None);
+    assert_eq!(
+        d.check_disk().unwrap(),
+        DiskState {
+            changed: false,
+            missing: false
+        }
+    );
+    d.edit(0, 1, vec!["ONE".into()]).unwrap();
+
+    // Another program appends a line.
+    wait_for_new_mtime();
+    let mut grown = raw.clone();
+    grown.extend_from_slice(b"appended\n");
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"appended\n")
+        .unwrap();
+    assert!(d.check_disk().unwrap().changed);
+    assert!(matches!(d.save(None, false, &NO), Err(Error::Conflict(_))));
+    assert_eq!(std::fs::read(&path).unwrap(), grown, "untouched");
+    assert!(temp_files(dir.path()).is_empty());
+    assert!(d.edit_state().dirty, "the edits are kept");
+    // Saving under another name works: the part that was indexed is intact.
+    let other = dir.path().join("other.txt");
+    d.save(Some(&other), false, &NO).unwrap();
+    let mut want = raw.clone();
+    want.splice(0..3, b"ONE".iter().copied());
+    assert_eq!(std::fs::read(&other).unwrap(), want);
+}
+
+#[test]
+fn a_file_changed_in_place_is_never_mixed_into_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"aaaa\nbbbb\ncccc\ndddd\n".repeat(100);
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(16, 2), None);
+    d.edit(0, 1, vec!["AAAA".into()]).unwrap();
+    // Same size, one byte in the middle changed, and the modification time put back: only the full CRC sees it.
+    let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut changed = raw.clone();
+    changed[1003] = b'X';
+    {
+        let f = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        largefile_write_at(&f, &changed[1003..1004], 1003);
+        f.set_modified(mtime).unwrap();
+    }
+    // Overwriting without asking is refused only when the sample or the time shows the change; with `force` the CRC
+    // check refuses it in any case.
+    let e = d.save(None, true, &NO).unwrap_err();
+    assert!(e.to_string().contains("changed by another program"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), changed, "untouched");
+    assert!(temp_files(dir.path()).is_empty());
+    assert!(d.edit_state().dirty);
+}
+
+fn largefile_write_at(f: &File, b: &[u8], off: u64) {
+    #[cfg(unix)]
+    std::os::unix::fs::FileExt::write_all_at(f, b, off).unwrap();
+    #[cfg(windows)]
+    {
+        let n = std::os::windows::fs::FileExt::seek_write(f, b, off).unwrap();
+        assert_eq!(n, b.len());
+    }
+}
+
+#[test]
+fn overwrite_after_a_conflict_saves_the_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"one\ntwo\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(1, 1, vec!["TWO".into()]).unwrap();
+    wait_for_new_mtime();
+    // Touched: same bytes, new time.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now())
+        .unwrap();
+    assert!(matches!(d.save(None, false, &NO), Err(Error::Conflict(_))));
+    d.save(None, true, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"one\nTWO\n");
+    assert!(!d.check_disk().unwrap().changed);
+    // A deleted file is a conflict too; overwriting writes it again.
+    d.edit(0, 1, vec!["ONE".into()]).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(d.check_disk().unwrap().missing);
+    assert!(matches!(d.save(None, false, &NO), Err(Error::Conflict(_))));
+    d.save(None, true, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"ONE\nTWO\n");
+}
+
+// ---- failures while saving -----------------------------------------------------------------------------------
+
+#[test]
+fn a_failed_write_leaves_the_original_and_the_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"0123456789\n".repeat(5000);
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(1000, 10), None);
+    d.edit(10, 2, vec!["x".into()]).unwrap();
+    for at in [0, 1, 4096, 30_000, raw.len() as u64 - 30] {
+        d.fail_after.store(at, Ordering::Relaxed);
+        let e = d.save(None, false, &NO).unwrap_err();
+        assert!(e.to_string().contains("injected"), "{e}");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            raw,
+            "untouched after failing at {at}"
+        );
+        assert!(temp_files(dir.path()).is_empty(), "temporary file removed");
+        assert!(d.edit_state().dirty);
+        assert!(!d.edit_state().saving);
+    }
+    d.fail_after.store(u64::MAX, Ordering::Relaxed);
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap().len(), raw.len() - 20);
+}
+
+#[test]
+fn a_cancelled_save_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"abc\n".repeat(1000);
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(64, 4), None);
+    d.edit(0, 1, vec!["x".into()]).unwrap();
+    let yes = AtomicBool::new(true);
+    assert!(largefile::is_cancelled(
+        &d.save(None, false, &yes).unwrap_err()
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+    assert!(temp_files(dir.path()).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_without_write_access_is_refused_and_never_written_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("ro");
+    std::fs::create_dir(&sub).unwrap();
+    let path = write(&sub, "f.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(0, 1, vec!["A".into()]).unwrap();
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let r = d.save(None, false, &NO);
+    std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // Root may write anyway; then the save simply worked.
+    if let Err(e) = r {
+        assert!(e.to_string().contains("temporary file"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+    }
+}
+
+#[test]
+fn saving_keeps_a_symbolic_link_and_the_file_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"a\nb\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let link = dir.path().join("link.txt");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let d = open(&link, opts(4, 1), None);
+        d.edit(0, 1, vec!["A".into()]).unwrap();
+        d.save(None, false, &NO).unwrap();
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read(&path).unwrap(), b"A\nb\n");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+        assert_eq!(d.file().path(), link);
+    }
+    #[cfg(not(unix))]
+    {
+        let d = open(&path, opts(4, 1), None);
+        d.edit(0, 1, vec!["A".into()]).unwrap();
+        d.save(None, false, &NO).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"A\nb\n");
+    }
+}
+
+/// The original is open in the viewer while the save replaces it (on Windows that needs the POSIX rename).
+#[test]
+fn the_open_original_is_replaced_and_read_again_afterwards() {
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"line\n".repeat(10_000);
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(4096, 100), None);
+    d.edit(5000, 1, vec!["middle".into()]).unwrap();
+    // A reader holds the old handle across the save, like a search would.
+    let old = d.file().handle();
+    d.save(None, false, &NO).unwrap();
+    drop(old);
+    assert_eq!(doc_texts(&d)[5000], "middle");
+    assert_eq!(d.read_lines(9999, 2, 100).unwrap().lines.len(), 1);
+    d.edit(0, 1, vec!["first".into()]).unwrap();
+    d.save(None, false, &NO).unwrap();
+    let got = std::fs::read(&path).unwrap();
+    assert!(got.starts_with(b"first\nline\n"));
+}
+
+// ---- killed in the middle of a save ------------------------------------------------------------------------
+
+const KILL_ENV: &str = "NN_LARGE_KILL_CHILD";
+
+/// The edits both the child and the parent make.
+fn kill_edits(d: &LargeDoc) {
+    let total = d.edit_state().lines.unwrap();
+    for i in 0..40u64 {
+        let at = i * (total / 41) + 7;
+        d.edit(at, 1, vec![format!("edited line {i} ✓")]).unwrap();
+    }
+    d.edit(3, 2, vec![]).unwrap();
+    d.edit(0, 0, vec!["inserted at the top".into()]).unwrap();
+}
+
+fn kill_file() -> Vec<u8> {
+    let mut raw = Vec::with_capacity(48 << 20);
+    let mut i = 0u64;
+    while raw.len() < 48 << 20 {
+        raw.extend_from_slice(
+            format!("{i:010} the quick brown fox jumps over the lazy dog\n").as_bytes(),
+        );
+        i += 1;
+    }
+    raw
+}
+
+/// Run by `kill_during_save_never_leaves_a_truncated_file` in a child process: saves `f.txt` in the folder named by the
+/// environment and says how far it got. Does nothing when run on its own.
+#[test]
+#[ignore = "child process of kill_during_save_never_leaves_a_truncated_file"]
+fn kill_child() {
+    let Ok(dir) = std::env::var(KILL_ENV) else {
+        return;
+    };
+    let path = Path::new(&dir).join("f.txt");
+    let d = Arc::new(open(&path, IndexOptions::default(), None));
+    kill_edits(&d);
+    let watcher = {
+        let d = d.clone();
+        std::thread::spawn(move || {
+            let mut said = false;
+            loop {
+                let (w, t) = d.save_progress();
+                if !said && t > 0 && w >= t / 2 {
+                    println!("NNKILL half");
+                    said = true;
+                }
+                if said || !d.edit_state().saving && w > 0 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+        })
+    };
+    println!("NNKILL ready");
+    d.save(None, false, &NO).unwrap();
+    println!("NNKILL saved");
+    let _ = watcher.join();
+}
+
+#[test]
+fn kill_during_save_never_leaves_a_truncated_file() {
+    let work = tempfile::tempdir().unwrap();
+    let raw = kill_file();
+    // What a complete save writes: the same edits, saved under another name in this process.
+    let expected = {
+        let p = write(work.path(), "model.txt", &raw);
+        let d = open(&p, IndexOptions::default(), None);
+        kill_edits(&d);
+        let out = work.path().join("expected.txt");
+        d.save(Some(&out), false, &NO).unwrap();
+        std::fs::read(&out).unwrap()
+    };
+    assert_ne!(expected, raw);
+    let exe = std::env::current_exe().unwrap();
+    let run = |delay: Option<Duration>, at_half: bool| -> (&'static str, Duration) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write(dir.path(), "f.txt", &raw);
+        let mut child = Command::new(&exe)
+            .args([
+                "largeedit::tests::kill_child",
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(KILL_ENV, dir.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert!(out.read_line(&mut line).unwrap() > 0, "child ended early");
+            if line.contains("NNKILL ready") {
+                break;
+            }
+        }
+        let start = Instant::now();
+        if at_half {
+            loop {
+                line.clear();
+                if out.read_line(&mut line).unwrap() == 0 || line.contains("NNKILL half") {
+                    break;
+                }
+            }
+        }
+        if let Some(d) = delay {
+            std::thread::sleep(d);
+        }
+        if delay.is_some() || at_half {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        let took = start.elapsed();
+        let got = std::fs::read(&path).unwrap_or_default();
+        let what = if got == raw {
+            "original"
+        } else if got == expected {
+            "complete"
+        } else {
+            panic!(
+                "after a kill the file is neither the original nor the complete new file ({} bytes; original {}, new {})",
+                got.len(),
+                raw.len(),
+                expected.len()
+            );
+        };
+        // A temporary file may be left behind by a kill, never anything else.
+        for e in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            assert!(
+                n == "f.txt" || n.ends_with(".nimble-tmp"),
+                "unexpected file {n}"
+            );
+        }
+        (what, took)
+    };
+    // How long a save takes here, with no kill.
+    let (what, full) = run(None, false);
+    assert_eq!(what, "complete");
+    let mut seen = std::collections::BTreeMap::new();
+    // Killed while half of the new file is written: the original must be there.
+    for _ in 0..3 {
+        let (what, _) = run(None, true);
+        assert_eq!(what, "original", "killed in the middle of writing");
+        *seen.entry("half: original").or_insert(0) += 1;
+    }
+    // Killed at random moments over the whole save (and a little after).
+    let seed = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(1, |d| d.subsec_nanos() as u64);
+    let mut rng = Lcg(seed);
+    let runs = 24;
+    for i in 0..runs {
+        let frac = (i as f64 + rng.below(1000) as f64 / 1000.0) / runs as f64 * 1.2;
+        let delay = full.mul_f64(frac);
+        let (what, _) = run(Some(delay), false);
+        *seen.entry(what).or_insert(0) += 1;
+    }
+    eprintln!("kill during save: a save takes {full:?}; outcomes {seen:?}");
+}
+
+// ---- a big file, end to end ---------------------------------------------------------------------------------
+
+/// Writes a generated file of `mb` MiB, edits lines spread over it, saves, and checks every line of the result against
+/// what was put in, reading it back in a stream. CI runs a small one; the big one runs by hand:
+/// `NN_BIG_MB=3072 cargo test -p nimble-core --release -- --ignored --nocapture big_file`.
+fn big_file_round_trip(mb: u64) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("big.log");
+    let line_of = |i: u64| {
+        format!(
+            "{i:012} INFO request served in {} ms by worker {}",
+            i % 997,
+            i % 13
+        )
+    };
+    let mut lines = 0u64;
+    {
+        let mut w = io::BufWriter::with_capacity(1 << 20, File::create(&path).unwrap());
+        let mut size = 0u64;
+        while size < mb << 20 {
+            let l = line_of(lines);
+            w.write_all(l.as_bytes()).unwrap();
+            w.write_all(b"\n").unwrap();
+            size += l.len() as u64 + 1;
+            lines += 1;
+        }
+        w.flush().unwrap();
+    }
+    let t = Instant::now();
+    let d = open(&path, IndexOptions::default(), None);
+    let indexed = t.elapsed();
+    assert_eq!(d.edit_state().lines, Some(lines));
+    // Edits: 2000 lines spread over the file replaced, then a replace over the whole file that changes one line in 1000
+    // (or 13 for a small file), and one that would change every line, which is refused when that is too many to keep.
+    let step = lines / 2000;
+    let mut edited = std::collections::BTreeMap::new();
+    for k in 0..2000u64 {
+        let at = k * step + 1;
+        d.edit(at, 1, vec![format!("EDITED {k}")]).unwrap();
+        edited.insert(at, format!("EDITED {k}"));
+    }
+    let t = Instant::now();
+    let rare = if lines > 1_000_000 {
+        r"^\d{9}999 "
+    } else {
+        "worker 12$"
+    };
+    let rewrite = |o: String| -> String {
+        let hit = if lines > 1_000_000 {
+            o.as_bytes()[9..12] == *b"999"
+        } else {
+            o.ends_with("worker 12")
+        };
+        if !hit {
+            o
+        } else if lines > 1_000_000 {
+            o.replacen(" INFO", " NOTE INFO", 1)
+        } else {
+            o.replace("worker 12", "worker twelve")
+        }
+    };
+    let rep = if lines > 1_000_000 {
+        "${0}NOTE "
+    } else {
+        "worker twelve"
+    };
+    let r = d.replace_all(&q(rare, true), rep, &NO).unwrap();
+    let replaced = t.elapsed();
+    assert!(r.lines > 0);
+    if lines > 2 * MAX_PIECES as u64 {
+        let before = d.edit_state();
+        assert!(matches!(
+            d.replace_all(&q("INFO", false), "info", &NO),
+            Err(Error::Limit(_))
+        ));
+        assert_eq!(d.edit_state(), before, "a refused replace changes nothing");
+    }
+    assert!(d.edit_state().used_bytes < MAX_OVERLAY_BYTES);
+    let t = Instant::now();
+    d.save(None, false, &NO).unwrap();
+    let saved = t.elapsed();
+    // Read the result back in a stream and compare.
+    let f = BufReader::with_capacity(1 << 20, File::open(&path).unwrap());
+    let mut n = 0u64;
+    for l in f.lines() {
+        let l = l.unwrap();
+        let want = match edited.get(&n) {
+            Some(e) => e.clone(),
+            None => rewrite(line_of(n)),
+        };
+        assert_eq!(l, want, "line {n}");
+        n += 1;
+    }
+    assert_eq!(n, lines);
+    // The most memory the process had at any time (Linux), to show that it does not grow with the file.
+    let peak = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM"))
+                .map(str::to_owned)
+        })
+        .unwrap_or_default();
+    eprintln!(
+        "big file: {mb} MiB, {lines} lines; index {indexed:?}, replace all {replaced:?} ({} lines), save {saved:?}; {peak}",
+        r.lines
+    );
+}
+
+#[test]
+fn big_file_round_trip_small() {
+    big_file_round_trip(if cfg!(debug_assertions) { 8 } else { 64 });
+}
+
+#[test]
+#[ignore = "writes a file of NN_BIG_MB MiB (default 1024); run by hand"]
+fn big_file_round_trip_large() {
+    let mb = std::env::var("NN_BIG_MB")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1024);
+    big_file_round_trip(mb);
+}

@@ -213,6 +213,24 @@ function wireWindow(): void {
           ],
         });
         if (choice === "cancel" || (choice === "save" && !(await workspace.saveAll()))) return;
+      } else {
+        // The session keeps unsaved text, but not the edits of a large file (they refer to one exact version of it).
+        const large = dirty.filter((d) => d.large);
+        if (large.length) {
+          const choice = await openSheet<"save" | "discard" | "cancel">({
+            title: t("large.quitTitle"),
+            alert: true,
+            body: h("p", {}, t("large.quitMessage", { n: large.length })),
+            dismissValue: "cancel",
+            choices: [
+              { value: "discard", label: t("close.discard"), kind: "danger" },
+              { value: "cancel", label: t("common.cancel") },
+              { value: "save", label: t("quit.saveAll"), kind: "primary" },
+            ],
+          });
+          if (choice === "cancel") return;
+          if (choice === "save") for (const d of large) if (!(await workspace.save(d))) return;
+        }
       }
       await workspace.flush();
       await getCurrentWindow().destroy();
