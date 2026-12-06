@@ -1645,15 +1645,18 @@ mod hostile {
         };
         assert_eq!(lenient.refresh(&file, "UTF-8").state, FileState::Tracked);
         assert!(lenient.marks(&file, "# one\n").marks.is_empty());
-        // Two entries that differ only in case are ambiguous: no match.
-        std::fs::write(work.join("Ab.txt"), "1\n").unwrap();
-        std::fs::write(work.join("aB.txt"), "2\n").unwrap();
-        commit_all(&work, "two");
-        std::fs::write(work.join("AB.txt"), "3\n").unwrap();
-        assert_eq!(
-            lenient.refresh(&work.join("AB.txt"), "UTF-8").state,
-            FileState::Untracked
-        );
+        // Two entries that differ only in case are ambiguous: no match. (Not where the file system keeps one file for both.)
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            std::fs::write(work.join("Ab.txt"), "1\n").unwrap();
+            std::fs::write(work.join("aB.txt"), "2\n").unwrap();
+            commit_all(&work, "two");
+            std::fs::write(work.join("AB.txt"), "3\n").unwrap();
+            assert_eq!(
+                lenient.refresh(&work.join("AB.txt"), "UTF-8").state,
+                FileState::Untracked
+            );
+        }
     }
 
     #[test]
