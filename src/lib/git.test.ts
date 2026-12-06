@@ -46,7 +46,7 @@ describe("git helpers", () => {
       await vi.advanceTimersByTimeAsync(101);
       expect(await never).toBeNull();
       expect(await withTimeout(Promise.resolve(7), 100)).toBe(7);
-      expect(await withTimeout(Promise.reject(new Error("x")), 100)).toBeNull();
+      expect(await withTimeout(Promise.reject(new Error("x")), 100)).toBeUndefined();
     } finally {
       vi.useRealTimers();
     }

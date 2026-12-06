@@ -119,8 +119,9 @@ async fn git_marks(
 
 /// A tab was closed (or git markers were switched off): forget the file's `HEAD` version.
 #[tauri::command]
-fn git_forget(cache: State<'_, Arc<GitCache>>, path: String) {
-    cache.forget(Path::new(&path));
+async fn git_forget(cache: State<'_, Arc<GitCache>>, path: String) -> CmdResult<()> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.forget(Path::new(&path))).await
 }
 
 /// Remembers a file the editor opened or saved, so the Markdown view may load its images and links.

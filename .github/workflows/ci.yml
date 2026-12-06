@@ -48,9 +48,13 @@ jobs:
       - run: cargo clippy -p nimble-newt --all-targets --features test-hooks -- -D warnings
       - run: cargo test --workspace
       # The Git reader (docs/git.md) may only have the parts of gix that were reviewed: none that start programs. A new
-      # dependency could switch features on, so the set is checked against the list in scripts/check-gix-features.mjs.
+      # dependency could switch features on, so the set is checked against the list in scripts/check-gix-features.mjs, for the app and
+      # for every target (the features of a package are worked out for the whole app).
       - name: gix crates and features are as reviewed
-        run: cargo tree -p nimble-core -e features --prefix none --format '{p}' | node scripts/check-gix-features.mjs
+        run: cargo tree -p nimble-newt -p nimble-core --target all -e features --prefix none --format '{p}' | node scripts/check-gix-features.mjs
+      # Proves the check above sees a feature that is switched on from src-tauri (and on any target), which `-p nimble-core` alone would not.
+      - name: the gix check notices a feature switched on from the app crate
+        run: scripts/test-gix-features-fail.sh
 
   frontend:
     name: Frontend (typecheck, lint, test)

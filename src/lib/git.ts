@@ -7,6 +7,8 @@ export const GIT_MAX_CHARS = 2 * 1024 * 1024;
 export const GIT_DEBOUNCE_MS = 300;
 /** How long the backend may take to look at a repository before the tab is treated as having none. */
 export const GIT_TIMEOUT_MS = 5000;
+/** How long a tab is left alone after the repository did not answer in time: the first time, the second, and every time after. */
+export const GIT_RETRY_MS = [60_000, 300_000, 900_000];
 /** The least time between two looks at the repository for the same tab (switching back and forth between tabs). */
 export const GIT_RECHECK_MS = 2000;
 
@@ -16,8 +18,8 @@ export const hasMarkers = (s: GitFileState): boolean => s === "tracked";
 /** The states that need a message although the file may be fine: nothing is shown, and the user should know why. */
 export const needsMessage = (s: GitFileState): boolean => s === "untrusted" || s === "refused";
 
-/** Resolves with the answer, or with `null` when it takes longer than `ms` (or fails): a stuck backend never stalls the editor. */
-export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
+/** Resolves with the answer, with `null` when it takes longer than `ms`, or with `undefined` when it fails: a stuck backend never stalls the editor. */
+export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null | undefined> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(null), ms);
     p.then(
@@ -27,7 +29,7 @@ export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null> {
       },
       () => {
         clearTimeout(timer);
-        resolve(null);
+        resolve(undefined);
       },
     );
   });

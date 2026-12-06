@@ -625,5 +625,6 @@
  "toast.gitTooLarge": "Git-markering er av for {name}: fila er for stor (over 2 MB).",
  "toast.gitRepoTooLarge": "Git-markering er av for {name}: repoet er for stort.",
  "toast.gitUntrusted": "Git-markering er av for {name}: repoet tilhører en annen bruker, eller stasjonen kan ikke si hvem som eier det.",
- "toast.gitRefused": "Git-markering er av for {name}: repoet når utenfor denne datamaskinen (delte objekter eller en nettverkssti)."
+ "toast.gitRefused": "Git-markering er av for {name}: repoet når utenfor denne datamaskinen (delte objekter eller en nettverkssti).",
+ "toast.gitTimeout": "Git svarte ikke i tide for {name}, så endringer markeres ikke. Det prøves på nytt senere."
 }

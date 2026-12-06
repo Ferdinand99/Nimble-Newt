@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitMarkLines } from "../editor/gitGutter";
 import type { GitMarks, GitStatus } from "../lib/api";
 import { undo, undoDepth } from "@codemirror/commands";
-import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_TIMEOUT_MS } from "../lib/git";
+import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_RETRY_MS, GIT_TIMEOUT_MS } from "../lib/git";
 
 const tracked: GitStatus = { state: "tracked", branch: "main", detached: false, unborn: false };
 let files: Record<string, string> = {};
@@ -111,19 +111,46 @@ describe("Git markers in the workspace", () => {
     expect(ws.view.state.doc.toString().startsWith("in b ")).toBe(true);
   });
 
-  it("gives up on a repository that does not answer, once, and the editor keeps working", async () => {
+  it("gives up on a repository that does not answer, says so once, and tries again later, each time after longer", async () => {
     gitRefresh.mockImplementationOnce(() => new Promise<GitStatus>(() => {}));
     await ws.openPaths(["/r/a.txt"]);
     await flush(GIT_TIMEOUT_MS + 1);
     expect(gitInfo(ws.active)?.state).toBe("broken");
     expect(gitRefresh).toHaveBeenCalledTimes(1);
+    expect(toasts.filter((m) => m.includes("a.txt") && m.includes("did not answer"))).toHaveLength(1);
     ws.view.dispatch({ changes: { from: 0, insert: "ok" } });
+    // Within the first wait nothing is asked, however often the tab is shown or the window gets the focus.
     await flush(GIT_RECHECK_MS + 1);
-    await ws.activate(ws.docs[0].id);
-    ws.view.dispatch({ changes: { from: 0, insert: "more" } });
+    window.dispatchEvent(new Event("focus"));
     await flush(GIT_DEBOUNCE_MS + 1);
     expect(gitRefresh).toHaveBeenCalledTimes(1);
     expect(gitMarks).not.toHaveBeenCalled();
+    // After it, the next look asks again, and a good answer brings the markers.
+    await flush(GIT_RETRY_MS[0]);
+    window.dispatchEvent(new Event("focus"));
+    await flush(GIT_DEBOUNCE_MS + 1);
+    expect(gitRefresh).toHaveBeenCalledTimes(2);
+    expect(gitInfo(ws.active)?.state).toBe("tracked");
+    expect(toasts.filter((m) => m.includes("did not answer"))).toHaveLength(1);
+  });
+
+  it("waits longer after every time the repository does not answer", async () => {
+    for (let i = 0; i < 3; i++) gitRefresh.mockImplementationOnce(() => new Promise<GitStatus>(() => {}));
+    await ws.openPaths(["/r/a.txt"]);
+    await flush(GIT_TIMEOUT_MS + 1);
+    await flush(GIT_RETRY_MS[0]);
+    window.dispatchEvent(new Event("focus"));
+    await flush(GIT_TIMEOUT_MS + 1);
+    expect(gitRefresh).toHaveBeenCalledTimes(2);
+    // The second wait is longer than the first.
+    await flush(GIT_RETRY_MS[0]);
+    window.dispatchEvent(new Event("focus"));
+    await flush(GIT_DEBOUNCE_MS + 1);
+    expect(gitRefresh).toHaveBeenCalledTimes(2);
+    await flush(GIT_RETRY_MS[1]);
+    window.dispatchEvent(new Event("focus"));
+    await flush(GIT_TIMEOUT_MS + 1);
+    expect(gitRefresh).toHaveBeenCalledTimes(3);
   });
 
   it("tells the user once when a repository is not used because of whose it is or where it points", async () => {

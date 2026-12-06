@@ -4,7 +4,7 @@ import { setGitMarks } from "../editor/gitGutter";
 import { gitStripEffect } from "../editor/setup";
 import { api, type GitFileState, type GitMarks, type GitStatus } from "../lib/api";
 import { debounce } from "../lib/dom";
-import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_TIMEOUT_MS, hasMarkers, isTooLarge, needsMessage, withTimeout } from "../lib/git";
+import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_RETRY_MS, GIT_TIMEOUT_MS, hasMarkers, isTooLarge, needsMessage, withTimeout } from "../lib/git";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { toast } from "../ui/toast";
@@ -40,8 +40,9 @@ export function gitInfo(doc: Doc | null): { status: GitStatus; state: GitFileSta
 /** Hooks the Git markers and the branch name into the workspace. Returns a function that undoes it (for tests). */
 export function initGit(ws: Workspace): () => void {
   let enabled = false;
-  /** Files whose repository did not answer in time (or at all): not asked about again until the setting is switched on again. */
-  const gaveUp = new Set<string>();
+  /** Files whose repository did not answer in time (or at all): not asked about again before `until`, and each failure waits longer. */
+  const gaveUp = new Map<string, { until: number; failures: number }>();
+  const timeoutWarned = new WeakSet<Doc>();
   let inflight = false;
   let again = false;
   const known = new Set<string>();
@@ -125,10 +126,20 @@ export function initGit(ws: Workspace): () => void {
     }
     refreshing.set(doc, { path, encoding });
     let status: GitStatus = BROKEN;
-    if (!gaveUp.has(path)) {
+    const waiting = gaveUp.get(path);
+    if (!waiting || Date.now() >= waiting.until) {
       const answer = await withTimeout<GitStatus>(api.gitRefresh(path, encoding), GIT_TIMEOUT_MS);
-      if (!answer) gaveUp.add(path);
-      else if (typeof answer.state === "string") status = answer;
+      if (answer === null) {
+        const failures = (waiting?.failures ?? 0) + 1;
+        gaveUp.set(path, { failures, until: Date.now() + GIT_RETRY_MS[Math.min(failures - 1, GIT_RETRY_MS.length - 1)] });
+        if (!timeoutWarned.has(doc)) {
+          timeoutWarned.add(doc);
+          toast(t("toast.gitTimeout", { name: doc.title }), "info");
+        }
+      } else {
+        gaveUp.delete(path);
+        if (answer && typeof answer.state === "string") status = answer;
+      }
     }
     refreshing.delete(doc);
     if (enabled && ws.docs.includes(doc)) {
