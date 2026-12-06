@@ -219,6 +219,37 @@ clocks, the worker bootstrap answers the heartbeat, removes the network APIs and
 - Installed extensions live in `<app data>/extensions/<id>/`. The Rust side installs from a folder or a `.nnext` zip:
   it extracts into a temporary folder with strict limits (no `..`, no absolute paths, no symlinks, no more than 200 files,
   5 MB), validates the manifest, then moves it into place (replacing an older version of the same id).
+- **What was reviewed is what is installed (NN-07).** Reviewing a package (`ext_inspect`) unpacks it into a temporary
+  folder and returns the manifest together with a SHA-256 hash over the path and content of every file. The install
+  unpacks the package again (it may have changed on disk since) and is refused unless both the manifest and the hash
+  are exactly what the user was shown, so a script swapped between the review and the install is caught, not only a
+  changed manifest. There is no trustworthy source of an *expected* hash for a package the user picked from disk (no
+  store, no signature), so this is a check against change, not against a malicious author: whoever hands out the
+  package still decides what it contains, and the consent dialog is the only judgement of that.
+- **Installed files are checked when the extension starts (NN-07).** The hash of the installed package is written to
+  `.install.json` in the extension's folder. To start an extension, the backend reads every file of the folder once,
+  hashes what it read and compares that with the record (the two files the app keeps itself, `.storage.json` and
+  `.install.json`, are not part of it); the script and the permissions that are used come from those same bytes, not
+  from a second read or from the manifest read at start-up. The extension is refused if a file was changed, added or
+  replaced by a link since the install; this includes a hand-edited `manifest.json` that adds permissions.
+- **A missing record is refused, not rebuilt.** Extensions installed before 0.4.1 have no record; the first time the
+  app lists or installs extensions it gives each of them a record of what is on disk (trust on first use), once, and
+  creates the flag file `.install-records` in the extensions folder. The flag is a file of its own, not a field of
+  `state.json`, so a damaged or missing `state.json`, or one rewritten by an older version (which drops fields it does
+  not know), never starts the migration again. If a folder cannot be read at that moment because of an I/O error (a
+  file that another program holds open, for example) the flag is not created and the next start tries again for the
+  extensions that still have no record; a folder that cannot be hashed for a lasting reason (a link in it, nested
+  too deeply, too large) gets no record and stays refused. After the flag exists, an extension without a record, or
+  with a damaged one, is refused: deleting `.install.json` does not make a tampered folder trusted again. An extension folder copied into the
+  extensions folder by hand after that is refused as well. The user fixes any refused extension by installing it
+  again from its package. Packages may not contain a file or folder named `.storage.json` or `.install.json` in any
+  letter case (the app keeps those itself; Windows and macOS file systems ignore case; only ASCII letters are
+  folded, so a few non-ASCII letters that some file systems fold onto those names are not caught, which at worst lets
+  an extension break its own storage file). Starting an extension finds `manifest.json` and the `main` script by their
+  exact name, or else by the only name that differs in ASCII letter case, because install looks them up through the
+  file system. Limit: the record and the
+  flag live in the extensions folder, so something that can write the whole extensions folder (not just one
+  extension's folder) can still rewrite both; this guards against corruption and against edits inside one extension.
 - **Updates in v1 are manual** (install the newer package over the old one; the version must be higher). Consent is asked
   again when the new version requests more permissions.
 - Built-in examples ship with the app (not on disk) and use the same sandbox and API.

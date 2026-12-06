@@ -32,7 +32,7 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
 | NN-04 | Low | Folder search was quadratic on long lines | Fixed in #27 |
 | NN-05 | Low | Extension timeouts depend on host timers; storage rate; `ui.*` calls outside commands | Fixed: the timeout now terminates the worker, also for a script that tries to hide from it (ships in 0.3.0); storage writes are limited by count and by bytes, and `ui.*`, `editor.*` and `clipboard.*` calls outside a running command are refused (ships in 0.4.1) |
 | NN-06 | Low | Update version not covered by the signature; actions pinned by tag; signing key exposed to the build action | Partly fixed in #27 (actions pinned to commit SHAs). Open: the rest |
-| NN-07 | Info | `extract_zip` panic, install check, FIFOs, plaintext session buffers, `h()` helper trap, test hooks in release builds, optional signing | Partly fixed in #27 (the panic and non-regular files) and #32 (the `h()` helper refuses `innerHTML`, `outerHTML`, `srcdoc` and text `on*` handlers). The other notes are open |
+| NN-07 | Info | `extract_zip` panic, install check, FIFOs, plaintext session buffers, `h()` helper trap, test hooks in release builds, optional signing | Partly fixed in #27 (the panic and non-regular files) and #32 (the `h()` helper refuses `innerHTML`, `outerHTML`, `srcdoc` and text `on*` handlers). Fixed in 0.4.1: the install check (a hash of the package, recorded and verified), the session buffers (access limited to the user on Unix; Windows keeps the profile's default access rules) and the test hooks (a cargo feature, not in release binaries). Open: optional code signing |
 
 ### What was changed (#27)
 
@@ -112,10 +112,32 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
   build action as a repository secret. The recommendation is to run the signing job in a GitHub environment named
   `release` with required reviewers and move the key secrets there; it is not applied because adding the environment
   without moving the secrets would break signing.
-- **NN-07, remainder, open.** The extension install check compares the manifest only, session buffers are plaintext on
-  disk, some test hooks are present in release builds (`NIMBLE_EXT_SELFTEST` and `NIMBLE_STARTUP_REPORT`, which CI
-  uses to check release builds), and code signing is optional (see [signing](signing.md)). Informational. The UI
-  helper `h()` is fixed in #32.
+- **NN-07, remainder.** Informational. The UI helper `h()` is fixed in #32.
+  - *Install check, fixed.* The install used to compare the manifest only, so a script changed between the review
+    and the install went through. Now the review returns a SHA-256 over every file of the package and the install
+    must match it; the hash is recorded in `.install.json` and checked again before an extension starts, which also
+    catches a manifest edited by hand to add permissions. The files are read once and the script and permissions used
+    are taken from that read. A missing record is refused (the extensions of older versions are recorded once, by a
+    one-time migration with its own flag file that no damaged `state.json` can reset, and that is only set when every
+    folder was read; so deleting the record of a tampered folder does not help); packages may not carry the
+    app's own file names in any letter case. There is no trustworthy source of an expected hash for a package
+    picked from disk, so this checks for change, not for a malicious author, and a process that can write the whole
+    extensions folder can rewrite the record and the migration flag. See [extensions.md](extensions.md).
+  - *Session buffers, mitigated.* They are still plain text (an encrypted store needs a key that would have to live
+    somewhere the same user can read it, so it would not change who can read them). The data folder and `buffers/` are
+    now mode 0700 on Unix and every file the session store writes is 0600; files from older versions are narrowed at
+    start; if the folder refuses the change (some network or FAT file systems) the app logs it and starts anyway. On
+    Windows nothing is changed: the data folder lives in the user's profile, whose default access rules
+    already limit it to that user, SYSTEM and administrators, and the store does not set its own rules. Anything
+    running as the same user can still read the text of unsaved tabs, as it can read the user's other files.
+  - *Test hooks, fixed.* `NIMBLE_EXT_SELFTEST` and `NIMBLE_STARTUP_REPORT` exist only in a build made with the cargo
+    feature `test-hooks`. The installers and the released binaries are built without it. CI builds a second binary
+    with the feature, after the installers have been checked and uploaded, for the extension self-test and the
+    start-up report, and checks that the release binary does not contain the two names, in the CI build and in the
+    release workflow before a release can be published. On macOS the checks run on the hooks binary inside a copy of
+    the app bundle.
+  - *Code signing, open.* Optional, see [signing](signing.md); moving to signed builds needs the maintainer's
+    certificates and is not a code change.
 
 ## Not covered
 

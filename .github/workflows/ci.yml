@@ -42,6 +42,8 @@ jobs:
           echo '<!doctype html><title>stub</title>' > dist/index.html
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The test hooks (see the build job) are compiled only with this feature; keep that code building and lint-clean.
+      - run: cargo clippy -p nimble-newt --all-targets --features test-hooks -- -D warnings
       - run: cargo test --workspace
 
   frontend:
@@ -122,14 +124,18 @@ jobs:
             os: ubuntu-latest
             args: --bundles deb
             rust_targets: ""
+            hooks_target: ""
           - name: windows
             os: windows-latest
             args: ""
             rust_targets: ""
+            hooks_target: ""
           - name: macos
             os: macos-latest
             args: --target universal-apple-darwin
             rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            # The runner is arm64: building for that target reuses what the universal build already compiled.
+            hooks_target: --target aarch64-apple-darwin
     defaults:
       run:
         shell: bash
@@ -147,11 +153,14 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.name }}
-      # The Rust tests run on Linux; the path checks of the Markdown view (drive letters, UNC paths,
-      # junctions) also run here on Windows. Only the small core crate is built for it.
-      - name: Markdown view path checks (Windows)
-        if: runner.os == 'Windows'
-        run: cargo test -p nimble-core mdassets
+      # The Rust tests run on Linux (the rust job). The parts of the small core crate that depend on the file system
+      # also run here on Windows and macOS: the path checks of the Markdown view (drive letters, UNC paths,
+      # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
+      # store and atomic file writes. Only the core crate is built for it.
+      - name: Core tests that depend on the file system (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: |
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio::
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
@@ -185,10 +194,10 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-      # Proves that extensions run in the release build (the app CSP once blocked their inline scripts): the
-      # app runs the built-in Word Count in its sandbox and writes "ok: ..." or "failed: ..." to the file.
-      - name: Extension self-test (release build)
-        shell: bash
+      # The binaries that users get have no test hooks. The hooks (the environment variables that CI sets below) are
+      # compiled in only with the cargo feature `test-hooks`; the installers above are built without it, and this
+      # step looks for the variable names in the binary that went into them.
+      - name: The release binary has no test hooks
         run: |
           BIN=""
           for c in \
@@ -196,6 +205,48 @@ jobs:
             "target/release/nimble-newt.exe" \
             "target/release/nimble-newt"; do
             if [ -f "$c" ]; then BIN="$c"; break; fi
+          done
+          [ -n "$BIN" ] || { echo "binary not found"; exit 1; }
+          for name in NIMBLE_EXT_SELFTEST NIMBLE_STARTUP_REPORT; do
+            if grep -aq "$name" "$BIN"; then
+              echo "$name is in the release binary: $BIN"
+              exit 1
+            fi
+          done
+          echo "No test hooks in $BIN"
+          # Keep a copy for the size report: the next step builds another binary at the same path.
+          mkdir -p "$RUNNER_TEMP/release-bin"
+          cp "$BIN" "$RUNNER_TEMP/release-bin/"
+          echo "RELEASE_BIN_COPY=$RUNNER_TEMP/release-bin/$(basename "$BIN")" >> "$GITHUB_ENV"
+
+      # A separate binary with the test hooks, for the two checks below. It is built after the installers have been
+      # unpacked, checked and uploaded, in the same target folder (only the app crate is compiled again), and
+      # for the runner's own architecture. It is never uploaded and never released.
+      - name: Build the binary with test hooks
+        run: npx tauri build --no-bundle --features test-hooks ${{ matrix.hooks_target }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+
+      # macOS: the binary with the hooks goes into a copy of the app bundle the installers were made from, so the checks
+      # below run inside the real bundle (Info.plist, resources, layout) and not as a bare binary. The runner is arm64,
+      # so the arm64 binary replaces the universal one in the copy; the copy is signed ad hoc again.
+      - name: Put the binary with test hooks into a copy of the app bundle (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          APP="target/universal-apple-darwin/release/bundle/macos/Nimble Newt.app"
+          COPY="$RUNNER_TEMP/hooks-app/Nimble Newt.app"
+          mkdir -p "$RUNNER_TEMP/hooks-app"
+          cp -R "$APP" "$COPY"
+          cp target/aarch64-apple-darwin/release/nimble-newt "$COPY/Contents/MacOS/nimble-newt"
+          codesign --force --deep --sign - "$COPY"
+          echo "HOOKS_BIN=$COPY/Contents/MacOS/nimble-newt" >> "$GITHUB_ENV"
+
+      # Proves that extensions run in the release build (the app CSP once blocked their inline scripts): the
+      # app runs the built-in Word Count in its sandbox and writes "ok: ..." or "failed: ..." to the file.
+      - name: Extension self-test (release build with test hooks)
+        shell: bash
+        run: |
+          BIN="${HOOKS_BIN:-}"
+          for c in "target/aarch64-apple-darwin/release/nimble-newt" "target/release/nimble-newt.exe" "target/release/nimble-newt"; do
+            if [ -z "$BIN" ] && [ -f "$c" ]; then BIN="$c"; fi
           done
           [ -n "$BIN" ] || { echo "binary not found"; exit 1; }
           BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
@@ -242,13 +293,10 @@ jobs:
           set +e
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-          # Locate the built binary.
-          BIN=""
-          for c in \
-            "target/universal-apple-darwin/release/bundle/macos/Nimble Newt.app/Contents/MacOS/nimble-newt" \
-            "target/release/nimble-newt.exe" \
-            "target/release/nimble-newt"; do
-            if [ -f "$c" ]; then BIN="$c"; break; fi
+          # The binary with the test hooks (built by the steps above; on macOS the one in the copy of the app bundle).
+          BIN="${HOOKS_BIN:-}"
+          for c in "target/aarch64-apple-darwin/release/nimble-newt" "target/release/nimble-newt.exe" "target/release/nimble-newt"; do
+            if [ -z "$BIN" ] && [ -f "$c" ]; then BIN="$c"; fi
           done
 
           {
@@ -271,7 +319,8 @@ jobs:
             b=$(wc -c < "$f" | tr -d ' ')
             echo "| \`$(basename "$f")\` | $b | $(awk -v b="$b" 'BEGIN{printf "%.2f", b/1048576}') |" >> "$SUMMARY"
           }
-          report_size "$BIN"
+          # The size of the release binary that users get, not of the one with the test hooks.
+          report_size "${RELEASE_BIN_COPY:-$BIN}"
           for f in out/*; do [ -f "$f" ] && report_size "$f"; done
 
           # Run the app 5 times with a fresh profile; it writes {"startup_ms":N} and exits.

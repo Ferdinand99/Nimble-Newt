@@ -1,6 +1,6 @@
 import { EditorSelection } from "@codemirror/state";
 import { workspace } from "../app/workspace";
-import { api, errorMessage, type InstalledExtension, type ExtManifest } from "../lib/api";
+import { api, errorMessage, type InspectedExtension, type InstalledExtension, type ExtManifest } from "../lib/api";
 import { h } from "../lib/dom";
 import { t, resolveLocale } from "../lib/i18n";
 import { settings } from "../lib/settings";
@@ -154,15 +154,19 @@ function handler(rec: Rec) {
   };
 }
 
-async function scriptFor(rec: Rec): Promise<string> {
-  if (rec.builtin) return BUILTIN.find((b) => b.manifest.id === rec.id)!.code;
-  return api.extReadMain(rec.id);
+/** The script and the permissions to start an extension with. For an installed one both come from the same read of its
+ * files, which the backend has checked against the install record, not from the manifest read at start-up. */
+async function loadFor(rec: Rec): Promise<{ code: string; permissions: Permission[] }> {
+  if (rec.builtin) return { code: BUILTIN.find((b) => b.manifest.id === rec.id)!.code, permissions: rec.permissions };
+  const loaded = await api.extLoad(rec.id);
+  return { code: loaded.script, permissions: loaded.permissions as Permission[] };
 }
 
 async function ensureRunning(rec: Rec): Promise<Sandbox> {
   if (rec.sandbox?.running) return rec.sandbox;
-  const code = await scriptFor(rec);
-  rec.sandbox = new Sandbox(rec.id, code, rec.permissions, handler(rec), (reason) => {
+  const { code, permissions } = await loadFor(rec);
+  rec.permissions = permissions;
+  rec.sandbox = new Sandbox(rec.id, code, permissions, handler(rec), (reason) => {
     // A runaway extension is switched off until the user turns it back on.
     rec.enabled = false;
     rec.problem = reason;
@@ -239,13 +243,14 @@ export const permissionText = (p: Permission): string => t(PERM_KEYS[p]);
 
 /** Validates a folder or .nnext file, asks for consent and installs it. */
 export async function installFrom(path: string): Promise<boolean> {
-  let manifest: ExtManifest;
+  let inspected: InspectedExtension;
   try {
-    manifest = await api.extInspect(path);
+    inspected = await api.extInspect(path);
   } catch (e) {
     toast(t("ext.invalid", { error: errorMessage(e) }), "error", 9000);
     return false;
   }
+  const manifest: ExtManifest = inspected.manifest;
   const existing = records.get(manifest.id);
   if (existing?.builtin) {
     toast(t("ext.builtinId"), "error");
@@ -272,7 +277,7 @@ export async function installFrom(path: string): Promise<boolean> {
   });
   if (!yes) return false;
   try {
-    await api.extInstall(path, !!existing, manifest);
+    await api.extInstall(path, !!existing, inspected);
     existing?.sandbox?.kill();
     await initExtensions();
     toast(t("ext.installed", { name: manifest.name }), "success");
@@ -283,7 +288,7 @@ export async function installFrom(path: string): Promise<boolean> {
   }
 }
 
-/** Used by CI (`NIMBLE_EXT_SELFTEST`): runs the built-in Word Count through the real sandbox and reports the result. */
+/** Used by CI, only in a build with the backend's `test-hooks` feature: runs the built-in Word Count through the real sandbox and reports the result. */
 export async function selfTest(): Promise<void> {
   let ok = false;
   let message = "no result";
