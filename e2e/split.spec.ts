@@ -195,7 +195,7 @@ test("the drop zones show while a tab is dragged over the editor area, and dropp
 test("the keyboard: Move to the Other Side, Focus the Other Side, Close Split View", async ({ page, app }) => {
   void app;
   await first(page).click();
-  await page.keyboard.press("Shift+F6");
+  await runFromPalette(page, "Move to the Other Side");
   // The tab moved to the right; the next tab (b.js) took its place on the left.
   await expect(second(page)).toContainText("alpha one");
   await expect(first(page)).toContainText("const b = 1;");

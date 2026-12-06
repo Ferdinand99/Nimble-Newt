@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampRatio, cycleTab, dropSide, otherSide, parseSplit, replacementFor } from "./sides";
+import { clampRatio, cycleTab, diffRange, dropSide, otherSide, parseSplit, replacementFor } from "./sides";
 
 describe("parseSplit", () => {
   const ids = new Set(["a", "b", "c"]);
@@ -64,5 +64,15 @@ describe("small helpers", () => {
     expect(otherSide(0)).toBe(1);
     expect(otherSide(1)).toBe(0);
     expect(clampRatio(99)).toBe(85);
+  });
+});
+
+describe("diffRange", () => {
+  it("is the one replacement between two texts", () => {
+    expect(diffRange("alpha", "alpha")).toBeNull();
+    expect(diffRange("alpha", "Zlpha")).toEqual({ from: 0, to: 1, insert: "Z" });
+    expect(diffRange("alpha", "zzzalpha")).toEqual({ from: 0, to: 0, insert: "zzz" });
+    expect(diffRange("abcabc", "abc")).toEqual({ from: 3, to: 6, insert: "" });
+    expect(diffRange("a", "b")).toEqual({ from: 0, to: 1, insert: "b" });
   });
 });

@@ -1,9 +1,9 @@
 import { isolateHistory, redo, undo } from "@codemirror/commands";
-import { Annotation, EditorSelection, EditorState, Prec, StateEffect, Text, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorSelection, EditorState, Prec, StateEffect, Text, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
-import { bookmarkedLines, setBookmarkEffect } from "../editor/bookmarks";
+import { bookmarkEffects, bookmarkedLines, setBookmarkEffect } from "../editor/bookmarks";
 import { compartments, languageExtension, makeState, onEditorUpdate, reconfigureEffects, setCompletionExtension, setMinimapExtension, type ViewOptions } from "../editor/setup";
 import { api, errorMessage, type Encoding, type Eol, type LargeOpened, type OpenedFile, type RestoredTab } from "../lib/api";
 import { debounce, h } from "../lib/dom";
@@ -15,7 +15,7 @@ import { basename, detectIndent, nextUntitledName, pushRecent, type Indent } fro
 import { expectedMtime, isConflict } from "../lib/saveConflict";
 import { isLossy, lossyPlan, type LossyChoice } from "../lib/saveLossy";
 import { parseMdView, type MdView } from "../lib/mdView";
-import { cycleTab, otherSide, parseSplit, replacementFor, type Orientation, type Side, type SplitMeta } from "../lib/sides";
+import { cycleTab, diffRange, otherSide, parseSplit, replacementFor, type Orientation, type Side, type SplitMeta } from "../lib/sides";
 import { parseTabLang } from "../lib/spell";
 import { settings } from "../lib/settings";
 import { confirmSheet, openSheet } from "../ui/dialog";
@@ -108,6 +108,14 @@ export class Workspace {
   splitHost: SplitHost | null = null;
   /** Reads of tabs that fill a side after the tab it showed was closed: moving tabs about waits for them. */
   private loading: Promise<unknown> = Promise.resolve();
+  /** The tab being read for each side, so that the other side does not take the same one. */
+  private pendingFor: [string | null, string | null] = [null, null];
+  /** Bumped when pending reads are given up (the split went away): a read that lands later does nothing. */
+  private refillGen = 0;
+  /** How long moving a tab waits for a side that is still reading its tab. */
+  busyTimeoutMs = 5000;
+  /** What the real editor changed that the copy did not get (a pass-on that failed), as changes from the copy's text; `null` when the copy is up to date. */
+  private missed: ChangeSet | null = null;
   recent: string[] = [];
   private closed: { path: string }[] = [];
   private listeners = new Set<Listener>();
@@ -310,13 +318,37 @@ export class Workspace {
     ];
   }
 
-  /** Makes the copy equal to the real editor again, should the two ever differ. Its own cursor stays where it can. */
+  /** The changes that turn the text `from` into the text `to`, as one replacement. */
+  private diffChanges(from: Text, to: Text): ChangeSet {
+    const d = diffRange(from.toString(), to.toString());
+    return d ? ChangeSet.of(d, from.length) : ChangeSet.empty(from.length);
+  }
+
+  /**
+   * Makes the copy equal to the real editor again, should the two ever differ: by passing on the difference (the copy's cursor, folds
+   * and search stay), or by taking the real editor's state when that fails. A copy that is in the middle of an update is done later.
+   */
   private resyncCopy(): void {
     const copy = this.secondary;
-    if (!this.mirror || !copy) return;
-    const head = Math.min(copy.state.selection.main.head, this.primary.state.doc.length);
-    copy.setState(this.primary.state.update({ selection: EditorSelection.cursor(head) }).state);
-    copy.dispatch({ effects: StateEffect.appendConfig.of(this.copyExtras()) });
+    if (!this.mirror || !copy) {
+      this.missed = null;
+      return;
+    }
+    try {
+      const diff = this.diffChanges(copy.state.doc, this.primary.state.doc);
+      if (!diff.empty) copy.dispatch({ changes: diff, annotations: syncAnnotation.of(true), filter: false });
+      this.missed = null;
+    } catch {
+      try {
+        const head = Math.min(copy.state.selection.main.head, this.primary.state.doc.length);
+        copy.setState(this.primary.state.update({ selection: EditorSelection.cursor(head) }).state);
+        copy.dispatch({ effects: StateEffect.appendConfig.of(this.copyExtras()) });
+        this.missed = null;
+      } catch {
+        // The copy is in the middle of an update: the next change from it is rebased onto the real editor's text, and this is done afterwards.
+        queueMicrotask(() => this.resyncCopy());
+      }
+    }
   }
 
   /** Undo or Redo: the text and its history are in the real editor; the view that has the focus follows the change. */
@@ -348,6 +380,7 @@ export class Workspace {
       second.setState(this.primary.state);
       this.sideDoc[1] = first.id;
       this.mirror = true;
+      this.missed = null;
       second.dispatch({ effects: StateEffect.appendConfig.of(this.copyExtras()) });
       return true;
     }
@@ -370,12 +403,18 @@ export class Workspace {
     const wasFirst = keep && this.sideDoc[0] === keep.id;
     this.secondary = null;
     this.mirror = false;
+    this.missed = null;
     this.focusSide = 0;
     this.sideDoc = [keep ? keep.id : null, null];
+    this.pendingFor = [null, null];
+    this.refillGen++;
     if (keep && !wasFirst && keep.state && !keep.large) {
       // The tab that stays was on the second side: the first editor takes it over.
       this.primary.setState(keep.state);
       this.restoreScroll(0, keep);
+    } else if (!keep) {
+      // No tab stays (it was closed): the editor must not go on showing text that belongs to no tab. A tab is shown next (see `ensureActive`).
+      this.primary.setState(this.placeholderState());
     }
     this.emit("tabs");
     this.emit("active");
@@ -446,6 +485,7 @@ export class Workspace {
         this.secondary.setState(st.update({ selection: this.secondary.state.selection }).state);
       }
       this.mirror = false;
+      this.missed = null;
       return;
     }
     if (!doc || doc.large) return;
@@ -485,9 +525,9 @@ export class Workspace {
   }
 
   /** Puts a tab that is not large on the other side than `side`'s own, without moving the focus. The caller makes sure there is a split. */
-  async moveToSide(id: string, side: Side): Promise<boolean> {
+  async moveToSide(id: string, side: Side): Promise<boolean | "busy"> {
     // A side whose tab was closed may still be reading its replacement: let that finish first, so no side is without a tab.
-    await this.loading;
+    if (!(await this.sidesReady())) return "busy";
     const doc = this.docs.find((d) => d.id === id);
     if (!doc || doc.large || !this.secondary) return false;
     const was = this.sideDoc.indexOf(id);
@@ -531,6 +571,18 @@ export class Workspace {
     return true;
   }
 
+  /** Waits while a side has no tab yet because its tab is being read. `false` if that takes longer than `busyTimeoutMs`: the read may never return (a share that went away). */
+  private async sidesReady(): Promise<boolean> {
+    if (!this.split || !this.sideDoc.includes(null)) return true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<boolean>((r) => (timer = setTimeout(() => r(false), this.busyTimeoutMs)));
+    try {
+      return await Promise.race([this.loading.then(() => true), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** The tabs that sit on a side that is not the focused one: the tab strip marks them and Next Tab skips them. */
   otherSideDocId(): string | null {
     return this.split && !this.mirror ? this.sideDoc[otherSide(this.focusSide)] : null;
@@ -545,21 +597,77 @@ export class Workspace {
 
   /** For the second editor's `dispatchTransactions`: what is typed in the copy of a tab goes into the real editor first. */
   dispatchSecondary(trs: readonly Transaction[], view: EditorView): void {
-    if (this.mirror) {
-      for (const tr of trs) {
-        if (!tr.docChanged || tr.annotation(syncAnnotation)) continue;
-        try {
-          // The change is passed on as the copy made it: no filter or input handler of the real editor runs on it again.
-          if (tr.startState.doc.length !== this.primary.state.doc.length) throw new RangeError("the two views of a tab differ");
-          this.primary.dispatch({ changes: tr.changes, userEvent: tr.annotation(Transaction.userEvent) ?? "input", annotations: syncAnnotation.of(true), filter: false });
-        } catch {
-          // The two texts must never differ: the copy is made equal to the real editor again (a view cannot be reset while it is updating).
-          queueMicrotask(() => this.resyncCopy());
-          return;
-        }
+    if (this.mirror && this.passCopyChanges(trs)) return;
+    try {
+      view.update(trs as Transaction[]);
+    } catch {
+      // Something changed the copy while the real editor was told (a listener): the real editor has the change, so the copy is made equal to it.
+      if (this.mirror) this.resyncCopy();
+      else throw new Error("the second editor could not be updated");
+    }
+  }
+
+  /**
+   * What the copy of a tab does passes to the real editor first, as the copy made it (no filter or input rule runs on it again). Returns
+   * `true` when the copy was made equal to the real editor instead, because it had missed changes: its change was then rebased
+   * onto the real editor's text, so what was typed is kept at the place the user saw.
+   */
+  private passCopyChanges(trs: readonly Transaction[]): boolean {
+    const own = trs.filter((tr) => !tr.annotation(syncAnnotation) && (tr.docChanged || bookmarkEffects(tr).length));
+    if (!own.length) return false;
+    const real = this.primary;
+    const copyDoc = own[0].startState.doc;
+    let behind = this.missed;
+    // Equal texts are the rule; compare by content, so that a difference of unknown origin is found too.
+    if (!behind && !copyDoc.eq(real.state.doc)) behind = this.diffChanges(copyDoc, real.state.doc);
+    const userEvent = own.find((tr) => tr.docChanged)?.annotation(Transaction.userEvent) ?? "input";
+    const effects = own.flatMap((tr) => bookmarkEffects(tr));
+    try {
+      if (behind) {
+        let mine = ChangeSet.empty(copyDoc.length);
+        for (const tr of own) if (tr.docChanged) mine = mine.compose(tr.changes);
+        real.dispatch({ changes: mine.map(behind), effects, userEvent, annotations: syncAnnotation.of(true), filter: false });
+        this.missed = null;
+        this.resyncCopy();
+        return true;
+      }
+      for (const tr of own) {
+        real.dispatch({ changes: tr.docChanged ? tr.changes : undefined, effects: bookmarkEffects(tr), userEvent: tr.docChanged ? (tr.annotation(Transaction.userEvent) ?? "input") : undefined, annotations: syncAnnotation.of(true), filter: false });
+      }
+    } catch (e) {
+      // The change could not be put on the real editor's text: the copy's text is the one the user saw, so the real editor takes it.
+      console.error("nimble-newt: the two views of a tab differed", e);
+      const after = own[own.length - 1].state.doc;
+      real.dispatch({ changes: this.diffChanges(real.state.doc, after), annotations: syncAnnotation.of(true), filter: false });
+      this.missed = null;
+      this.resyncCopy();
+      return true;
+    }
+    return false;
+  }
+
+  /** What the real editor did (and the copy did not do) goes to the copy; a copy that cannot take it is made equal to the real editor. */
+  private passRealChanges(u: ViewUpdate): void {
+    const copy = this.secondary!;
+    for (const tr of u.transactions) {
+      const effects = bookmarkEffects(tr);
+      if (tr.annotation(syncAnnotation) || (!tr.docChanged && !effects.length)) continue;
+      if (this.missed) {
+        // The copy is already behind: what it still has to get is remembered until it is made equal.
+        if (tr.docChanged) this.missed = this.missed.compose(tr.changes);
+        continue;
+      }
+      // The copy must have the text this change starts from; if not, it is made equal to the real editor instead of the change being applied to a wrong text.
+      const inSync = !tr.docChanged || copy.state.doc.eq(tr.startState.doc);
+      try {
+        if (!inSync) throw new RangeError("the copy differs");
+        copy.dispatch({ changes: tr.docChanged ? tr.changes : undefined, effects, annotations: syncAnnotation.of(true), filter: false });
+      } catch {
+        this.missed = inSync && tr.docChanged ? tr.changes : null;
+        this.resyncCopy();
+        break;
       }
     }
-    view.update(trs as Transaction[]);
   }
 
   private onUpdate(u: ViewUpdate): void {
@@ -571,17 +679,7 @@ export class Workspace {
       if (u.selectionSet && this.focusSide === 1) this.emit("selection");
       return;
     }
-    if (u.docChanged && this.mirror && this.secondary) {
-      for (const tr of u.transactions) {
-        if (!tr.docChanged || tr.annotation(syncAnnotation)) continue;
-        try {
-          this.secondary.dispatch({ changes: tr.changes, annotations: syncAnnotation.of(true), filter: false });
-        } catch {
-          queueMicrotask(() => this.resyncCopy());
-          break;
-        }
-      }
-    }
+    if (this.mirror && this.secondary) this.passRealChanges(u);
     const doc = this.docs.find((d) => d.id === this.sideDoc[side]);
     if (!doc) return;
     if (u.docChanged) {
@@ -858,8 +956,21 @@ export class Workspace {
     if (!this.mirror) this.captureLiveSide(1);
   }
 
+  /** Reads in progress, so that two callers that want the same tab share one read. */
+  private readonly loads = new Map<Doc, Promise<boolean>>();
+
   /** Makes sure a lazily restored tab has its editor state (reads the file when needed). */
-  async ensureLoaded(doc: Doc): Promise<boolean> {
+  ensureLoaded(doc: Doc): Promise<boolean> {
+    if (doc.state || doc.large) return Promise.resolve(true);
+    let p = this.loads.get(doc);
+    if (!p) {
+      p = this.loadNow(doc).finally(() => this.loads.delete(doc));
+      this.loads.set(doc, p);
+    }
+    return p;
+  }
+
+  private async loadNow(doc: Doc): Promise<boolean> {
     if (doc.state || doc.large) return true;
     if (!doc.path) return false;
     try {
@@ -1297,25 +1408,43 @@ export class Workspace {
     const remaining = this.docs.map((d) => d.id);
     if (this.split) {
       const gone = shownOn[0];
-      const keep = this.mirror ? null : this.sideDoc[otherSide(gone)];
-      const next = this.mirror ? null : replacementFor(remaining, index, new Set(keep ? [keep] : []));
+      const other = otherSide(gone);
+      // The tab on the other side now; `null` when that side is still waiting for its tab (then there is nothing to keep beside a new tab).
+      const keep = this.mirror ? null : this.sideDoc[other];
+      const waiting = !this.mirror && keep === null;
+      // Not the tab of the other side, and not one that the other side is being filled with.
+      const taken = new Set([keep, this.pendingFor[other]].filter((id): id is string => !!id));
+      const next = this.mirror || waiting ? null : replacementFor(remaining, index, taken);
       if (next) {
         // The editor of the closed tab shows the next one once it is read (until then it is empty and cannot be typed in); the focus stays where it was.
+        const gen = this.refillGen;
         this.showPlaceholder(gone);
-        this.loading = this.showOnSide(gone, next, { ifEmpty: true }).then((ok) => {
-          if (ok) return;
-          this.splitHost?.close(keep);
-          if (!this.docs.length) this.newDoc();
-        });
+        this.pendingFor[gone] = next;
+        this.loading = this.showOnSide(gone, next, { ifEmpty: true })
+          .then((ok) => {
+            if (gen !== this.refillGen) return;
+            this.pendingFor[gone] = null;
+            if (ok) return;
+            // The tab could not be shown: one editor remains, with the tab that is on the other side now.
+            this.splitHost?.close(this.sideDoc[otherSide(gone)]);
+            this.ensureActive(index);
+          })
+          .catch(() => {});
         return;
       }
-      // Both sides showed the closed tab, or only the other side's tab is left: one editor remains.
+      // Both sides showed the closed tab, only the other side's tab is left, or the other side is still waiting for its own: one editor remains.
       this.splitHost?.close(keep);
       if (keep) return;
     }
+    this.ensureActive(index);
+  }
+
+  /** Makes sure a tab is shown: the one nearest to `index`, or a new empty one when no tab is left. */
+  private ensureActive(index: number): void {
+    if (this.activeId !== null && this.docs.some((d) => d.id === this.activeId)) return;
     this.activeId = null;
-    if (remaining.length === 0) this.newDoc();
-    else void this.activate(remaining[Math.min(index, remaining.length - 1)]);
+    if (this.docs.length === 0) this.newDoc();
+    else void this.activate(this.docs[Math.min(index, this.docs.length - 1)].id);
   }
 
   async closeMany(ids: string[]): Promise<boolean> {

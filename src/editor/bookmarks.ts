@@ -22,6 +22,11 @@ function buildFromLines(state: EditorState, lines: number[]): RangeSet<BookmarkM
   return b.finish();
 }
 
+/** The bookmark changes in a transaction. A tab shown in two views keeps its bookmarks in one of them, so these are passed on. */
+export function bookmarkEffects(tr: { effects: readonly StateEffect<unknown>[] }): StateEffect<unknown>[] {
+  return tr.effects.filter((e) => e.is(toggleEffect) || e.is(setEffect) || e.is(clearEffect));
+}
+
 export const bookmarkField = StateField.define<RangeSet<BookmarkMarker>>({
   create: () => RangeSet.empty,
   update(value, tr) {

@@ -59,6 +59,17 @@ export function cycleTab(order: readonly string[], current: string | null, dir: 
   return null;
 }
 
+/** The one replacement that turns `a` into `b`: what they share at the start and at the end stays. `null` when they are equal. */
+export function diffRange(a: string, b: string): { from: number; to: number; insert: string } | null {
+  if (a === b) return null;
+  const max = Math.min(a.length, b.length);
+  let start = 0;
+  while (start < max && a.charCodeAt(start) === b.charCodeAt(start)) start++;
+  let end = 0;
+  while (end < max - start && a.charCodeAt(a.length - 1 - end) === b.charCodeAt(b.length - 1 - end)) end++;
+  return { from: start, to: a.length - end, insert: b.slice(start, b.length - end) };
+}
+
 /** The side of the editor area a pointer is over while a tab is dragged: left or right half (top or bottom when the split is stacked). */
 export function dropSide(x: number, y: number, rect: { left: number; top: number; width: number; height: number }, orientation: Orientation): Side | null {
   if (x < rect.left || y < rect.top || x > rect.left + rect.width || y > rect.top + rect.height) return null;

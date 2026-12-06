@@ -539,8 +539,7 @@
    "id": "view.splitTabs"
   },
   {
-   "id": "view.moveToOtherSide",
-   "accel": "Shift+F6"
+   "id": "view.moveToOtherSide"
   },
   {
    "id": "view.focusOtherSide",

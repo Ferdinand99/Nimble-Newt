@@ -2,6 +2,7 @@
 // Two tabs side by side, both editable: which tab is on which side, what follows the focus, one text for a tab shown twice,
 // and that no unsaved text is lost when tabs are saved, closed, reloaded or restored from the session.
 import { undo } from "@codemirror/commands";
+import { EditorView } from "@codemirror/view";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RestoredTab, SessionMeta } from "../lib/api";
 
@@ -14,6 +15,11 @@ let largePaths = new Set<string>();
 let sheetChoice = "discard";
 /** While set, reading a file waits for it: a tab that is still being read. */
 let gate: Promise<void> | null = null;
+/** When set, every read waits for its own release, which the test triggers in any order. */
+let queued = false;
+const waiting: (() => void)[] = [];
+/** While set, opening a file in the large-file viewer fails. */
+let lfFails = false;
 
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -34,11 +40,15 @@ vi.mock("../lib/api", async (importOriginal) => {
       fileMtimes: vi.fn(async (paths: string[]) => paths.map((p) => disk[p]?.mtimeMs ?? null)),
       openFile: vi.fn(async (path: string) => {
         if (gate) await gate;
+        if (queued) await new Promise<void>((r) => waiting.push(r));
         const f = disk[path];
         if (!f) throw new Error("not found");
         return { path, text: f.text, encoding: "UTF-8", eol: "LF", lossy: false, mtimeMs: f.mtimeMs, size: f.text.length };
       }),
-      lfOpen: vi.fn(async () => ({ id: "lf1", info: { encoding: "UTF-8", eol: "LF" }, status: { done: true, size: 1, indexedBytes: 1, indexedLines: 1, totalLines: 1 } })),
+      lfOpen: vi.fn(async () => {
+        if (lfFails) throw new Error("cannot open");
+        return { id: "lf1", info: { encoding: "UTF-8", eol: "LF" }, status: { done: true, size: 1, indexedBytes: 1, indexedLines: 1, totalLines: 1 } };
+      }),
       lfClose: vi.fn(async () => {}),
       saveFile: vi.fn(async (path: string, text: string) => {
         saved.push({ path, text });
@@ -55,6 +65,7 @@ Range.prototype.getBoundingClientRect = () => new DOMRect();
 
 const { workspace } = await import("./workspace");
 const split = await import("./split");
+const { toggleBookmarkAt, bookmarkedLines } = await import("../editor/bookmarks");
 
 const text = (id: string) => workspace.textOf(workspace.docs.find((d) => d.id === id)!);
 const idOf = (title: string) => workspace.docs.find((d) => d.title === title)!.id;
@@ -88,6 +99,10 @@ describe("two different tabs side by side", () => {
     largePaths = new Set();
     sheetChoice = "discard";
     gate = null;
+    queued = false;
+    waiting.length = 0;
+    lfFails = false;
+    workspace.busyTimeoutMs = 5000;
     sessionSave.mockClear();
     if (workspace.primary) split.closeSplit();
     const col = document.createElement("div");
@@ -477,12 +492,28 @@ describe("two different tabs side by side", () => {
       expect(toasts.join()).toContain("large file");
     });
 
-    it("a tab that cannot be shown says so without talking about large files", async () => {
+    it("a tab that cannot be shown says so, and does not talk about large files", async () => {
       await openTwo();
-      const gone = addTab("g.txt", "g");
-      workspace.docs = workspace.docs.filter((d) => d.id !== gone);
-      await split.placeTab(gone, 1);
-      expect(toasts).toEqual([]);
+      largePaths.add("/p/c.txt");
+      lfFails = true;
+      await workspace.restore([tab("a", "alpha"), tab("b", "bravo"), tab("c", "", { path: "/p/c.txt", title: "c.txt", buffer: null, dirty: false, savedMtimeMs: 1 })], "a");
+      toasts.length = 0;
+      await split.placeTab("c", 1);
+      expect(toasts.some((m) => m.includes("could not be shown on that side"))).toBe(true);
+      expect(toasts.some((m) => m.includes("large file has a view"))).toBe(false);
+    });
+
+    it("moving a tab while a side still reads its tab is refused with a clear message after a while, not queued for ever", async () => {
+      disk["/p/c.txt"] = { text: "charlie", mtimeMs: 1 };
+      await workspace.restore([tab("a", "alpha"), tab("b", "bravo"), tab("c", "", { path: "/p/c.txt", title: "c.txt", buffer: null, dirty: false, savedMtimeMs: 1 })], "a");
+      await split.openSplit("right", { second: "b" });
+      gate = new Promise<void>(() => {}); // a read that never returns
+      await workspace.close("b");
+      workspace.busyTimeoutMs = 20;
+      toasts.length = 0;
+      await split.moveToOtherSide();
+      expect(toasts).toEqual(["A tab on the other side is still being read. Try again in a moment."]);
+      expect(workspace.sideDoc).toEqual(["a", null]);
     });
 
     it("the divider says what it controls and where it is", async () => {
@@ -545,12 +576,13 @@ describe("two different tabs side by side", () => {
       const copy = workspace.secondary!;
       copy.setState(copy.state.update({ changes: { from: 0, insert: "zzz" } }).state);
       expect(() => type(copy, 0, "k")).not.toThrow();
-      await Promise.resolve();
-      expect(copy.state.doc.toString()).toBe("alpha");
-      expect(workspace.primary.state.doc.toString()).toBe("alpha");
+      // The key is kept: it is put on the real editor's text where the user saw it, and the copy is made equal at once.
+      expect(workspace.primary.state.doc.toString()).toBe("kalpha");
+      expect(copy.state.doc.toString()).toBe("kalpha");
       // And it works again.
-      type(copy, 5, "!");
-      expect(workspace.primary.state.doc.toString()).toBe("alpha!");
+      type(copy, 6, "!");
+      expect(workspace.primary.state.doc.toString()).toBe("kalpha!");
+      expect(copy.state.doc.toString()).toBe("kalpha!");
     });
 
     it("the copy has no undo history of its own: a native undo in it goes to the one history", async () => {
@@ -710,6 +742,185 @@ describe("two different tabs side by side", () => {
       await opening;
       expect(workspace.secondary!.state.doc.toString()).toBe("charlie");
       expect(allText()).not.toContain("TYPED");
+    });
+  });
+
+  describe("the copy never loses a key, whatever happens to it", () => {
+    async function shared(textIn: string): Promise<typeof workspace.primary> {
+      const d = workspace.newDoc(textIn, false);
+      await workspace.activate(d.id);
+      await split.openSplit("right");
+      expect(workspace.mirror).toBe(true);
+      workspace.setFocusSide(1);
+      return workspace.secondary!;
+    }
+    const P = () => workspace.primary.state.doc.toString();
+    const C = () => workspace.secondary!.state.doc.toString();
+    const tick = async (n = 30) => {
+      for (let i = 0; i < n; i++) await Promise.resolve();
+    };
+
+    it("a listener that touches the copy while a change is passed on does not make the next key go missing", async () => {
+      const copy = await shared("alpha");
+      const off = workspace.on((k) => {
+        if (k === "doc" && workspace.secondary) workspace.secondary.dispatch({ effects: EditorView.scrollIntoView(0) });
+      });
+      const errors: string[] = [];
+      for (const [i, ch] of ["1", "2", "3"].entries()) {
+        try {
+          type(copy, i, ch);
+        } catch (e) {
+          errors.push(String(e));
+        }
+        await tick();
+      }
+      off();
+      expect({ primary: P(), copy: C(), errors }).toEqual({ primary: "123alpha", copy: "123alpha", errors: [] });
+    });
+
+    it("the same when several transactions are dispatched together (an IME)", async () => {
+      const copy = await shared("ab");
+      const off = workspace.on((k) => {
+        if (k === "doc" && workspace.secondary) workspace.secondary.dispatch({ effects: EditorView.scrollIntoView(0) });
+      });
+      const t1 = copy.state.update({ changes: { from: 1, insert: "ka" }, userEvent: "input.type.compose" });
+      const t2 = t1.state.update({ changes: { from: 1, to: 3, insert: "か" }, userEvent: "input.type.compose" });
+      copy.dispatch([t1, t2]);
+      off();
+      await tick();
+      expect({ primary: P(), copy: C() }).toEqual({ primary: "aかb", copy: "aかb" });
+    });
+
+    it("a difference of equal length between the two texts is found and put right, and the key is kept", async () => {
+      const copy = await shared("alpha");
+      copy.setState(copy.state.update({ changes: { from: 0, to: 1, insert: "Z" } }).state);
+      type(copy, 5, "!");
+      await tick();
+      expect({ primary: P(), copy: C() }).toEqual({ primary: "alpha!", copy: "alpha!" });
+    });
+
+    it("a difference of other length: the key is rebased onto the real editor's text, not dropped", async () => {
+      const copy = await shared("alpha");
+      copy.setState(copy.state.update({ changes: { from: 0, insert: "zzz" } }).state);
+      type(copy, 0, "k");
+      await tick();
+      expect({ primary: P(), copy: C() }).toEqual({ primary: "kalpha", copy: "kalpha" });
+    });
+
+    it("while the copy has missed a change of the real editor (a pass-on that failed), a key typed in the copy lands where the user saw it", async () => {
+      const copy = await shared("alpha beta");
+      // The copy cannot take the next change from the real editor.
+      const real = workspace.primary;
+      const spy = vi.spyOn(copy, "dispatch").mockImplementationOnce(() => {
+        throw new RangeError("busy");
+      });
+      real.dispatch({ changes: { from: 0, insert: "X" }, userEvent: "input.type" });
+      spy.mockRestore();
+      // The copy still shows "alpha beta" until it is made equal; a key typed in it before that is rebased.
+      type(copy, 11 - 1, "!");
+      await tick();
+      expect({ primary: P(), copy: C() }).toEqual({ primary: "Xalpha bet!a", copy: "Xalpha bet!a" });
+    });
+
+    it("a bookmark set in the copy goes to the tab, and survives closing the split and the session", async () => {
+      const copy = await shared("one\ntwo\nthree\n");
+      toggleBookmarkAt(copy, 4);
+      expect(bookmarkedLines(copy.state)).toEqual([2]);
+      expect(bookmarkedLines(workspace.primary.state)).toEqual([2]);
+      await workspace.flush();
+      expect(sessionSave.mock.calls.at(-1)![0].tabs[0].bookmarks).toEqual([2]);
+      split.closeSplit();
+      expect(bookmarkedLines(workspace.primary.state)).toEqual([2]);
+    });
+
+    it("a bookmark set in the real editor shows in the copy too", async () => {
+      const copy = await shared("one\ntwo\nthree\n");
+      toggleBookmarkAt(workspace.primary, 8);
+      expect(bookmarkedLines(copy.state)).toEqual([3]);
+    });
+  });
+
+  describe("closing both side tabs while a tab is still being read", () => {
+    async function threeFile(): Promise<void> {
+      disk["/p/c.txt"] = { text: "charlie", mtimeMs: 1 };
+      disk["/p/d.txt"] = { text: "delta", mtimeMs: 1 };
+      await workspace.restore(
+        [tab("a", "alpha"), tab("b", "bravo"), tab("c", "", { path: "/p/c.txt", title: "c.txt", buffer: null, dirty: false, savedMtimeMs: 1 }), tab("d", "", { path: "/p/d.txt", title: "d.txt", buffer: null, dirty: false, savedMtimeMs: 1 })],
+        "a",
+      );
+      await split.openSplit("right", { second: "b" });
+      expect(workspace.sideDoc).toEqual(["a", "b"]);
+    }
+    const tick = async (n = 60) => {
+      for (let i = 0; i < n; i++) await Promise.resolve();
+    };
+    const allText = () => workspace.docs.map((d) => workspace.textOf(d)).join("|");
+
+    it("the later read lands first: one editor with a tab, nothing typed is lost", async () => {
+      await threeFile();
+      queued = true;
+      await workspace.close("b");
+      await tick();
+      await workspace.close("a");
+      await tick();
+      waiting[waiting.length - 1]?.();
+      await tick();
+      waiting[0]?.();
+      queued = false;
+      await tick();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(workspace.split).toBe(false);
+      expect(workspace.sideDoc[0]).not.toBeNull();
+      expect(workspace.activeId).not.toBeNull();
+      type(workspace.primary, 0, "TYPED ");
+      expect(allText()).toContain("TYPED ");
+      expect(workspace.primary.state.facet(EditorView.editable)).toBe(true);
+    });
+
+    it("the reads land in order: one editor with a tab, and it is the nearest one", async () => {
+      await threeFile();
+      queued = true;
+      await workspace.close("b");
+      await tick();
+      await workspace.close("a");
+      await tick();
+      waiting[0]?.();
+      await tick();
+      waiting[1]?.();
+      queued = false;
+      await tick();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(workspace.split).toBe(false);
+      expect(workspace.activeId).not.toBeNull();
+      expect(workspace.primary.state.facet(EditorView.editable)).toBe(true);
+      expect(workspace.primary.state.doc.toString()).toBe(workspace.textOf(workspace.active!));
+    });
+
+    it("both sides never get the same replacement tab", async () => {
+      await threeFile();
+      queued = true;
+      await workspace.close("b");
+      await tick();
+      expect(workspace.sideDoc).toEqual(["a", null]);
+      expect(workspace.split).toBe(true);
+      waiting.forEach((r) => r());
+      queued = false;
+      await tick();
+      await new Promise((r) => setTimeout(r, 10));
+      expect(workspace.sideDoc[0]).not.toBe(workspace.sideDoc[1]);
+    });
+
+    it("closing the last tab on both sides with nothing read yet leaves an empty tab, not a dead editor", async () => {
+      const a = addTab("a.txt", "alpha");
+      const b = addTab("b.txt", "bravo");
+      await workspace.activate(a);
+      await split.openSplit("right", { second: b });
+      await workspace.close(b);
+      await workspace.close(a);
+      expect(workspace.split).toBe(false);
+      expect(workspace.docs).toHaveLength(1);
+      expect(workspace.activeId).toBe(workspace.docs[0].id);
+      expect(workspace.primary.state.facet(EditorView.editable)).toBe(true);
     });
   });
 

@@ -52,7 +52,8 @@ export function matchesAccel(e: KeyLike, accel: string, mac: boolean): boolean {
     else if (l === "shift") shift = true;
   }
   if (e.ctrlKey !== ctrl || e.metaKey !== meta || e.altKey !== alt || e.shiftKey !== shift) return false;
-  // AltGr is Ctrl+Alt on Windows: with it the key types a character (µ on a Nordic keyboard) and is not a shortcut.
+  // Where a browser reports AltGr as Ctrl+Alt together with AltGraph, the key types a character (µ on a Nordic keyboard) and is not a shortcut.
+  // WebView2 clears Ctrl and Alt when it reports AltGraph, so there this changes nothing; it is kept for engines that do not.
   if (ctrl && alt && e.getModifierState?.("AltGraph")) return false;
   const k = key.toLowerCase();
   if (k.length === 1 && /[a-z]/.test(k)) return e.code === `Key${k.toUpperCase()}` || e.key.toLowerCase() === k;

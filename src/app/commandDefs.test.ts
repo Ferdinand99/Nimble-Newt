@@ -50,17 +50,19 @@ describe("matchesAccel", () => {
 });
 
 describe("split view shortcuts", () => {
-  it("are F6 (focus the other side) and Shift+F6 (move to the other side), no Ctrl+Alt+letter", () => {
+  it("are F6 (focus the other side) and none for moving a tab (the palette, the tab's menu and dragging do it)", () => {
     const focus = COMMAND_DEFS.find((c) => c.id === "view.focusOtherSide")!;
     const move = COMMAND_DEFS.find((c) => c.id === "view.moveToOtherSide")!;
-    expect([focus.accel, move.accel]).toEqual(["F6", "Shift+F6"]);
+    expect(focus.accel).toBe("F6");
+    expect(move.accel).toBeUndefined();
+    expect(move.chord).toBeUndefined();
     expect(matchesAccel(ev({ key: "F6", code: "F6" }), "F6", false)).toBe(true);
+    // Shift+F6 is "the previous pane" elsewhere: it is not taken by anything.
     expect(matchesAccel(ev({ key: "F6", code: "F6", shiftKey: true }), "F6", false)).toBe(false);
-    expect(matchesAccel(ev({ key: "F6", code: "F6", shiftKey: true }), "Shift+F6", false)).toBe(true);
-    expect(COMMAND_DEFS.filter((c) => /^(CmdOrCtrl|Ctrl)+Alt+[A-Z]$/i.test(c.accel ?? "") && ["view.focusOtherSide", "view.moveToOtherSide"].includes(c.id))).toEqual([]);
+    expect(COMMAND_DEFS.some((c) => c.accel === "Shift+F6")).toBe(false);
   });
 
-  it("a Ctrl+Alt shortcut does nothing while AltGr is held (Windows reports AltGr as Ctrl+Alt and the key types a character)", () => {
+  it("a Ctrl+Alt shortcut does nothing when the key is reported as AltGr with Ctrl and Alt (it types a character)", () => {
     const press = { key: "r", code: "KeyR", ctrlKey: true, altKey: true };
     expect(matchesAccel(ev({ ...press, getModifierState: () => false }), "CmdOrCtrl+Alt+R", false)).toBe(true);
     expect(matchesAccel(ev({ ...press, getModifierState: (k: string) => k === "AltGraph" }), "CmdOrCtrl+Alt+R", false)).toBe(false);

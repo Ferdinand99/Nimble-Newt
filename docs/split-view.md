@@ -9,7 +9,7 @@ The side that has the keyboard focus is "the active tab": the status bar (positi
 ## Putting a tab on a side
 
 - **Drag** a tab out of the strip over the editor area: the left and right halves (top and bottom when the split is stacked) light up, and the tab goes to the one it is dropped on. Without a split this opens one; the tab that was shown goes to the other side.
-- **Move to the Other Side** (`Shift+F6`, the tab's context menu, the palette) sends the active tab to the other side. The two tabs trade places. Without a split it opens one, with the next tab (or a new empty one, if it is the only tab) on the side that is left.
+- **Move to the Other Side** (the tab's context menu or the palette) sends the active tab to the other side. The two tabs trade places. Without a split it opens one, with the next tab (or a new empty one, if it is the only tab) on the side that is left.
 - **Show Two Tabs Side by Side…** picks a tab to show next to the active one.
 - **Split View: Side by Side** and **Top and Bottom** open the split with a second view of the active tab (see below). Choosing the same one again closes it; choosing the other changes the layout.
 - A tab from the strip goes into the side that has the focus. A tab the other side already shows is not shown twice: the focus goes to that side. Next Tab and Previous Tab skip the tab on the other side. A tab on the other side is marked in the strip.
@@ -19,7 +19,7 @@ The divider can be dragged, or focused (it comes between the two editors in the 
 
 ## Shortcuts
 
-**Focus the Other Side** is `F6` and **Move to the Other Side** is `Shift+F6` (F6 is the usual key for going to the next pane). `Ctrl+Alt+<letter>` was avoided on purpose: on Windows and Linux AltGr counts as Ctrl+Alt and types a character on many keyboards (µ on a Nordic one), and `⌘⌥M` is a macOS system shortcut. Shortcuts that use Ctrl+Alt do nothing while AltGr is held. Close Split View has no shortcut (palette), because a Ctrl+K chord would take Ctrl+K away from every tab.
+**Focus the Other Side** is `F6` (the usual key for going to the next pane). **Move to the Other Side** has no default shortcut: `Ctrl+Alt+<letter>` can be AltGr+letter on Windows and Linux keyboards that type a character with it (µ on a Nordic one), `⌘⌥M` is a macOS system shortcut, `Shift+F6` is "the previous pane" in many programs, and a Ctrl+K chord would take Ctrl+K away from every tab. Use the palette or the tab's menu, or drag the tab. Close Split View has no shortcut either.
 
 ## One tab on both sides
 

@@ -540,6 +540,7 @@
  "split.none": "Visningen er ikke delt. Del den først med «Delt visning» eller «Flytt til andre side».",
  "split.largeNotShown": "En stor fil har sin egen visning og kan ikke vises ved siden av en annen fane.",
  "split.cannotShow": "Fanen kunne ikke vises på den siden.",
+ "split.stillLoading": "En fane på den andre siden leses fortsatt. Prøv igjen om et øyeblikk.",
  "split.otherSideTab": "Vises på den andre siden",
  "cmd.view.moveToOtherSide": "Flytt til andre side",
  "cmd.view.focusOtherSide": "Flytt fokus til andre side",

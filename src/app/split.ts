@@ -198,13 +198,17 @@ export async function placeTab(id: string, side: Side): Promise<void> {
       partner = (spare && !spare.large ? spare : workspace.newDoc("", false)).id;
     }
     if (!(await openSplit("right", { second: partner }))) return;
-    if (!(await workspace.moveToSide(id, side))) {
-      toast(t("split.cannotShow"), "info");
+    const moved = await workspace.moveToSide(id, side);
+    if (moved !== true) {
+      toast(t(moved === "busy" ? "split.stillLoading" : "split.cannotShow"), "info");
       return;
     }
-  } else if (!(await workspace.moveToSide(id, side))) {
-    toast(t("split.cannotShow"), "info");
-    return;
+  } else {
+    const moved = await workspace.moveToSide(id, side);
+    if (moved !== true) {
+      toast(t(moved === "busy" ? "split.stillLoading" : "split.cannotShow"), "info");
+      return;
+    }
   }
   workspace.focus();
 }
