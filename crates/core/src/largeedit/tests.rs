@@ -396,6 +396,7 @@ fn random_edits_match_the_model() {
             let o = opts([1, 7, 13, 64][rng.below(4)], [1, 2, 5][rng.below(3)] as u64);
             let d = open(&path, o, Some(enc));
             let mut m = Model::parse(&raw, enc, dominant_of(&d));
+            let mut base = m.clone();
             assert_eq!(m.serialize(), raw, "model round trip {enc:?}");
             check_same(&d, &m, "fresh");
             let mut undo: Vec<Model> = Vec::new();
@@ -528,6 +529,7 @@ fn random_edits_match_the_model() {
                         // The file is read back the way it was written (a file that ended without a line break may
                         // have gained one).
                         m = Model::parse(&bytes, enc, m.dominant);
+                        base = m.clone();
                         undo.clear();
                         redo.clear();
                     }
@@ -535,6 +537,18 @@ fn random_edits_match_the_model() {
                 check_same(&d, &m, &ctx);
             }
             check_search(&d, &m, &mut rng, "end");
+            // The edits exported as a patch turn the last saved version into the edited text.
+            if d.edit_state().dirty && Unit::of(enc) == Unit::Byte {
+                let patch = dir.path().join("edits.ed");
+                d.export_patch(&patch).unwrap();
+                let script = std::fs::read(&patch).unwrap();
+                assert_eq!(
+                    apply_ed(base.ed_lines(), &script),
+                    m.ed_lines(),
+                    "round {round} {enc:?}: patch {}",
+                    String::from_utf8_lossy(&script)
+                );
+            }
             d.save(None, false, &NO).unwrap();
             assert_eq!(std::fs::read(d.file().path()).unwrap(), m.serialize());
         }
@@ -835,7 +849,12 @@ fn a_file_changed_in_place_is_never_mixed_into_a_save() {
     // Overwriting without asking is refused only when the sample or the time shows the change; with `force` the CRC
     // check refuses it in any case.
     let e = d.save(None, true, &NO).unwrap_err();
-    assert!(e.to_string().contains("changed by another program"), "{e}");
+    assert!(matches!(e, Error::Detached(_)), "{e}");
+    assert!(
+        e.to_string()
+            .contains("changed in place by another program"),
+        "{e}"
+    );
     assert_eq!(std::fs::read(&path).unwrap(), changed, "untouched");
     assert!(temp_files(dir.path()).is_empty());
     assert!(d.edit_state().dirty);
@@ -1129,6 +1148,18 @@ fn kill_during_save_never_leaves_a_truncated_file() {
                 n == "f.txt" || n.ends_with(".nimble-tmp"),
                 "unexpected file {n}"
             );
+            // A temporary file left behind holds the whole text: readable by the current user only, or (killed right
+            // after its final permissions were set) by no one the file itself does not let read it.
+            #[cfg(unix)]
+            if n.ends_with(".nimble-tmp") {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = e.metadata().unwrap().permissions().mode() & 0o777;
+                let own = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+                assert!(
+                    mode == 0o600 || mode & !own == 0,
+                    "temporary file left with mode {mode:o} (the file has {own:o})"
+                );
+            }
         }
         (what, took)
     };
@@ -1279,4 +1310,380 @@ fn big_file_round_trip_large() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1024);
     big_file_round_trip(mb);
+}
+
+// ---- the way out: edits as a patch ---------------------------------------------------------------------------
+
+impl Model {
+    /// The lines as `ed` sees them: split at `\n` only, so a CR LF line keeps its CR.
+    fn ed_lines(&self) -> Vec<Vec<u8>> {
+        self.lines
+            .iter()
+            .map(|(c, t)| {
+                let mut l = c.clone();
+                if matches!(t, Term::CrLf | Term::Cr) {
+                    l.push(b'\r');
+                }
+                l
+            })
+            .collect()
+    }
+}
+
+/// Applies an `ed` script of the kind `export_patch` writes (`a`, `c`, `d` and `s/^\.\././`) to `lines`.
+fn apply_ed(mut lines: Vec<Vec<u8>>, script: &[u8]) -> Vec<Vec<u8>> {
+    let mut it = script.split(|b| *b == b'\n').peekable();
+    let num = |s: &[u8]| -> usize { std::str::from_utf8(s).unwrap().parse().unwrap() };
+    while let Some(cmd) = it.next() {
+        if cmd.is_empty() && it.peek().is_none() {
+            break;
+        }
+        let c = std::str::from_utf8(cmd).unwrap();
+        if let Some(n) = c.strip_suffix("s/^\\.\\././") {
+            let l = &mut lines[num(n.as_bytes()) - 1];
+            assert!(l.starts_with(b".."));
+            l.remove(0);
+            continue;
+        }
+        let (range, op) = c.split_at(c.len() - 1);
+        let (a, b) = match range.split_once(',') {
+            Some((a, b)) => (num(a.as_bytes()), num(b.as_bytes())),
+            None => (num(range.as_bytes()), num(range.as_bytes())),
+        };
+        let mut text = Vec::new();
+        if op != "d" {
+            for l in it.by_ref() {
+                if l == b"." {
+                    break;
+                }
+                text.push(l.to_vec());
+            }
+        }
+        match op {
+            "a" => {
+                lines.splice(a..a, text);
+            }
+            "c" => {
+                lines.splice(a - 1..b, text);
+            }
+            "d" => {
+                lines.drain(a - 1..b);
+            }
+            _ => panic!("unknown command {c}"),
+        }
+    }
+    lines
+}
+
+#[test]
+fn the_patch_handles_lines_that_look_like_ed_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"one\r\ntwo\nthree\nfour\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(1, 1, vec![".".into(), "..".into(), "2a".into()])
+        .unwrap();
+    d.edit(0, 0, vec!["top".into()]).unwrap();
+    d.edit(5, 1, vec![]).unwrap();
+    d.edit(5, 0, vec!["end".into()]).unwrap();
+    let base = Model::parse(b"one\r\ntwo\nthree\nfour\n", TextEncoding::Utf8, Term::Lf);
+    let patch = dir.path().join("p.ed");
+    assert_eq!(d.export_patch(&patch).unwrap(), 2);
+    let script = std::fs::read(&patch).unwrap();
+    let got = apply_ed(base.ed_lines(), &script);
+    let want: Vec<Vec<u8>> = ["top", "one\r", ".", "..", "2a", "end", "four"]
+        .iter()
+        .map(|s| s.as_bytes().to_vec())
+        .collect();
+    assert_eq!(got, want, "{}", String::from_utf8_lossy(&script));
+    // Nothing to export without edits.
+    let clean = open(&path, opts(4, 1), None);
+    assert!(clean.export_patch(&dir.path().join("q.ed")).is_err());
+}
+
+#[test]
+fn a_file_changed_in_place_detaches_the_edits_and_they_can_be_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"one\ntwo\nthree\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(1, 1, vec!["TWO".into()]).unwrap();
+    // Rewritten in place (same file, truncated), as a shell redirect does.
+    std::fs::write(&path, b"ONE\nxyz\nthree\nfour\n").unwrap();
+    assert!(matches!(d.save(None, false, &NO), Err(Error::Conflict(_))));
+    assert!(matches!(d.save(None, true, &NO), Err(Error::Detached(_))));
+    let st = d.edit_state();
+    assert!(!st.editable && st.dirty);
+    assert_eq!(st.reason, Some("detached"));
+    let other = dir.path().join("other.txt");
+    assert!(matches!(
+        d.save(Some(&other), true, &NO),
+        Err(Error::Detached(_))
+    ));
+    assert!(matches!(
+        d.edit(0, 1, vec!["x".into()]),
+        Err(Error::Detached(_))
+    ));
+    assert!(matches!(d.undo(), Err(Error::Detached(_))));
+    assert!(!other.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), b"ONE\nxyz\nthree\nfour\n");
+    assert!(temp_files(dir.path()).is_empty());
+    let patch = dir.path().join("edits.ed");
+    d.export_patch(&patch).unwrap();
+    assert_eq!(std::fs::read_to_string(&patch).unwrap(), "2c\nTWO\n.\n");
+}
+
+// ---- follow mode: the file read again under the edits ---------------------------------------------------------
+
+fn append(path: &Path, b: &[u8]) {
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(b)
+        .unwrap();
+}
+
+#[test]
+fn an_edit_for_lines_of_a_version_that_was_read_again_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "log.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    let seen = d.edit_state().generation;
+    append(&path, b"c\n");
+    d.refresh().unwrap();
+    d.file().index_all(&NO).unwrap();
+    assert_ne!(d.edit_state().generation, seen);
+    assert!(matches!(
+        d.edit_at(Some(seen), 0, 1, vec!["A".into()]),
+        Err(Error::Stale(_))
+    ));
+    assert!(matches!(
+        d.replace_one_at(Some(seen), &q("a", false), 0, 0, "A"),
+        Err(Error::Stale(_))
+    ));
+    assert!(matches!(
+        d.replace_all_at(Some(seen), &q("a", false), "A", &NO),
+        Err(Error::Stale(_))
+    ));
+    assert!(!d.edit_state().dirty);
+    let now = d.edit_state().generation;
+    d.edit_at(Some(now), 0, 1, vec!["A".into()]).unwrap();
+    assert!(matches!(
+        d.save_at(Some(seen), None, false, &NO),
+        Err(Error::Stale(_))
+    ));
+    d.save_at(Some(now), None, false, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"A\nb\nc\n");
+}
+
+/// Follow mode reads the file again while Replace All scans: what the scan found belongs to the old version and is
+/// refused, whether the file grew or was replaced by another one (a rotated log).
+#[test]
+fn replace_all_is_refused_when_the_file_was_read_again_while_it_scanned() {
+    for rotate in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut raw = Vec::new();
+        for i in 0..2000 {
+            raw.extend_from_slice(format!("line {i:05} foo\n").as_bytes());
+        }
+        let path = write(dir.path(), "log.txt", &raw);
+        let d = Arc::new(open(&path, opts(256, 8), None));
+        let (p, d2) = (path.clone(), Arc::downgrade(&d));
+        *lock(&d.scan_hook) = Some(Box::new(move || {
+            if rotate {
+                let mut other = Vec::new();
+                for i in 0..2000 {
+                    other.extend_from_slice(format!("ROTATED {i:03} bar\n").as_bytes());
+                }
+                let tmp = p.with_extension("new");
+                std::fs::write(&tmp, &other).unwrap();
+                std::fs::rename(&tmp, &p).unwrap();
+            } else {
+                append(&p, b"appended foo\n");
+            }
+            let d = d2.upgrade().unwrap();
+            d.refresh().unwrap();
+            d.file().index_all(&NO).unwrap();
+        }));
+        let r = d.replace_all(&q("foo", false), "QQQ", &NO);
+        assert!(matches!(r, Err(Error::Stale(_))), "rotate {rotate}: {r:?}");
+        *lock(&d.scan_hook) = None;
+        assert!(!d.edit_state().dirty, "nothing changed");
+        assert!(doc_texts(&d).iter().all(|t| !t.contains("QQQ")));
+        // Run again on the version that is there now, it works.
+        let r = d.replace_all(&q("foo", false), "QQQ", &NO).unwrap();
+        assert_eq!(r.lines, if rotate { 0 } else { 2001 });
+        if !rotate {
+            d.save(None, false, &NO).unwrap();
+            let saved = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+            assert!(saved.ends_with("line 01999 QQQ\nappended QQQ\n"));
+            assert!(!saved.contains("foo"));
+        }
+    }
+}
+
+#[test]
+fn undo_and_redo_are_refused_after_the_file_was_read_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "log.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(0, 1, vec!["A".into()]).unwrap();
+    d.undo().unwrap();
+    append(&path, b"c\nd\n");
+    d.refresh().unwrap();
+    d.file().index_all(&NO).unwrap();
+    assert!(matches!(d.redo(), Err(Error::Stale(_))));
+    assert_eq!(doc_texts(&d), ["a", "b", "c", "d"]);
+    // The next edit starts over on the version that is there now.
+    d.edit(1, 1, vec!["B".into()]).unwrap();
+    assert!(!d.edit_state().can_redo);
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"a\nB\nc\nd\n");
+}
+
+#[test]
+fn growth_picked_up_by_follow_mode_is_not_a_conflict_but_growth_after_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "log.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    wait_for_new_mtime();
+    append(&path, b"c\n");
+    d.refresh().unwrap();
+    d.file().index_all(&NO).unwrap();
+    d.edit(0, 1, vec!["A".into()]).unwrap();
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"A\nb\nc\n");
+    // Appended after the last refresh: the save would drop it, so it asks.
+    d.edit(1, 1, vec!["B".into()]).unwrap();
+    append(&path, b"late\n");
+    assert!(matches!(d.save(None, false, &NO), Err(Error::Conflict(_))));
+}
+
+#[test]
+fn save_as_onto_the_file_itself_checks_for_outside_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(0, 1, vec!["A".into()]).unwrap();
+    append(&path, b"c\n");
+    assert!(matches!(
+        d.save(Some(&path), false, &NO),
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\nc\n");
+}
+
+// ---- memory: Replace All keeps only the lines it changed -------------------------------------------------------
+
+#[test]
+fn replace_all_does_not_copy_typed_lines_it_did_not_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut raw = Vec::new();
+    for i in 0..100 {
+        raw.extend_from_slice(format!("line {i}\n").as_bytes());
+    }
+    let path = write(dir.path(), "f.txt", &raw);
+    let d = open(&path, opts(64, 4), None);
+    // 40 MB of typed text between the first and the last line.
+    let big: Vec<String> = (0..40)
+        .map(|i| format!("{i:03}{}", "x".repeat(MAX_EDIT_LINE_BYTES - 64)))
+        .collect();
+    d.edit(50, 0, big).unwrap();
+    let before = d.edit_state().used_bytes;
+    let r = d
+        .replace_all(&q("line (0|99)$", true), "edge", &NO)
+        .unwrap();
+    assert_eq!(r.lines, 2);
+    let after = d.edit_state().used_bytes;
+    assert!(after - before < 1024, "{before} -> {after}");
+    assert_eq!(d.line_for_edit(0).unwrap().text, "edge");
+    d.undo().unwrap();
+    assert_eq!(d.line_for_edit(0).unwrap().text, "line 0");
+    assert_eq!(d.edit_state().used_bytes, after);
+    d.redo().unwrap();
+    assert_eq!(d.line_for_edit(139).unwrap().text, "edge");
+    // The undo of the typed lines is still there and still works.
+    d.undo().unwrap();
+    d.undo().unwrap();
+    assert!(!d.edit_state().dirty);
+    d.save(None, false, &NO).unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), raw);
+}
+
+// ---- after the rename -------------------------------------------------------------------------------------------
+
+#[test]
+fn a_file_that_cannot_be_read_again_after_the_save_is_reported_as_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(0, 1, vec!["A".into()]).unwrap();
+    d.fail_reopen.store(true, Ordering::Relaxed);
+    let e = d.save(None, false, &NO).unwrap_err();
+    assert!(matches!(e, Error::Reopen(_)), "{e}");
+    assert!(e.to_string().contains("was saved"));
+    assert_eq!(std::fs::read(&path).unwrap(), b"A\nb\n");
+    // The edits are in the file now; nothing is left to save.
+    assert!(!d.edit_state().dirty);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_read_only_file_is_reported_as_read_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    d.edit(0, 1, vec!["A".into()]).unwrap();
+    let mut p = std::fs::metadata(&path).unwrap().permissions();
+    p.set_readonly(true);
+    std::fs::set_permissions(&path, p.clone()).unwrap();
+    let e = d.save(None, false, &NO).unwrap_err();
+    p.set_readonly(false);
+    std::fs::set_permissions(&path, p).unwrap();
+    assert!(e.to_string().contains("read-only"), "{e}");
+    assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_temporary_file_is_private_until_it_replaces_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let raw = b"0123456789\n".repeat(400_000);
+    let path = write(dir.path(), "f.txt", &raw);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let d = Arc::new(open(&path, IndexOptions::default(), None));
+    d.edit(0, 1, vec!["x".into()]).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let watcher = {
+        let (dir, seen, stop) = (dir.path().to_path_buf(), seen.clone(), stop.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                for e in std::fs::read_dir(&dir).unwrap().flatten() {
+                    if e.file_name().to_string_lossy().ends_with(".nimble-tmp") {
+                        if let Ok(m) = e.metadata() {
+                            lock(&seen).push(m.permissions().mode() & 0o777);
+                        }
+                    }
+                }
+            }
+        })
+    };
+    d.save(None, false, &NO).unwrap();
+    stop.store(true, Ordering::Relaxed);
+    watcher.join().unwrap();
+    let seen = lock(&seen).clone();
+    // Private while it is written; the file's own mode only at the very end, just before the rename.
+    let first_open = seen
+        .iter()
+        .position(|m| m & 0o077 != 0)
+        .unwrap_or(seen.len());
+    assert!(
+        seen[..first_open].iter().all(|m| *m == 0o600)
+            && seen[first_open..].iter().all(|m| *m == 0o644),
+        "{seen:?}"
+    );
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o644, "the file's own mode in the end");
+    eprintln!("temporary file seen {} times while saving", seen.len());
 }

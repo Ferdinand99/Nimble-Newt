@@ -25,6 +25,7 @@
 //!
 //! The overlay is not kept across a restart of the app: it refers to lines of one exact version of the file.
 
+pub mod registry;
 mod sys;
 #[cfg(test)]
 mod tests;
@@ -73,10 +74,11 @@ fn wlock<T>(l: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     l.write().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A line that was typed (or changed), without its terminator.
+/// A line that was typed (or changed), without its terminator. The text is shared (`Arc`), so a line that is both in the
+/// document and in an undo step is kept once; its allocation is exactly as long as the text (no spare capacity).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct NewLine {
-    pub(crate) text: String,
+    pub(crate) text: Arc<str>,
     pub(crate) term: Term,
     /// Length of `text` in the file's encoding.
     enc_len: u32,
@@ -118,26 +120,75 @@ fn cost_of(pieces: &[Piece]) -> u64 {
     pieces.iter().map(Piece::cost).sum()
 }
 
-/// One undoable step: at virtual line `at`, `inserted` lines replaced the lines of `removed`.
+/// One line swapped in place by a Replace All: what was at `line` and what was put there (both one-line pieces).
 #[derive(Debug)]
-struct Change {
-    at: u64,
-    removed: Vec<Piece>,
-    inserted: u64,
-    /// Typed text held by `removed`.
+struct Swap {
+    line: u64,
+    old: Piece,
+    new: Piece,
+}
+
+#[derive(Debug)]
+enum Change {
+    /// At virtual line `at`, `inserted` lines replaced the lines of `removed`.
+    Splice {
+        at: u64,
+        removed: Vec<Piece>,
+        inserted: u64,
+    },
+    /// Single lines replaced in place (sorted by line). Only these lines are kept for undo, whatever lies between them.
+    Lines(Vec<Swap>),
+}
+
+/// An undo or redo step, with the memory it holds: the typed text that is not in the document, and its pieces.
+#[derive(Debug)]
+struct Step {
+    change: Change,
     cost: u64,
+    pieces: usize,
+}
+
+impl Step {
+    /// A step on the undo stack (`undo`) or the redo stack. For swapped lines the side that is in the document shares its
+    /// text with it and is not counted.
+    fn new(change: Change, undo: bool) -> Step {
+        let (cost, pieces) = match &change {
+            Change::Splice { removed, .. } => (cost_of(removed), removed.len()),
+            Change::Lines(s) => (
+                s.iter()
+                    .map(|w| if undo { w.old.cost() } else { w.new.cost() })
+                    .sum(),
+                2 * s.len(),
+            ),
+        };
+        Step {
+            change,
+            cost,
+            pieces,
+        }
+    }
+
+    /// The first line the step touches, to scroll to.
+    fn line(&self) -> u64 {
+        match &self.change {
+            Change::Splice { at, .. } => *at,
+            Change::Lines(s) => s.first().map_or(0, |w| w.line),
+        }
+    }
 }
 
 /// The piece table over one fully indexed version of the file.
 #[derive(Debug)]
 pub(crate) struct Overlay {
     ix: Indexed,
+    /// The index generation of the document this overlay was made for (see `LargeDoc::gen`).
+    gen: u64,
     pub(crate) pieces: Vec<Piece>,
     /// Virtual line at which each piece starts.
     starts: Vec<u64>,
     total: u64,
-    undo: VecDeque<Change>,
-    redo: Vec<Change>,
+    undo: VecDeque<Step>,
+    redo: Vec<Step>,
     /// Typed text in `pieces`.
     live: u64,
     /// Typed text and pieces in `undo` and `redo`.
@@ -148,7 +199,7 @@ pub(crate) struct Overlay {
 }
 
 impl Overlay {
-    fn fresh(ix: Indexed) -> Overlay {
+    fn fresh(ix: Indexed, gen: u64) -> Overlay {
         let pieces = if ix.lines > 0 {
             vec![Piece::Orig {
                 lines: 0..ix.lines,
@@ -159,6 +210,7 @@ impl Overlay {
         };
         let mut o = Overlay {
             ix,
+            gen,
             pieces,
             starts: Vec::new(),
             total: 0,
@@ -279,22 +331,26 @@ impl Overlay {
         self.live + self.hist
     }
 
-    fn push_undo(&mut self, c: Change) {
-        self.hist += c.cost;
-        self.hist_pieces += c.removed.len();
-        self.undo.push_back(c);
+    fn push(&mut self, s: Step, undo: bool) {
+        self.hist += s.cost;
+        self.hist_pieces += s.pieces;
+        if undo {
+            self.undo.push_back(s);
+        } else {
+            self.redo.push(s);
+        }
     }
 
-    fn drop_change(&mut self, c: &Change) {
-        self.hist -= c.cost;
-        self.hist_pieces -= c.removed.len();
+    fn forget(&mut self, s: &Step) {
+        self.hist -= s.cost;
+        self.hist_pieces -= s.pieces;
     }
 
     /// Makes room for an edit that adds `bytes` of typed text and up to `pieces` pieces: the redo steps go, then as many
     /// of the oldest undo steps as needed. Refuses (and changes nothing) when even that is not enough.
     fn admit(&mut self, bytes: u64, pieces: usize) -> Result<()> {
         let redo_cost: u64 = self.redo.iter().map(|c| c.cost).sum();
-        let redo_pieces: usize = self.redo.iter().map(|c| c.removed.len()).sum();
+        let redo_pieces: usize = self.redo.iter().map(|c| c.pieces).sum();
         let mut used = self.used() - redo_cost + bytes;
         let mut count = self.pieces.len() + self.hist_pieces - redo_pieces + pieces + 3;
         let mut steps = self.undo.len() + 1;
@@ -304,7 +360,7 @@ impl Overlay {
                 break;
             }
             used -= c.cost;
-            count -= c.removed.len();
+            count -= c.pieces;
             steps -= 1;
             drop += 1;
         }
@@ -316,11 +372,11 @@ impl Overlay {
             )));
         }
         for c in std::mem::take(&mut self.redo) {
-            self.drop_change(&c);
+            self.forget(&c);
         }
         for _ in 0..drop {
             if let Some(c) = self.undo.pop_front() {
-                self.drop_change(&c);
+                self.forget(&c);
             }
         }
         Ok(())
@@ -367,6 +423,10 @@ struct VLine<'a> {
     offset: u64,
     /// For a line of the file: its bytes (at most the cap of the walk) and where the next line starts.
     raw: Option<(&'a [u8], u64)>,
+    /// For a line of the file: its number in the file.
+    orig: Option<u64>,
+    /// For a typed line: the line itself.
+    new: Option<&'a NewLine>,
 }
 
 /// What the viewer may do: edit, or not and why.
@@ -375,8 +435,12 @@ struct VLine<'a> {
 pub struct EditState {
     pub editable: bool,
     /// Why the file cannot be edited now: "indexing" (the index is not complete yet), "saving", "oddLength" (UTF-16 with
-    /// an odd number of bytes), or `None`.
+    /// an odd number of bytes), "detached" (the file was changed in place by another program, so the edits can only be
+    /// exported, see [`LargeDoc::export_patch`]), or `None`.
     pub reason: Option<&'static str>,
+    /// The index generation the state belongs to: hand it back with an edit, so an edit made on lines that were read
+    /// before the file was read again (follow mode) is refused instead of landing on other lines.
+    pub generation: u64,
     pub dirty: bool,
     /// Lines of the edited text, once known.
     pub lines: Option<u64>,
@@ -566,9 +630,7 @@ impl Src<'_> {
             let n = (to - self.pos).min(SAVE_BLOCK as u64) as usize;
             let got = read_full_at(self.file, &mut self.buf[..n], self.pos)?;
             if got < n {
-                return Err(Error::Msg(
-                    "the file got shorter while it was being saved; nothing was written".into(),
-                ));
+                return Err(detached_error());
             }
             self.crc.update(&self.buf[..n]);
             if let Some(o) = out.as_deref_mut() {
@@ -588,10 +650,23 @@ pub struct LargeDoc {
     /// Bytes written and to write by the save that runs now.
     written: AtomicU64,
     to_write: AtomicU64,
-    /// The file as it was opened or last saved.
+    /// The file as it was opened, last saved or last read again (follow mode).
     fp: Mutex<Option<Fingerprint>>,
+    /// Changes whenever the index starts to describe another version of the file: a refresh that read something new
+    /// (follow mode), and a save. Edits, undo steps and a Replace All that scanned without the lock carry the generation
+    /// they were made for, and are refused when it is not the current one.
+    gen: AtomicU64,
+    /// A save found that the file was changed in place: the lines the overlay refers to are gone. The edits can only be
+    /// exported now (see [`LargeDoc::export_patch`]).
+    detached: AtomicBool,
     #[cfg(test)]
     pub(crate) fail_after: AtomicU64,
+    /// Runs after Replace All has scanned and before it takes the write lock (tests use it to change the file then).
+    #[cfg(test)]
+    pub(crate) scan_hook: Mutex<Option<Box<dyn Fn() + Send>>>,
+    /// Makes reading the file again after a save fail (tests).
+    #[cfg(test)]
+    pub(crate) fail_reopen: AtomicBool,
 }
 
 impl LargeDoc {
@@ -610,8 +685,14 @@ impl LargeDoc {
                 written: AtomicU64::new(0),
                 to_write: AtomicU64::new(0),
                 fp: Mutex::new(fp),
+                gen: AtomicU64::new(1),
+                detached: AtomicBool::new(false),
                 #[cfg(test)]
                 fail_after: AtomicU64::new(u64::MAX),
+                #[cfg(test)]
+                scan_hook: Mutex::new(None),
+                #[cfg(test)]
+                fail_reopen: AtomicBool::new(false),
             },
             info,
         ))
@@ -646,10 +727,30 @@ impl LargeDoc {
         Ok(wlock(&self.ov))
     }
 
+    /// The current index generation (see `gen`).
+    pub fn generation(&self) -> u64 {
+        self.gen.load(Ordering::Acquire)
+    }
+
+    /// Refuses when `expect` (the generation the caller's view is from) or the overlay's own is not the current one.
+    fn check_gen(&self, ov: Option<&Overlay>, expect: Option<u64>) -> Result<()> {
+        let now = self.generation();
+        if expect.is_some_and(|e| e != now) || ov.is_some_and(|o| o.gen != now) {
+            return Err(Error::Stale(
+                "the file was read again since these lines were shown (follow mode), so the edit was not made; nothing changed"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Why the file cannot be edited now, if it cannot.
     fn blocked(&self, ix: Option<&Indexed>) -> Option<&'static str> {
         if self.saving.load(Ordering::Acquire) {
             return Some("saving");
+        }
+        if self.detached.load(Ordering::Acquire) {
+            return Some("detached");
         }
         let ix = ix?;
         if self.file.unit().width() == 2 && !(ix.size - ix.base).is_multiple_of(2) {
@@ -664,30 +765,38 @@ impl LargeDoc {
         g: &'a mut RwLockWriteGuard<'_, Option<Overlay>>,
     ) -> Result<&'a mut Overlay> {
         let ix = self.file.indexed();
-        if let Some(why) = self.blocked(ix.as_ref()) {
-            return Err(Error::Msg(match why {
-                "saving" => "the file is being saved".into(),
-                _ => "this UTF-16 file has an odd number of bytes and cannot be edited".into(),
-            }));
+        match self.blocked(ix.as_ref()) {
+            Some("saving") => return Err(Error::Msg("the file is being saved".into())),
+            Some("detached") => return Err(detached_error()),
+            Some(_) => {
+                return Err(Error::Msg(
+                    "this UTF-16 file has an odd number of bytes and cannot be edited".into(),
+                ))
+            }
+            None => {}
         }
         let Some(ix) = ix else {
             return Err(Error::Msg(
                 "the file can be edited once it is completely indexed".into(),
             ));
         };
-        // Without edits the index may have grown (follow mode) since the overlay was made: it starts over then.
+        let gen = self.generation();
+        // Without edits the file may have been read again (follow mode) since the overlay was made: it starts over then,
+        // and its undo history goes (it refers to the version before).
         let stale = match g.as_ref() {
             None => true,
-            Some(o) if o.ix == ix => false,
+            Some(o) if o.gen == gen && o.ix == ix => false,
             Some(o) if !o.dirty() => true,
             Some(_) => {
-                return Err(Error::Msg(
-                    "internal: the edits refer to another version of the file".into(),
-                ))
+                return Err(self.check_gen(g.as_ref(), None).err().unwrap_or_else(|| {
+                    Error::Stale(
+                        "the edits refer to another version of the file; nothing changed".into(),
+                    )
+                }))
             }
         };
         if stale {
-            **g = Some(Overlay::fresh(ix));
+            **g = Some(Overlay::fresh(ix, gen));
         }
         Ok(g.as_mut().expect("set above"))
     }
@@ -714,6 +823,7 @@ impl LargeDoc {
             used_bytes: ov.map_or(0, Overlay::used),
             limit_bytes: MAX_OVERLAY_BYTES,
             saving: self.saving.load(Ordering::Acquire),
+            generation: self.generation(),
         }
     }
 
@@ -751,8 +861,12 @@ impl LargeDoc {
                 "the file has unsaved edits and is not read again".into(),
             ));
         }
+        let before = self.file.status().size;
         let st = self.file.refresh()?;
-        if st.reset {
+        if st.reset || st.size != before {
+            // The index now describes another version of the file: what was shown and done before refers to the old one,
+            // and the version to compare with before a save is this one.
+            self.gen.fetch_add(1, Ordering::AcqRel);
             *lock(&self.fp) = fingerprint_of(&self.file.handle()).ok();
         }
         Ok(st)
@@ -801,6 +915,8 @@ impl LargeDoc {
                             term: r.term,
                             offset: r.offset,
                             raw: Some((raw, fl.line_off)),
+                            orig: Some(lines.start + (v - ov.starts[i])),
+                            new: None,
                         })?;
                         if stop {
                             return Ok(());
@@ -817,6 +933,8 @@ impl LargeDoc {
                             term: nl.term,
                             offset: 0,
                             raw: None,
+                            orig: None,
+                            new: Some(nl),
                         })?;
                         if stop {
                             return Ok(());
@@ -869,6 +987,8 @@ impl LargeDoc {
                             term: r.term,
                             offset: r.offset,
                             raw: None,
+                            orig: Some(lines.start + (v - 1 - ov.starts[i])),
+                            new: None,
                         })?;
                         if stop {
                             return Ok(());
@@ -887,6 +1007,8 @@ impl LargeDoc {
                             term: nl.term,
                             offset: 0,
                             raw: None,
+                            orig: None,
+                            new: Some(nl),
                         })?;
                         if stop {
                             return Ok(());
@@ -916,7 +1038,7 @@ impl LargeDoc {
                 text: l.text[..cut_at].to_owned(),
                 truncated: l.truncated || cut,
                 offset: l.offset,
-                edited: l.raw.is_none(),
+                edited: l.new.is_some(),
             });
             Ok(false)
         })?;
@@ -1121,12 +1243,12 @@ impl LargeDoc {
     }
 
     /// Checks typed text and encodes it as a line of the file.
-    fn new_line(&self, text: String, term: Term) -> Result<NewLine> {
+    fn new_line(&self, text: &str, term: Term) -> Result<NewLine> {
         if text.contains(['\n', '\r']) {
             return Err(Error::Msg("a line cannot contain a line break".into()));
         }
         let enc = self.file.encoding();
-        let Some(bytes) = encode_line(&text, enc) else {
+        let Some(bytes) = encode_line(text, enc) else {
             return Err(Error::Lossy(enc.label().into()));
         };
         if bytes.len() > MAX_EDIT_LINE_BYTES {
@@ -1136,7 +1258,7 @@ impl LargeDoc {
             )));
         }
         Ok(NewLine {
-            text,
+            text: Arc::from(text),
             term,
             enc_len: bytes.len() as u32,
         })
@@ -1147,7 +1269,20 @@ impl LargeDoc {
     /// the ending of the first replaced line, the last new line that of the last replaced line, so the ending of every
     /// untouched line stays as it was.
     pub fn edit(&self, first: u64, count: u64, lines: Vec<String>) -> Result<EditState> {
+        self.edit_at(None, first, count, lines)
+    }
+
+    /// Like [`LargeDoc::edit`], refused with [`Error::Stale`] when `generation` (from the caller's [`EditState`]) is not
+    /// the current one: the lines the caller saw belong to a version of the file that was read again since.
+    pub fn edit_at(
+        &self,
+        generation: Option<u64>,
+        first: u64,
+        count: u64,
+        lines: Vec<String>,
+    ) -> Result<EditState> {
         let mut g = self.edit_lock()?;
+        self.check_gen(None, generation)?;
         let ov = self.overlay(&mut g)?;
         self.edit_in(ov, first, count, lines)?;
         Ok(self.state_of(Some(ov)))
@@ -1211,7 +1346,7 @@ impl LargeDoc {
         };
         let m = lines.len();
         let mut new = Vec::with_capacity(m);
-        for (i, text) in lines.into_iter().enumerate() {
+        for (i, text) in lines.iter().enumerate() {
             let term = if i + 1 == m {
                 t_last.unwrap_or(fill)
             } else {
@@ -1229,77 +1364,103 @@ impl LargeDoc {
         let (i0, i1) = ov.prepare(first, count, &off)?;
         let inserted = m as u64;
         let removed = ov.splice_at(i0, i1, insert);
-        let cost = cost_of(&removed);
-        ov.push_undo(Change {
-            at: first,
-            removed,
-            inserted,
-            cost,
-        });
+        let step = Step::new(
+            Change::Splice {
+                at: first,
+                removed,
+                inserted,
+            },
+            true,
+        );
+        ov.push(step, true);
         Ok(())
     }
 
-    fn step(&self, undo: bool) -> Result<Option<Undone>> {
+    fn step(&self, undo: bool, generation: Option<u64>) -> Result<Option<Undone>> {
         let mut g = self.edit_lock()?;
-        if self.saving.load(Ordering::Acquire) {
-            return Err(Error::Msg("the file is being saved".into()));
+        if self.detached.load(Ordering::Acquire) {
+            return Err(detached_error());
         }
         let Some(ov) = g.as_mut() else {
             return Ok(None);
         };
-        let Some(c) = (if undo {
+        // A step made for a version of the file that was read again since (follow mode) refers to lines that are not
+        // there any more.
+        if ov.gen != self.generation() || generation.is_some_and(|e| e != self.generation()) {
+            return Err(Error::Stale(
+                "the file was read again since that edit (follow mode), so it cannot be undone or redone; nothing changed"
+                    .into(),
+            ));
+        }
+        let Some(s) = (if undo {
             ov.undo.pop_back()
         } else {
             ov.redo.pop()
         }) else {
             return Ok(None);
         };
-        ov.drop_change(&c);
-        let off = self.off_fn();
-        let (i0, i1) = match ov.prepare(c.at, c.inserted, &off) {
-            Ok(r) => r,
-            Err(e) => {
-                // Nothing changed: the step goes back where it was.
-                ov.hist += c.cost;
-                ov.hist_pieces += c.removed.len();
-                if undo {
-                    ov.undo.push_back(c);
-                } else {
-                    ov.redo.push(c);
+        ov.forget(&s);
+        let line = s.line();
+        let back = match s.change {
+            Change::Splice {
+                at,
+                removed,
+                inserted,
+            } => {
+                let off = self.off_fn();
+                match ov.prepare(at, inserted, &off) {
+                    Ok((i0, i1)) => {
+                        let lines = removed.iter().map(Piece::lines).sum();
+                        let back = ov.splice_at(i0, i1, removed);
+                        Ok(Change::Splice {
+                            at,
+                            removed: back,
+                            inserted: lines,
+                        })
+                    }
+                    Err(e) => Err((
+                        e,
+                        Change::Splice {
+                            at,
+                            removed,
+                            inserted,
+                        },
+                    )),
                 }
+            }
+            // Undo puts the old lines back, redo the new ones.
+            Change::Lines(swaps) => match self.apply_swaps(ov, &swaps, !undo) {
+                Ok(()) => Ok(Change::Lines(swaps)),
+                Err(e) => Err((e, Change::Lines(swaps))),
+            },
+        };
+        match back {
+            Ok(c) => ov.push(Step::new(c, !undo), !undo),
+            Err((e, c)) => {
+                // Nothing changed: the step goes back where it was.
+                ov.push(Step::new(c, undo), undo);
                 return Err(e);
             }
-        };
-        let inserted = c.removed.iter().map(Piece::lines).sum();
-        let back = ov.splice_at(i0, i1, c.removed);
-        let cost = cost_of(&back);
-        let back = Change {
-            at: c.at,
-            removed: back,
-            inserted,
-            cost,
-        };
-        ov.hist += back.cost;
-        ov.hist_pieces += back.removed.len();
-        if undo {
-            ov.redo.push(back);
-        } else {
-            ov.undo.push_back(back);
         }
         let ov = &*ov;
         Ok(Some(Undone {
             state: self.state_of(Some(ov)),
-            line: c.at,
+            line,
         }))
     }
 
     /// Takes back the last edit; `None` when there is nothing to take back.
     pub fn undo(&self) -> Result<Option<Undone>> {
-        self.step(true)
+        self.step(true, None)
     }
 
     pub fn redo(&self) -> Result<Option<Undone>> {
-        self.step(false)
+        self.step(false, None)
+    }
+
+    /// Undo (`redo` false) or Redo, refused with [`Error::Stale`] when `generation` is not the current one.
+    pub fn undo_at(&self, generation: Option<u64>, redo: bool) -> Result<Option<Undone>> {
+        self.step(!redo, generation)
     }
 
     /// Replaces the match of `q` that starts at UTF-16 `column` of `line` with `rep` (`$1` and the like refer to groups
@@ -1311,8 +1472,21 @@ impl LargeDoc {
         column: usize,
         rep: &str,
     ) -> Result<Replaced> {
+        self.replace_one_at(None, q, line, column, rep)
+    }
+
+    /// Like [`LargeDoc::replace_one`], refused with [`Error::Stale`] when `generation` is not the current one.
+    pub fn replace_one_at(
+        &self,
+        generation: Option<u64>,
+        q: &LargeQuery,
+        line: u64,
+        column: usize,
+        rep: &str,
+    ) -> Result<Replaced> {
         let re = q.build()?;
         let mut g = self.edit_lock()?;
+        self.check_gen(None, generation)?;
         let ov = self.overlay(&mut g)?;
         let mut found: Option<(String, usize)> = None;
         let mut problem = None;
@@ -1359,6 +1533,20 @@ impl LargeDoc {
         rep: &str,
         cancel: &AtomicBool,
     ) -> Result<ReplacedAll> {
+        self.replace_all_at(None, q, rep, cancel)
+    }
+
+    /// Like [`LargeDoc::replace_all`]. The scan runs under the read lock (the viewer keeps reading meanwhile); what it
+    /// found is applied only when neither the edits (`version`) nor the file the index describes (the generation: follow
+    /// mode may read the file again meanwhile) changed since, and when `generation` is the current one. Otherwise it is
+    /// refused with [`Error::Stale`] and nothing changes.
+    pub fn replace_all_at(
+        &self,
+        generation: Option<u64>,
+        q: &LargeQuery,
+        rep: &str,
+        cancel: &AtomicBool,
+    ) -> Result<ReplacedAll> {
         let re = q.build()?;
         if rep.contains(['\n', '\r']) {
             return Err(Error::Msg(
@@ -1369,15 +1557,15 @@ impl LargeDoc {
         if encode_line(rep, enc).is_none() {
             return Err(Error::Lossy(enc.label().into()));
         }
-        // Scan under the read lock (the viewer keeps reading meanwhile), then apply under the write lock.
         {
             let mut g = self.edit_lock()?;
+            self.check_gen(None, generation)?;
             self.overlay(&mut g)?;
         }
         let g = rlock(&self.ov);
         let ov = g.as_ref().expect("made above");
-        let version = ov.version;
-        let mut changes: Vec<(u64, NewLine, Option<Range<u64>>)> = Vec::new();
+        let (version, gen) = (ov.version, ov.gen);
+        let mut swaps: Vec<Swap> = Vec::new();
         let (mut replacements, mut skipped, mut cost) = (0u64, 0u64, 0u64);
         let limit = MAX_OVERLAY_BYTES.saturating_sub(ov.live);
         self.walk_fwd(ov, 0, ov.total, MAX_LINE_BYTES, &mut |l| {
@@ -1412,7 +1600,7 @@ impl LargeDoc {
             if out == l.text {
                 return Ok(false);
             }
-            let nl = match self.new_line(out, l.term) {
+            let nl = match self.new_line(&out, l.term) {
                 Ok(nl) => nl,
                 Err(_) => {
                     skipped += 1;
@@ -1420,39 +1608,52 @@ impl LargeDoc {
                 }
             };
             cost += nl.cost();
-            if cost > limit || changes.len() >= MAX_PIECES / 2 {
+            if cost > limit || swaps.len() >= MAX_PIECES / 2 {
                 return Err(Error::Limit(format!(
                     "too many lines would change to keep them in memory (more than {}); nothing was replaced. Save the file and replace in smaller parts",
-                    changes.len()
+                    swaps.len()
                 )));
             }
+            let old = match (l.new, l.orig, l.raw) {
+                (Some(t), _, _) => Piece::New(vec![t.clone()]),
+                (None, Some(ol), Some((_, next))) => Piece::Orig {
+                    lines: ol..ol + 1,
+                    bytes: l.offset..next,
+                },
+                _ => return Err(Error::Msg("internal: a line has no origin".into())),
+            };
             replacements += n;
-            changes.push((l.line, nl, l.raw.map(|(_, next)| l.offset..next)));
+            swaps.push(Swap {
+                line: l.line,
+                old,
+                new: Piece::New(vec![nl]),
+            });
             Ok(false)
         })?;
         drop(g);
+        #[cfg(test)]
+        if let Some(h) = lock(&self.scan_hook).as_ref() {
+            h();
+        }
         let mut g = self.edit_lock()?;
+        if self.generation() != gen || generation.is_some_and(|e| e != gen) {
+            return Err(Error::Stale(
+                "the file was read again while replacing (follow mode); nothing was replaced"
+                    .into(),
+            ));
+        }
         let ov = self.overlay(&mut g)?;
-        if ov.version != version {
-            return Err(Error::Msg(
+        if ov.version != version || ov.gen != gen {
+            return Err(Error::Stale(
                 "the text changed while replacing; nothing was replaced".into(),
             ));
         }
-        let lines = changes.len() as u64;
-        if let (Some(first), Some(last)) = (changes.first(), changes.last()) {
-            let (first, last) = (first.0, last.0);
-            let insert = self.build_range(ov, first, last, changes)?;
-            ov.admit(cost_of(&insert), insert.len())?;
-            let off = self.off_fn();
-            let (i0, i1) = ov.prepare(first, last + 1 - first, &off)?;
-            let removed = ov.splice_at(i0, i1, insert);
-            let cost = cost_of(&removed);
-            ov.push_undo(Change {
-                at: first,
-                removed,
-                inserted: last + 1 - first,
-                cost,
-            });
+        let lines = swaps.len() as u64;
+        if !swaps.is_empty() {
+            let added: u64 = swaps.iter().map(|w| w.new.cost()).sum();
+            ov.admit(added, 2 * swaps.len())?;
+            self.apply_swaps(ov, &swaps, true)?;
+            ov.push(Step::new(Change::Lines(swaps), true), true);
         }
         Ok(ReplacedAll {
             state: self.state_of(Some(ov)),
@@ -1462,16 +1663,17 @@ impl LargeDoc {
         })
     }
 
-    /// The pieces for lines `[first, last]` with the changed lines (sorted, all in that range) put in.
-    fn build_range(
-        &self,
-        ov: &Overlay,
-        first: u64,
-        last: u64,
-        changes: Vec<(u64, NewLine, Option<Range<u64>>)>,
-    ) -> Result<Vec<Piece>> {
+    /// Puts the `new` side of every swap in place of its `old` side (`forward`), or the other way round. Only the lines of
+    /// the swaps change; the pieces between them stay (typed lines there are shared, not copied). Refused, changing
+    /// nothing, when a line is not what the swap says it is.
+    fn apply_swaps(&self, ov: &mut Overlay, swaps: &[Swap], forward: bool) -> Result<()> {
+        let (Some(first), Some(last)) = (swaps.first(), swaps.last()) else {
+            return Ok(());
+        };
+        let (first, last) = (first.line, last.line);
+        let stale = || Error::Stale("the lines are not what they were; nothing changed".into());
         let mut out = Vec::new();
-        let mut ch = changes.into_iter().peekable();
+        let mut it = swaps.iter().peekable();
         let (i_first, _) = ov.find(first);
         let (i_last, _) = ov.find(last);
         for i in i_first..=i_last {
@@ -1481,67 +1683,99 @@ impl LargeDoc {
             let hi = (st + n).min(last + 1);
             match &ov.pieces[i] {
                 Piece::New(lines) => {
-                    let mut seg = lines[(lo - st) as usize..(hi - st) as usize].to_vec();
-                    while let Some((v, _, _)) = ch.peek() {
-                        if *v >= hi {
-                            break;
+                    let mut seg: Vec<NewLine> = Vec::new();
+                    for v in lo..hi {
+                        let here = &lines[(v - st) as usize];
+                        match it.peek() {
+                            Some(w) if w.line == v => {
+                                let w = it.next().expect("peeked");
+                                let (cur, rep) = if forward {
+                                    (&w.old, &w.new)
+                                } else {
+                                    (&w.new, &w.old)
+                                };
+                                if !matches!(cur, Piece::New(c) if c.len() == 1 && c[0] == *here) {
+                                    return Err(stale());
+                                }
+                                match rep {
+                                    Piece::New(r) => seg.extend(r.iter().cloned()),
+                                    Piece::Orig { .. } => {
+                                        if !seg.is_empty() {
+                                            out.push(Piece::New(std::mem::take(&mut seg)));
+                                        }
+                                        out.push(rep.clone());
+                                    }
+                                }
+                            }
+                            _ => seg.push(here.clone()),
                         }
-                        let (v, nl, _) = ch.next().expect("peeked");
-                        seg[(v - lo) as usize] = nl;
                     }
-                    out.push(Piece::New(seg));
+                    if !seg.is_empty() {
+                        out.push(Piece::New(seg));
+                    }
                 }
                 Piece::Orig { lines, bytes } => {
-                    let mut cur = lines.start + (lo - st);
-                    let mut cur_off = if lo == st { Some(bytes.start) } else { None };
-                    while let Some((v, _, _)) = ch.peek() {
-                        if *v >= hi {
+                    let mut cur_line = lines.start + (lo - st);
+                    let mut cur_off = (lo == st).then_some(bytes.start);
+                    while let Some(w) = it.peek() {
+                        if w.line >= hi {
                             break;
                         }
-                        let (v, nl, r) = ch.next().expect("peeked");
-                        let r = r.ok_or_else(|| {
-                            Error::Msg("internal: a line of the file has no bytes".into())
-                        })?;
-                        let ol = lines.start + (v - st);
-                        if ol > cur {
-                            let from = cur_off.ok_or_else(|| {
-                                Error::Msg(
-                                    "internal: replace range does not start at a change".into(),
-                                )
-                            })?;
+                        let w = it.next().expect("peeked");
+                        let (cur, rep) = if forward {
+                            (&w.old, &w.new)
+                        } else {
+                            (&w.new, &w.old)
+                        };
+                        let ol = lines.start + (w.line - st);
+                        let Piece::Orig {
+                            lines: cl,
+                            bytes: cb,
+                        } = cur
+                        else {
+                            return Err(stale());
+                        };
+                        if cl.start != ol || cl.end != ol + 1 {
+                            return Err(stale());
+                        }
+                        if ol > cur_line {
+                            let from = cur_off.ok_or_else(stale)?;
                             out.push(Piece::Orig {
-                                lines: cur..ol,
-                                bytes: from..r.start,
+                                lines: cur_line..ol,
+                                bytes: from..cb.start,
                             });
                         }
-                        out.push(Piece::New(vec![nl]));
-                        cur = ol + 1;
-                        cur_off = Some(r.end);
+                        out.push(rep.clone());
+                        cur_line = ol + 1;
+                        cur_off = Some(cb.end);
                     }
                     let end = lines.start + (hi - st);
-                    if end > cur {
+                    if end > cur_line {
                         if hi != st + n {
-                            return Err(Error::Msg(
-                                "internal: replace range does not end at a change".into(),
-                            ));
+                            return Err(stale());
                         }
-                        let from = cur_off.ok_or_else(|| {
-                            Error::Msg("internal: replace range does not start at a change".into())
-                        })?;
+                        let from = cur_off.ok_or_else(stale)?;
                         out.push(Piece::Orig {
-                            lines: cur..end,
+                            lines: cur_line..end,
                             bytes: from..bytes.end,
                         });
                     }
                 }
             }
         }
-        Ok(out)
+        if it.next().is_some() {
+            return Err(stale());
+        }
+        let off = self.off_fn();
+        let (i0, i1) = ov.prepare(first, last + 1 - first, &off)?;
+        // What was there is either in the swaps or shared with `out`: nothing to keep.
+        ov.splice_at(i0, i1, out);
+        Ok(())
     }
 
     // ---- saving --------------------------------------------------------------------------------------
 
-    /// Compares the file at the path with what was opened or last saved.
+    /// Compares the file at the path with what was opened, last saved or last read again.
     pub fn check_disk(&self) -> Result<DiskState> {
         let now = fingerprint(&self.file.path())?;
         let then = lock(&self.fp).clone();
@@ -1551,19 +1785,36 @@ impl LargeDoc {
         })
     }
 
-    fn check_unchanged(&self, path: &Path) -> Result<()> {
+    /// The file at `path` is the one the index describes: the same fingerprint as when it was opened, saved or read again,
+    /// and that fingerprint is of a file of the indexed size (data appended after the last refresh is a change too).
+    fn check_unchanged(&self, path: &Path, ix: &Indexed) -> Result<()> {
         let now = fingerprint(path)?;
-        if now.is_none() || now != *lock(&self.fp) {
+        let then = lock(&self.fp).clone();
+        if now.is_none() || now != then || then.is_some_and(|f| f.size != ix.size) {
             return Err(Error::Conflict(path.display().to_string()));
         }
         Ok(())
     }
 
     /// Saves the edited text: to the file itself (`to` is `None`), or to `to` ("Save As"; the document then belongs to
-    /// that path). Without `force`, overwriting the file itself is refused with [`Error::Conflict`] when it changed on
-    /// disk since it was opened or last saved. See the module documentation for how the file is written. Set `cancel` to
-    /// stop; nothing is written then.
+    /// that path). Without `force`, overwriting the file itself (also when `to` names it) is refused with
+    /// [`Error::Conflict`] when it changed on disk since it was opened, last saved or last read again. See the module
+    /// documentation for how the file is written. Set `cancel` to stop; nothing is written then.
     pub fn save(&self, to: Option<&Path>, force: bool, cancel: &AtomicBool) -> Result<Saved> {
+        self.save_at(None, to, force, cancel)
+    }
+
+    /// Like [`LargeDoc::save`], refused with [`Error::Stale`] when `generation` is not the current one.
+    pub fn save_at(
+        &self,
+        generation: Option<u64>,
+        to: Option<&Path>,
+        force: bool,
+        cancel: &AtomicBool,
+    ) -> Result<Saved> {
+        if self.detached.load(Ordering::Acquire) {
+            return Err(detached_error());
+        }
         if self.saving.swap(true, Ordering::AcqRel) {
             return Err(Error::Msg("the file is already being saved".into()));
         }
@@ -1576,18 +1827,20 @@ impl LargeDoc {
             ));
         };
         let g = rlock(&self.ov);
+        self.check_gen(None, generation)?;
         let fresh;
         let ov = match g.as_ref() {
             Some(o) if o.dirty() => {
-                if o.ix != ix {
-                    return Err(Error::Msg(
-                        "internal: the edits refer to another version of the file".into(),
+                if o.ix != ix || o.gen != self.generation() {
+                    return Err(Error::Stale(
+                        "the edits refer to another version of the file; nothing was written"
+                            .into(),
                     ));
                 }
                 o
             }
             _ => {
-                fresh = Overlay::fresh(ix);
+                fresh = Overlay::fresh(ix, self.generation());
                 &fresh
             }
         };
@@ -1600,9 +1853,15 @@ impl LargeDoc {
         let target = to.map_or_else(|| src_path.clone(), Path::to_path_buf);
         let same = to.is_none() || same_file(&target, &src_path);
         if same && !force {
-            self.check_unchanged(&src_path)?;
+            self.check_unchanged(&src_path, &ix)?;
         }
         let real = std::fs::canonicalize(&target).unwrap_or_else(|_| target.clone());
+        if sys::is_read_only(&real) {
+            return Err(Error::Msg(format!(
+                "{} is read-only; nothing was written. Use Save As to save it under another name",
+                target.display()
+            )));
+        }
         let dir = real
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
@@ -1624,7 +1883,9 @@ impl LargeDoc {
                 return Err(Error::NoSpace(size.saturating_add(SPACE_MARGIN), free));
             }
         }
-        let (tmp_file, tmp_path) = fileio::create_temp_in(&dir, &name, false).map_err(|e| {
+        // Readable by the current user only while it is written (and if the app is stopped half-way): the file's own
+        // permissions are put on it just before it replaces the file.
+        let (tmp_file, tmp_path) = fileio::create_temp_in(&dir, &name, true).map_err(|e| {
             Error::Msg(format!(
                 "no temporary file could be made in {} ({e}); nothing was written. Use Save As to pick another folder",
                 dir.display()
@@ -1644,7 +1905,13 @@ impl LargeDoc {
             #[cfg(test)]
             fail_after: self.fail_after.load(Ordering::Relaxed),
         };
-        self.stream(ov, &ix, &mut out, cancel)?;
+        if let Err(e) = self.stream(ov, &ix, &mut out, cancel) {
+            if matches!(e, Error::Detached(_)) {
+                // The lines the edits refer to are gone from the file: from now on they can only be exported.
+                self.detached.store(true, Ordering::Release);
+            }
+            return Err(e);
+        }
         let (file, scan) = out.finish()?;
         if scan.len() != size {
             return Err(Error::Msg(format!(
@@ -1652,8 +1919,12 @@ impl LargeDoc {
                 scan.len()
             )));
         }
-        if let Ok(meta) = std::fs::metadata(&real) {
-            let _ = file.set_permissions(meta.permissions());
+        // The permissions of the file it replaces, or (a new file) those of the file it was made from.
+        let perms = std::fs::metadata(&real)
+            .or_else(|_| self.file.handle().metadata())
+            .map(|m| m.permissions());
+        if let Ok(p) = perms {
+            let _ = file.set_permissions(p);
         }
         drop(file);
         if cancel.load(Ordering::Relaxed) {
@@ -1661,7 +1932,7 @@ impl LargeDoc {
         }
         // Once more just before the file is replaced: the save may have taken a while.
         if same && !force {
-            self.check_unchanged(&src_path)?;
+            self.check_unchanged(&src_path, &ix)?;
         }
         sys::replace(&tmp_path, &real).map_err(|e| {
             if sys::is_busy(&e) {
@@ -1680,13 +1951,36 @@ impl LargeDoc {
             );
         }
         drop(g);
-        // The file is written. From here on the document is the new file.
+        // The file is written. From here on the document is the new file, whatever happens next.
         let mut g = wlock(&self.ov);
-        let new_file = File::open(&real)?;
-        let fp = fingerprint_of(&new_file).ok();
-        self.file.adopt(target.clone(), new_file, scan)?;
         *g = None;
-        *lock(&self.fp) = fp;
+        self.gen.fetch_add(1, Ordering::AcqRel);
+        #[cfg(test)]
+        let injected = self.fail_reopen.load(Ordering::Relaxed);
+        #[cfg(not(test))]
+        let injected = false;
+        let opened = if injected {
+            Err(io::Error::other("injected failure to read the file again"))
+        } else {
+            File::open(&real)
+        };
+        let adopted = opened.and_then(|f| {
+            let fp = fingerprint_of(&f).ok();
+            self.file
+                .adopt(target.clone(), f, scan)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            Ok(fp)
+        });
+        match adopted {
+            Ok(fp) => *lock(&self.fp) = fp,
+            Err(e) => {
+                *lock(&self.fp) = None;
+                return Err(Error::Reopen(format!(
+                    "{} was saved, but could not be read again afterwards ({e}); close it and open it again",
+                    target.display()
+                )));
+            }
+        }
         drop(g);
         // The state handed back says the save is over.
         drop(flag);
@@ -1703,6 +1997,26 @@ impl LargeDoc {
             edit: self.state_of(None),
             mtime_ms: fileio::mtime_ms(&real).unwrap_or(0),
         })
+    }
+
+    /// Writes the edits as an `ed` script against the line numbers of the file as it was opened (or last saved): `c`, `d`
+    /// and `a` commands, last change first, built from the pieces alone, so it works also when the file itself has changed
+    /// since. `patch -e FILE SCRIPT` (or `ed -s FILE < SCRIPT` after adding `w` and `q`) applies it to a copy of that version.
+    /// The script is in the file's encoding (UTF-8 for UTF-16 files); typed lines that end with CR LF keep the CR. Returns
+    /// the number of changes written.
+    pub fn export_patch(&self, to: &Path) -> Result<u64> {
+        let g = rlock(&self.ov);
+        let Some(ov) = g.as_ref().filter(|o| o.dirty()) else {
+            return Err(Error::Msg("there are no edits to export".into()));
+        };
+        let enc = match self.file.encoding() {
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => TextEncoding::Utf8,
+            e => e,
+        };
+        let script = ed_script(ov, enc);
+        let hunks = script.1;
+        fileio::write_bytes_atomic(to, &script.0)?;
+        Ok(hunks)
     }
 
     fn output_size(&self, ov: &Overlay, ix: &Indexed, last_term: Term) -> u64 {
@@ -1793,13 +2107,84 @@ impl LargeDoc {
         }
         src.step(ix.size, None)?;
         if src.crc.finalize() != ix.crc {
-            return Err(Error::Msg(
-                "the file was changed by another program while it was open, so the edits no longer fit it; nothing was written"
-                    .into(),
-            ));
+            return Err(detached_error());
         }
         Ok(())
     }
+}
+
+/// The refusal for a file that another program changed in place: what the edits refer to is gone.
+fn detached_error() -> Error {
+    Error::Detached(
+        "the file was changed in place by another program while it was open, so the edits no longer fit it and cannot be saved; nothing was written. Export the edits as a patch to apply them to a copy of the version you opened"
+            .into(),
+    )
+}
+
+/// The edits as an `ed` script (see [`LargeDoc::export_patch`]) in `enc`, and the number of changes in it.
+fn ed_script(ov: &Overlay, enc: TextEncoding) -> (Vec<u8>, u64) {
+    // (first, end) of the replaced lines of the file (0-based, end exclusive) and the lines put in their place.
+    let mut hunks: Vec<(u64, u64, Vec<&NewLine>)> = Vec::new();
+    let mut at = 0u64;
+    let mut pending: Vec<&NewLine> = Vec::new();
+    for p in &ov.pieces {
+        match p {
+            Piece::Orig { lines, .. } => {
+                if lines.start > at || !pending.is_empty() {
+                    hunks.push((at, lines.start, std::mem::take(&mut pending)));
+                }
+                at = lines.end;
+            }
+            Piece::New(v) => pending.extend(v.iter()),
+        }
+    }
+    if at < ov.ix.lines || !pending.is_empty() {
+        hunks.push((at, ov.ix.lines, pending));
+    }
+    let mut out = Vec::new();
+    let range = |a: u64, b: u64| {
+        if b == a + 1 {
+            format!("{b}")
+        } else {
+            format!("{},{b}", a + 1)
+        }
+    };
+    for (a, b, lines) in hunks.iter().rev() {
+        let cmd = if a == b {
+            format!("{a}a\n")
+        } else if lines.is_empty() {
+            format!("{}d\n", range(*a, *b))
+        } else {
+            format!("{}c\n", range(*a, *b))
+        };
+        out.extend_from_slice(cmd.as_bytes());
+        if lines.is_empty() {
+            continue;
+        }
+        // A line that is a lone `.` would end the text: it is written as `..` and put right afterwards.
+        let mut dots = Vec::new();
+        for (i, l) in lines.iter().enumerate() {
+            let text: &str = &l.text;
+            if text == "." {
+                dots.push(a + 1 + i as u64);
+                out.extend_from_slice(b"..");
+            } else {
+                match encode_line(text, enc) {
+                    Some(b) => out.extend_from_slice(&b),
+                    None => out.extend_from_slice(&encoding::encode(text, enc).bytes),
+                }
+            }
+            if l.term == Term::CrLf {
+                out.push(b'\r');
+            }
+            out.push(b'\n');
+        }
+        out.extend_from_slice(b".\n");
+        for n in dots {
+            out.extend_from_slice(format!("{n}s/^\\.\\././\n").as_bytes());
+        }
+    }
+    (out, hunks.len() as u64)
 }
 
 /// The two paths name the same file (or, when either cannot be looked at, the same path).

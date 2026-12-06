@@ -141,3 +141,9 @@
 .lv-banner.lv-banner-dirty {
   color: var(--text);
 }
+.lv-banner.lv-banner-detached {
+  background: color-mix(in srgb, var(--warn) 18%, var(--bg-2));
+}
+.lv-banner .lv-export {
+  padding-block: 0;
+}

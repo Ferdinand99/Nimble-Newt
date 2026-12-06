@@ -1,13 +1,14 @@
 // End-to-end check of editing in the large-file viewer, in Chromium and WebKit (the engines behind WebView2 and WKWebView).
 //
 // The real front end is built with Vite and served with the app's real content security policy. Its calls for the large
-// file go to the real Rust code: `lf_bridge` (crates/core/examples/lf_bridge.rs) runs the app's `lf_*` commands on
-// nimble_core::largeedit over standard input and output. The rest of the backend is a small stand-in. A file is generated
-// for every test (NN_E2E_LARGE_MB MiB, 8 by default; the build host runs it with a file above the 256 MB limit too), edited
-// through the viewer, saved, and read back from disk here.
+// file go to the real Rust code: `lf_bridge` (crates/core/examples/lf_bridge.rs) runs the same functions the app's
+// `lf_*` commands run (nimble_core::largeedit::registry) over standard input and output; only the thin Tauri wrappers are
+// not in the loop. The rest of the backend is a small stand-in. A file is generated for every test (NN_E2E_LARGE_MB MiB,
+// 8 by default; set it above 256 to run with a file above the limit), edited through the viewer, saved, and read back from
+// disk here.
 
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, appendFileSync, createReadStream } from "node:fs";
+import { createWriteStream, existsSync, mkdtempSync, readFileSync, rmSync, appendFileSync, createReadStream, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -59,7 +60,7 @@ async function linesOnDisk(path: string, wanted: number[]): Promise<{ count: num
 }
 
 /** Runs in the page before the app: a stand-in for Tauri's IPC. Large-file calls go to the bridge through `nnBridge`. */
-function tauriStub(path: string): void {
+function tauriStub({ path, exportTo }: { path: string; exportTo: string }): void {
   type Call = { cmd: string; args: Record<string, unknown> };
   const w = window as unknown as Record<string, unknown> & { __nn: { calls: Call[] }; nnBridge: (cmd: string, args: unknown) => Promise<{ ok?: unknown; err?: unknown }> };
   const calls: Call[] = [];
@@ -73,6 +74,8 @@ function tauriStub(path: string): void {
     file_mtimes: (a) => (a.paths as string[]).map(() => 1),
     ext_list: () => ({ extensions: [], problems: [] }),
     app_ready: () => false,
+    // The save dialog (Export Edits as Patch) picks this path.
+    "plugin:dialog|save": () => exportTo,
     "plugin:event|listen": () => next++,
   };
   w.__TAURI_INTERNALS__ = {
@@ -155,7 +158,7 @@ const test = base.extend<{ big: { dir: string; path: string; lines: number } }, 
     const { path, lines } = await generate(dir);
     const bridge = new Bridge();
     await page.exposeFunction("nnBridge", (cmd: string, args: unknown) => bridge.call(cmd, args));
-    await page.addInitScript(tauriStub, path);
+    await page.addInitScript(tauriStub, { path, exportTo: join(dir, "edits.ed") });
     await page.goto(built.url);
     await expect(page.locator(".lv-row").first()).toBeVisible({ timeout: 30_000 });
     // Editing starts once the whole file is indexed.
@@ -288,4 +291,26 @@ test("a file changed by another program is not overwritten without asking", asyn
   // Overwriting saves the version that was edited: the file as it was opened, with the edit.
   expect(disk.count).toBe(big.lines);
   expect(disk.at.get(big.lines - 1)).toBe(lineOf(big.lines - 1));
+});
+
+test("a file rewritten in place by another program: the edits cannot be saved into it, but can be exported as a patch", async ({ page, big }) => {
+  const m = await mod(page);
+  await row(page, 1).dblclick();
+  await page.locator(".lv-input").fill("kept as a patch");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".lv-input")).toHaveCount(0);
+  // Another program rewrites the file in place (same file, new content of the same length).
+  const rewritten = readFileSync(big.path).toString("latin1").replace(/INFO/g, "WARN");
+  writeFileSync(big.path, rewritten, "latin1");
+  await page.keyboard.press(`${m}+s`);
+  await page.getByRole("button", { name: "Overwrite" }).click();
+  await expect(page.locator("dialog[open]")).toContainText("changed the file in place");
+  await page.locator("dialog[open]").getByRole("button", { name: "Export Edits as Patch…" }).click();
+  await expect(page.locator(".toast")).toContainText("edits.ed");
+  // Nothing was written into the file, the view says why, and the patch turns the opened version into the edited one.
+  expect(readFileSync(big.path).toString("latin1")).toBe(rewritten);
+  await expect(page.locator(".lv-banner")).toContainText("changed in place");
+  expect(readFileSync(join(big.dir, "edits.ed"), "utf8")).toBe("2c\nkept as a patch\n.\n");
+  await expect(page.locator(".tab.dirty")).toHaveCount(1);
 });

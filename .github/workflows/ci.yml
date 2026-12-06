@@ -51,6 +51,14 @@ jobs:
       - run: cargo test --workspace
         env:
           NN_TRACE_REQUIRED: "1"
+      # Saving an edited large file onto a drive that fills up half-way: the original stays, no temporary file is left, the
+      # edits are kept (crates/core/tests/large_edit_review.rs). A small file system of its own makes the drive full.
+      - name: A full drive while a large file is saved
+        run: |
+          sudo mkdir -p /mnt/nn-small
+          sudo mount -t tmpfs -o size=72m tmpfs /mnt/nn-small
+          sudo chown "$(id -u):$(id -g)" /mnt/nn-small
+          NN_SMALL_FS_DIR=/mnt/nn-small cargo test -p nimble-core --test large_edit_review rev_disk_full_mid_write -- --nocapture
       # The Git reader (docs/git.md) may only have the parts of gix that were reviewed: none that start programs. A new
       # dependency could switch features on, so the set is checked against the list in scripts/check-gix-features.mjs, for the app and
       # for every target (the features of a package are worked out for the whole app).

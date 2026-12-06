@@ -246,8 +246,10 @@ export interface LineText {
 /** What the large-file viewer may do (see nimble_core::largeedit). */
 export interface LargeEditState {
   editable: boolean;
-  /** Why it cannot edit now: the index is not complete, a save runs, or a UTF-16 file has an odd number of bytes. */
-  reason: "indexing" | "saving" | "oddLength" | null;
+  /** Why it cannot edit now: the index is not complete, a save runs, a UTF-16 file has an odd number of bytes, or the file was changed in place by another program (the edits can only be exported then). */
+  reason: "indexing" | "saving" | "oddLength" | "detached" | null;
+  /** The version of the file the state belongs to: sent back with every edit, so an edit of lines of a version that was read again since (follow mode) is refused. */
+  generation: number;
   dirty: boolean;
   lines: number | null;
   canUndo: boolean;
@@ -271,7 +273,7 @@ export interface LargeSaved {
 }
 /** A failed edit or save of a large file. */
 export interface LargeFailure {
-  kind: "conflict" | "space" | "limit" | "lossy" | "cancelled" | "other";
+  kind: "conflict" | "space" | "limit" | "lossy" | "stale" | "detached" | "reopen" | "cancelled" | "other";
   message: string;
 }
 export interface LinesChunk {
@@ -325,14 +327,16 @@ export const api = {
   lfEditState: (id: number) => invoke<LargeEditState>("lf_edit_state", { id }),
   lfLine: (id: number, line: number) => invoke<LargeEditLine>("lf_line", { id, line }),
   /** Replaces lines `[first, first + count)` with `lines`: one undo step. */
-  lfEdit: (id: number, first: number, count: number, lines: string[]) => invoke<LargeEditState>("lf_edit", { id, first, count, lines }),
-  lfUndo: (id: number, redo: boolean) => invoke<{ state: LargeEditState; line: number } | null>("lf_undo", { id, redo }),
-  lfReplace: (id: number, query: LargeQuery, line: number, column: number, replacement: string) =>
-    invoke<{ state: LargeEditState; line: number; column: number }>("lf_replace", { id, query, line, column, replacement }),
-  lfReplaceAll: (id: number, query: LargeQuery, replacement: string, op: number) =>
-    invoke<{ state: LargeEditState; lines: number; replacements: number; skipped: number }>("lf_replace_all", { id, query, replacement, op }),
-  /** Saves the edits; with `path`, to another file (Save As). Without `force` a file that changed on disk is not overwritten. */
-  lfSave: (id: number, path: string | null, force: boolean, op: number) => invoke<LargeSaved>("lf_save", { id, path, force, op }),
+  lfEdit: (id: number, generation: number, first: number, count: number, lines: string[]) => invoke<LargeEditState>("lf_edit", { id, generation, first, count, lines }),
+  lfUndo: (id: number, generation: number, redo: boolean) => invoke<{ state: LargeEditState; line: number } | null>("lf_undo", { id, generation, redo }),
+  lfReplace: (id: number, generation: number, query: LargeQuery, line: number, column: number, replacement: string) =>
+    invoke<{ state: LargeEditState; line: number; column: number }>("lf_replace", { id, generation, query, line, column, replacement }),
+  lfReplaceAll: (id: number, generation: number, query: LargeQuery, replacement: string, op: number) =>
+    invoke<{ state: LargeEditState; lines: number; replacements: number; skipped: number }>("lf_replace_all", { id, generation, query, replacement, op }),
+  /** Saves the edits; with `path`, to another file (Save As). Without `force` a file that changed on disk (also one named by `path`) is not overwritten. `generation` may be left out by a caller that never showed the lines. */
+  lfSave: (id: number, generation: number | null, path: string | null, force: boolean, op: number) => invoke<LargeSaved>("lf_save", { id, generation, path, force, op }),
+  /** Writes the edits as a patch (an `ed` script against the file as it was opened) to `path`; the number of changes in it. */
+  lfExportPatch: (id: number, path: string) => invoke<number>("lf_export_patch", { id, path }),
   lfSaveProgress: (id: number) => invoke<[number, number]>("lf_save_progress", { id }),
   lfCheck: (id: number) => invoke<{ changed: boolean; missing: boolean }>("lf_check", { id }),
   lfClose: (id: number) => invoke<void>("lf_close", { id }),

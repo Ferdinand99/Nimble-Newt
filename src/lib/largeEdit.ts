@@ -62,6 +62,7 @@ export function lineProblemKey(reason: LargeEditLine["reason"]): string {
 /** The message key for a file that cannot be edited now, or `null` when it can. */
 export function editBlockedKey(st: Pick<LargeEditState, "editable" | "reason">): string | null {
   if (st.editable) return null;
+  if (st.reason === "detached") return "large.detached";
   return st.reason === "oddLength" ? "large.oddLength" : st.reason === "saving" ? "large.savingWait" : "large.bannerIndexing";
 }
 

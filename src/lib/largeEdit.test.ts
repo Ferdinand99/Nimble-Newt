@@ -64,6 +64,7 @@ describe("helpers", () => {
     expect(editBlockedKey({ editable: false, reason: "indexing" })).toBe("large.bannerIndexing");
     expect(editBlockedKey({ editable: false, reason: "oddLength" })).toBe("large.oddLength");
     expect(editBlockedKey({ editable: false, reason: "saving" })).toBe("large.savingWait");
+    expect(editBlockedKey({ editable: false, reason: "detached" })).toBe("large.detached");
   });
   it("reports save progress in whole percent", () => {
     expect(savePercent(0, 0)).toBe(0);

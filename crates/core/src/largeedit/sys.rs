@@ -248,3 +248,16 @@ pub(super) fn file_id(_f: &File, _meta: &Metadata) -> Option<(u64, u64)> {
 pub(super) fn is_busy(_e: &io::Error) -> bool {
     false
 }
+
+/// The target has the read-only attribute (Windows): replacing it would fail with "access denied", which would read like
+/// the file being open elsewhere. On Unix a read-only file is replaced like any other (its folder decides), as the
+/// editor's normal save does.
+#[cfg(windows)]
+pub(super) fn is_read_only(target: &Path) -> bool {
+    std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly())
+}
+
+#[cfg(not(windows))]
+pub(super) fn is_read_only(_target: &Path) -> bool {
+    false
+}

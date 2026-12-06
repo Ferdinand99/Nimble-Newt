@@ -1201,6 +1201,11 @@ export class Workspace {
     const host = document.getElementById("editor")!.parentElement!;
     l.viewer ??= new LargeViewer(host, l.opened, {
       onChange: () => this.emit("selection"),
+      onFollowStopped: () => {
+        doc.follow = false;
+        this.emit("doc");
+      },
+      onExport: () => void this.exportLargeEdits(doc),
       onEdit: (st) => {
         const was = l.edit.dirty;
         l.edit = st;
@@ -1387,10 +1392,10 @@ export class Workspace {
    */
   private async saveLarge(doc: Doc, to: string | null, force = false): Promise<boolean> {
     const l = doc.large!;
-    if (!l.viewer) return true; // never shown, so never edited
     if (!to && !l.edit.dirty) return true;
     try {
-      const s = await l.viewer.save(to, force);
+      // A tab that was never shown has no viewer (and no edits): Save As still writes the file.
+      const s = l.viewer ? await l.viewer.save(to, force) : await api.lfSave(l.opened.id, null, to, force, 0);
       l.edit = s.edit;
       if (to) {
         const prev = doc.path;
@@ -1424,6 +1429,32 @@ export class Workspace {
         if (choice === "saveAs") return this.saveAs(doc);
         return false;
       }
+      if (isLargeFailure(e, "detached")) {
+        // The file was changed in place: the edits no longer fit it. They can still be written out as a patch.
+        const choice = await openSheet<"export" | "cancel">({
+          title: t("conflict.title", { name: doc.title }),
+          alert: true,
+          body: h("p", {}, t("large.detachedSave")),
+          dismissValue: "cancel",
+          choices: [
+            { value: "cancel", label: t("common.cancel") },
+            { value: "export", label: t("large.exportPatch"), kind: "primary" },
+          ],
+        });
+        if (choice === "export") await this.exportLargeEdits(doc);
+        void l.viewer?.reload();
+        return false;
+      }
+      if (isLargeFailure(e, "reopen")) {
+        // Saved, but the file could not be read again: the tab opens it anew.
+        toast(t("large.savedReopen"), "warning", 10000);
+        if (await this.openLarge(doc)) {
+          if (doc.id === this.activeId) await this.showLarge(doc);
+          this.emit("tabs");
+          this.updateWindowTitle();
+        }
+        return true;
+      }
       if (isLargeFailure(e, "cancelled")) return false;
       const { largeFailureMessage } = await import("../ui/largeView");
       toast(t("toast.saveFailed", { name: doc.title, error: largeFailureMessage(e) }), "error", 10000);
@@ -1431,10 +1462,25 @@ export class Workspace {
     }
   }
 
+  /** Writes the edits of a large file as a patch (an `ed` script against the version that was opened). */
+  async exportLargeEdits(doc: Doc): Promise<void> {
+    const l = doc.large;
+    if (!l) return;
+    const path = await saveDialog({ title: t("large.exportPatch"), defaultPath: `${doc.path ?? doc.title}.ed` });
+    if (!path) return;
+    try {
+      await api.lfExportPatch(l.opened.id, path);
+      toast(t("large.exported", { name: basename(path) }), "info", 8000);
+    } catch (e) {
+      toast(errorMessage(e), "error");
+    }
+  }
+
   async saveAs(doc: Doc): Promise<boolean> {
     const path = await saveDialog({ title: t("dialog.saveAs"), defaultPath: doc.path ?? doc.title });
     if (!path) return false;
-    if (doc.large) return this.saveLarge(doc, path, true);
+    // The backend asks before it overwrites the file itself (when the dialog picked it); another file was confirmed in the dialog.
+    if (doc.large) return this.saveLarge(doc, path, false);
     const prev = { path: doc.path, title: doc.title, eol: doc.eol, encoding: doc.encoding, indent: doc.indent, editorconfig: doc.editorconfig };
     doc.path = path;
     doc.title = basename(path);

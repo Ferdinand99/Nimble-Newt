@@ -16,6 +16,10 @@ export interface ViewerHooks {
   onChange(): void;
   /** Called when the edits changed (made, undone, saved): the tab's modified marker follows them. */
   onEdit(state: LargeEditState): void;
+  /** Called when editing stopped follow mode (editing and following the file do not go together). */
+  onFollowStopped(): void;
+  /** Called when the user asks to export the edits as a patch. */
+  onExport(): void;
 }
 
 /** The message for a failed edit or save. */
@@ -23,6 +27,8 @@ export function largeFailureMessage(e: unknown): string {
   if (isLargeFailure(e, "limit")) return t("large.limit");
   if (isLargeFailure(e, "lossy")) return t("large.lossy");
   if (isLargeFailure(e, "space")) return t("large.noSpace");
+  if (isLargeFailure(e, "stale")) return t("large.stale");
+  if (isLargeFailure(e, "detached")) return t("large.detachedSave");
   return errorMessage(e);
 }
 
@@ -293,13 +299,19 @@ export class LargeViewer {
     const blocked = editBlockedKey(this.edit);
     const what =
       this.savePct !== null ? t("large.saving", { pct: this.savePct })
+      : this.edit.reason === "detached" ? t("large.detached")
       : this.edit.dirty ? t("large.dirty")
       : blocked && this.edit.reason !== "indexing" ? t(blocked)
       : !s.done ? t("large.bannerIndexing")
       : t("large.banner");
     this.banner.classList.toggle("lv-banner-dirty", this.edit.dirty || this.savePct !== null);
+    this.banner.classList.toggle("lv-banner-detached", this.edit.reason === "detached");
+    const exportBtn = this.edit.dirty
+      ? h("button", { class: "btn btn-sm btn-plain lv-export", type: "button", onclick: () => this.hooks.onExport() }, t("large.exportPatch"))
+      : null;
     this.banner.replaceChildren(
       h("span", {}, what),
+      ...(exportBtn ? [exportBtn] : []),
       h("span", { class: "grow" }),
       h("span", {}, s.done ? t("large.lines", { n: total.toLocaleString() }) : t("large.indexing", { pct: Math.round(this.progress * 100), n: total.toLocaleString() })),
     );
@@ -421,6 +433,33 @@ export class LargeViewer {
 
   // ---- editing --------------------------------------------------------------------
 
+  /** Editing and following the file do not go together: an edit stops follow mode first. */
+  private stopFollow(): void {
+    if (!this.following) return;
+    this.setFollow(false);
+    this.hooks.onFollowStopped();
+  }
+
+  /** Says why an edit failed. An edit of lines of a version that was read again since (stale) reads the file anew. */
+  private failed(e: unknown): void {
+    toast(largeFailureMessage(e), "error");
+    if (isLargeFailure(e, "stale") || isLargeFailure(e, "detached")) void this.reload();
+  }
+
+  /** Reads the state, the line count and the shown lines again. */
+  async reload(): Promise<void> {
+    try {
+      this.status = await api.lfStatus(this.opened.id);
+      this.setEdit(await api.lfEditState(this.opened.id));
+    } catch {
+      return;
+    }
+    this.editing = null;
+    this.invalidate();
+    if (!this.status.done) this.poll();
+    void this.render();
+  }
+
   /**
    * Edits run one after the other: a key pressed while an edit is on its way to the backend waits for it instead of being
    * dropped, so fast typing (Enter, then Escape, then Ctrl+S) does what it says in that order.
@@ -439,7 +478,7 @@ export class LargeViewer {
 
   private async beginEditNow(n: number, caret?: number): Promise<void> {
     if (this.destroyed) return;
-    if (this.following) return void toast(t("large.stopFollow"), "info");
+    this.stopFollow();
     const blocked = editBlockedKey(this.edit);
     if (blocked) return void toast(t(blocked), "info");
     if (!(await this.commitEdit())) return;
@@ -457,7 +496,7 @@ export class LargeViewer {
     if (!line.editable) return void toast(t(lineProblemKey(line.reason), { encoding: this.opened.info.encoding }), "info");
     const input = h("input", { class: "lv-input", type: "text", spellcheck: false, autocomplete: "off", "aria-label": t("large.editLine", { n: n + 1 }) });
     input.value = line.text;
-    input.addEventListener("keydown", (e) => this.onEditKey(e));
+    input.addEventListener("keydown", (e) => this.onEditKey(e, input));
     input.addEventListener("blur", () => {
       // Leaving the field keeps what was typed (not while the rows are drawn again, which moves the field).
       if (this.rendering || this.editing?.input !== input) return;
@@ -500,20 +539,29 @@ export class LargeViewer {
   private async apply(first: number, count: number, lines: string[]): Promise<boolean> {
     this.busy = true;
     try {
-      this.setEdit(await api.lfEdit(this.opened.id, first, count, lines));
+      this.setEdit(await api.lfEdit(this.opened.id, this.edit.generation, first, count, lines));
       this.invalidate();
       return true;
     } catch (err) {
-      toast(largeFailureMessage(err), "error");
+      this.failed(err);
       return false;
     } finally {
       this.busy = false;
     }
   }
 
-  private onEditKey(e: KeyboardEvent): void {
+  private onEditKey(e: KeyboardEvent, field: HTMLInputElement): void {
+    if (e.defaultPrevented) return;
     const ed = this.editing;
-    if (!ed || e.target !== ed.input || e.defaultPrevented) return;
+    if (!ed || ed.input !== field) {
+      // A field that is on its way out (its edit is being sent, the next one is being opened): Escape still closes
+      // whatever field is open once that is done.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        void this.enqueue(async () => this.cancelEdit());
+      }
+      return;
+    }
     const input = ed.input;
     const action = lineAction({
       key: e.key, shift: e.shiftKey, mod: isMac ? e.metaKey : e.ctrlKey, alt: e.altKey,
@@ -584,10 +632,11 @@ export class LargeViewer {
   }
 
   private async undoNow(redo: boolean): Promise<void> {
+    this.stopFollow();
     if (!(await this.commitEdit())) return;
     this.busy = true;
     try {
-      const r = await api.lfUndo(this.opened.id, redo);
+      const r = await api.lfUndo(this.opened.id, this.edit.generation, redo);
       if (!r) return;
       this.setEdit(r.state);
       this.invalidate();
@@ -595,7 +644,7 @@ export class LargeViewer {
       this.ensureVisible(r.line);
       void this.render();
     } catch (e) {
-      toast(largeFailureMessage(e), "error");
+      this.failed(e);
     } finally {
       this.busy = false;
       if (!this.editing) this.viewport.focus();
@@ -608,6 +657,7 @@ export class LargeViewer {
   }
 
   private async deleteLineNow(): Promise<void> {
+    this.stopFollow();
     const n = this.editing?.line ?? this.current;
     if (n === null) return;
     const blocked = editBlockedKey(this.edit);
@@ -636,7 +686,7 @@ export class LargeViewer {
       }
     }, 300);
     try {
-      const s = await api.lfSave(this.opened.id, path, force, op);
+      const s = await api.lfSave(this.opened.id, this.edit.generation, path, force, op);
       this.opened.info = s.info;
       this.status = s.status;
       this.invalidate();
@@ -776,6 +826,7 @@ export class LargeViewer {
   }
 
   private async replaceOneNow(): Promise<void> {
+    this.stopFollow();
     const q = this.query();
     if (!q.pattern || this.busy) return;
     const blocked = editBlockedKey(this.edit);
@@ -784,9 +835,9 @@ export class LargeViewer {
     this.busy = true;
     let r;
     try {
-      r = await api.lfReplace(this.opened.id, q, this.hit.line, this.hit.column, this.replaceInput.value);
+      r = await api.lfReplace(this.opened.id, this.edit.generation, q, this.hit.line, this.hit.column, this.replaceInput.value);
     } catch (e) {
-      toast(largeFailureMessage(e), "error");
+      this.failed(e);
       return;
     } finally {
       this.busy = false;
@@ -803,6 +854,7 @@ export class LargeViewer {
   }
 
   private async replaceAllNow(): Promise<void> {
+    this.stopFollow();
     const q = this.query();
     if (!q.pattern || this.busy) return;
     const blocked = editBlockedKey(this.edit);
@@ -813,14 +865,14 @@ export class LargeViewer {
     this.busy = true;
     this.count.textContent = t("large.searching");
     try {
-      const r = await api.lfReplaceAll(this.opened.id, q, this.replaceInput.value, op);
+      const r = await api.lfReplaceAll(this.opened.id, this.edit.generation, q, this.replaceInput.value, op);
       this.setEdit(r.state);
       this.invalidate();
       this.hit = null;
       toast(r.replacements === 0 ? t("find.noResults") : t("large.replaced", { n: r.replacements.toLocaleString(), lines: r.lines.toLocaleString() }), "info");
       if (r.skipped > 0) toast(t("large.skipped", { n: r.skipped.toLocaleString() }), "warning", 8000);
     } catch (e) {
-      if (!isLargeFailure(e, "cancelled")) toast(largeFailureMessage(e), "error");
+      if (!isLargeFailure(e, "cancelled")) this.failed(e);
     } finally {
       this.busy = false;
       this.ops.finish("replace", op);

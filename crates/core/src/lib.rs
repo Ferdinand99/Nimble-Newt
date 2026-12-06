@@ -38,6 +38,15 @@ pub enum Error {
     /// An edit of a large file would go past the limits of what is kept in memory (see largeedit.rs).
     #[error("{0}")]
     Limit(String),
+    /// An edit of a large file was made for a version of the file that was read again since (follow mode).
+    #[error("{0}")]
+    Stale(String),
+    /// A large file was changed in place by another program: its edits can only be exported now.
+    #[error("{0}")]
+    Detached(String),
+    /// A large file was saved, but could not be read again afterwards; the tab has to open it again.
+    #[error("{0}")]
+    Reopen(String),
     #[error("invalid pattern: {0}")]
     Pattern(String),
     #[error("serialization error: {0}")]
