@@ -1782,7 +1782,7 @@ mod hostile {
             "/net/attacker.example/x",
             "//attacker.example/x",
             "/Network/Servers/attacker.example/x",
-            "../../../../../../../../net/attacker.example/x",
+            "../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../net/attacker.example/x",
         ] {
             // The `.git` folder itself.
             let (_r, work) = repo_with_commit();
@@ -1854,12 +1854,17 @@ mod hostile {
 
     #[test]
     fn redirects_into_the_folders_where_other_computers_are_connected_are_refused() {
-        for target in [
+        // A relative path that climbs to the root and then goes into /net (on Windows there is no such folder).
+        let climbing = format!("{}net/attacker.example/x.git", "../".repeat(40));
+        let mut targets = vec![
             "/net/attacker.example/export/x.git",
             "/Network/Servers/attacker.example/x.git",
             "/afs/attacker.example/x.git",
-            "../../../../../../../../../../net/attacker.example/x.git",
-        ] {
+        ];
+        if cfg!(unix) {
+            targets.push(climbing.as_str());
+        }
+        for target in targets {
             let d = tempfile::tempdir().unwrap();
             std::fs::write(d.path().join(".git"), format!("gitdir: {target}\n")).unwrap();
             std::fs::write(d.path().join("f.txt"), "x\n").unwrap();
