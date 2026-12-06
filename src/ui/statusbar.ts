@@ -1,4 +1,5 @@
 import { gitInfo } from "../app/git";
+import { languageEntries, languageName, spellPlan } from "../app/spell";
 import { toggleRecording } from "../app/macros";
 import { setView } from "../app/markdownView";
 import { workspace } from "../app/workspace";
@@ -46,6 +47,9 @@ export function initStatusbar(): StatusHandles {
     if (d) workspace.convertToEditorConfig(d);
   });
   convert.hidden = true;
+  // The spell checking dictionary of the active tab: shown while the tab is checked or has spell checking switched off by hand.
+  const spell = item("spell", (b) => spellMenu(b));
+  spell.hidden = true;
   // The Git branch of the active file: only reads what the repository says, nothing to click.
   const git = h("span", { class: "status-item status-git", hidden: true });
   const rec = item("status-rec", () => toggleRecording());
@@ -69,7 +73,7 @@ export function initStatusbar(): StatusHandles {
     return b;
   });
   const md = h("div", { class: "segmented status-seg", role: "group", "aria-label": t("markdown.view"), hidden: true }, ...mdButtons);
-  bar.append(pos, sel, git, rec, follow, h("span", { class: "spacer" }), update, md, convert, editorconfig, indent, lang, enc, eol);
+  bar.append(pos, sel, git, rec, follow, h("span", { class: "spacer" }), update, md, convert, editorconfig, indent, spell, lang, enc, eol);
 
   const renderMd = () => {
     const d = workspace.active;
@@ -94,10 +98,23 @@ export function initStatusbar(): StatusHandles {
     git.title = [t("git.branchTitle"), t(`git.state.${info.state}`)].join("\n");
   };
 
+  const renderSpell = () => {
+    const d = workspace.active;
+    const plan = spellPlan(d);
+    if (!d || d.large || (!plan && d.spellLang !== "off")) {
+      spell.hidden = true;
+      return;
+    }
+    spell.hidden = false;
+    spell.textContent = plan ? languageName(plan.lang) : t("spell.statusOff");
+    spell.title = t("spell.statusTitle");
+  };
+
   const render = () => {
     const d = workspace.active;
     renderMd();
     renderGit();
+    renderSpell();
     if (!d) {
       editorconfig.hidden = true;
       convert.hidden = true;
@@ -203,6 +220,11 @@ export function initStatusbar(): StatusHandles {
         }) });
     }
     showMenu(entries, anchor);
+  };
+
+  const spellMenu = (anchor: HTMLElement) => {
+    const d = workspace.active;
+    if (d) showMenu(languageEntries(d), anchor);
   };
 
   const eolMenu = (anchor: HTMLElement) => {

@@ -8,3 +8,14 @@ codegen-units = 1
 opt-level = "s"
 panic = "abort"
 strip = true
+
+# The word list of the Norwegian dictionary is large; make the build compile the checker with optimisations also in
+# debug builds, so that tests that load a word list stay fast.
+[profile.dev.package.spellbook]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

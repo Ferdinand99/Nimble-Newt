@@ -1,0 +1,49 @@
+Norwegian Bokmål word list (nb_NO.dic)
+
+Nimble Newt ships the file nb_NO.dic of the LibreOffice dictionaries project, folder "no", unchanged except
+that it is compressed with gzip (nb_NO.dic.gz):
+
+  Source:   https://github.com/LibreOffice/dictionaries/blob/32b006a2c22a4ac7e8ed3f03346f7b3d85a970a4/no/nb_NO.dic
+  Version:  3.0 of the Norwegian dictionaries (commit 32b006a2c22a4ac7e8ed3f03346f7b3d85a970a4)
+  SHA-256 of the uncompressed file: aadaf9ea6b437b4edada54a2084e1c8dc00029addc6dfb4e15637f8e798dacc1
+
+The word list is a list of whole word forms (708,615 entries); it uses no affix rules. Its maintainer is Lars Bungum.
+According to the README of that package (https://github.com/LibreOffice/dictionaries/blob/32b006a2c22a4ac7e8ed3f03346f7b3d85a970a4/no/README)
+it was made from these sources, each used under the licence named here:
+
+1. Ordbanken, from Nasjonalbiblioteket (the National Library of Norway) / Språkbanken.
+   Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+   Attribution: Nasjonalbiblioteket.
+
+2. "Nyordsliste etter revisjonen av Bokmålsordboka (2018-2024)", http://hdl.handle.net/11509/152, and
+   "Nyordsliste etter revisjon av Nynorskordboka (2018-2024)", http://hdl.handle.net/11509/151,
+   distributed by CLARINO Bergen, with the acknowledgement of Kultur- og likestillingsdepartementet (KUD).
+   Licence: CLARIN PUB +BY, version 1.0, http://urn.fi/urn:nbn:fi:lb-2019071721 (text below).
+
+3. "Årets ord" and related new-word material, collected by hand from the public web pages of Språkrådet.
+
+4. Full forms of new words, made with the inflection rules of Ordbanken.
+
+The Nimble Newt build does not use the affix file, hyphenation patterns or thesaurus of that package, which come from the
+spell-norwegian project under the GNU GPL version 2. The file nb_NO.aff in Nimble Newt was written for Nimble Newt (AGPL-3.0-only).
+
+The licence "CLARIN PUB +BY" (https://www.kielipankki.fi/wp-content/uploads/CLARIN_PUB_BY_en.html), in full:
+
+  End-User License Agreement: CLARIN PUB +BY
+  License version 1.0
+
+  Resource: Name of the resource that links to this license
+  Copyright holder: The rights holder of the resource that links to this license
+
+  The Copyright holder grants the End-User a free, non-exclusive and perpetual (for the duration of the copyright) right
+  to use and make copies of the Resource, distribute copies and present the Resource in public as such, as modified, or
+  as part of a compilation or derived work. The permission applies to all known or future modes and means of
+  communication and includes a right to make modifications enabling the use of the Resource on other devices and in other
+  formats.
+
+  Additional license terms as defined in the Terms of Service Agreement
+
+  General Use conditions
+  BY: Attribution, i.e. acknowledgement of authorship, is required.
+
+  Persistent identifier for this license: http://urn.fi/urn:nbn:fi:lb-2019071721

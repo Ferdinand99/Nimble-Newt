@@ -38,6 +38,7 @@ what is done, what remains, and where to continue. Measurements are from the Lin
 - The large-file viewer is read-only; UTF-16 files are not supported there.
 - Compare above about 2 M characters shows a hunk list instead of a side-by-side editor.
 - Git changes (the branch and the change markers in the margin) compare with the last commit only; see `docs/git.md`.
+- Spell checking ships dictionaries for English (US and UK) and Norwegian Bokmål only (nothing is downloaded); the interface languages without a dictionary use English (US). It is not done in the large-file viewer. See `docs/spellcheck.md`.
 - Compare with Saved Version (file on disk against the buffer) works for files the editor opened whole; the large-file viewer is read only and has no buffer to compare.
 - Extension shortcuts are only proposed (never bound automatically); no catalogue; no panels or access to other files.
 - Built-in extension texts are in English and Norwegian only; other languages see English.

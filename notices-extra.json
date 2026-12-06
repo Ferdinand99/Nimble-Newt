@@ -147,5 +147,44 @@
       "x64/WebView2LoaderStatic.lib": "89c6b872783b8f6c3cedbff618adb42082d455c615453ae10cfc753f1e8f25d8",
       "x86/WebView2LoaderStatic.lib": "0513f7e61304321f2d91e1851475be07e091042aa3640597e660608f72521e6c"
     }
-  }
+  },
+  "vendored": [
+    {
+      "title": "English dictionaries (SCOWL)",
+      "package": "hunspell-en_US and hunspell-en_GB (SCOWL, via wooorm/dictionaries)",
+      "version": "2020.12.07",
+      "intro": [
+        "The spell checker ships two English word lists, American (en_US) and British (en_GB, with -ise spellings), in",
+        "crates/core/dictionaries/en-US and en-GB. They are the Hunspell dictionaries of SCOWL (Spell Checker Oriented Word",
+        "Lists) version 2020.12.07, Copyright 2000-2018 Kevin Atkinson and others, http://wordlist.sourceforge.net, as packaged",
+        "by https://github.com/wooorm/dictionaries (commit 8cfea406b505e4d7df52d5a19bce525df98c54ab, folders en and en-GB).",
+        "The word lists are compressed with gzip and not changed otherwise. This is the licence file of the American list; the",
+        "file of the British list has the same text under its own name (en_GB-ise) and build line."
+      ],
+      "licenseFile": "crates/core/dictionaries/en-US/LICENSE.txt",
+      "licenseSha256": "2a7e8d8ae9e8facc84818546ae2a8d83aec5e9c80a675ff789acd1c338b53b3d",
+      "files": {
+        "crates/core/dictionaries/en-US/en_US.aff": "8ae1f19d4840d957728ad90555d5a8dff6cc5c046279c95ff0c00fc0a0136c7b",
+        "crates/core/dictionaries/en-US/en_US.dic.gz": "ea384f6fb0e2a8528d8864f40fd427e6c9417af8b3909c0165080d9121e9f670",
+        "crates/core/dictionaries/en-GB/en_GB.aff": "8ae1f19d4840d957728ad90555d5a8dff6cc5c046279c95ff0c00fc0a0136c7b",
+        "crates/core/dictionaries/en-GB/en_GB.dic.gz": "b911ada9696131484ff74424628ead2875f09edfb59af43d8fade95e7446d8d2",
+        "crates/core/dictionaries/en-GB/LICENSE.txt": "81b644347b40804c25811267efbea024a30b2bb1642fefa9c9c50f7b0bbcb67f"
+      }
+    },
+    {
+      "title": "Norwegian Bokmål dictionary",
+      "package": "LibreOffice dictionaries, Norwegian (nb_NO.dic)",
+      "version": "3.0",
+      "intro": [
+        "The spell checker ships a Norwegian Bokmål word list (crates/core/dictionaries/nb), compressed with gzip and not",
+        "changed otherwise. The text below says where it comes from and under which licences."
+      ],
+      "licenseFile": "crates/core/dictionaries/nb/LICENSE.txt",
+      "licenseSha256": "4651400c0bfb5120f96ebf9f590f47d5b61b0b6e7bf18427b16b51d9fb4e34f8",
+      "files": {
+        "crates/core/dictionaries/nb/nb_NO.aff": "336328abf09630f25e59203bb748a38441db9b8be7e6fed80daea8622d6dc696",
+        "crates/core/dictionaries/nb/nb_NO.dic.gz": "3309c3733f5fc47559c0263110181077c3a9fadb0a5e1cf2e6a9fd9d80b11701"
+      }
+    }
+  ]
 }
