@@ -158,12 +158,13 @@ jobs:
       # The Rust tests run on Linux (the rust job). The parts of the small core crate that depend on the file system
       # also run here on Windows and macOS: the path checks of the Markdown view (drive letters, UNC paths,
       # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
-      # store and atomic file writes, and the EditorConfig lookup (Windows paths against section patterns). Only the core
-      # crate is built for it.
+      # store and atomic file writes, the EditorConfig lookup (Windows paths against section patterns) and the Git lookup
+      # (finding the repository, work trees and submodules, paths in the work tree, and that no program is started). Only
+      # the core crate is built for it.
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
         run: |
-          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding::
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: nothing_is_started
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22

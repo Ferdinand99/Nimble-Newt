@@ -7,6 +7,7 @@ pub mod eol;
 pub mod extensions;
 pub mod fileio;
 pub mod folder;
+pub mod git;
 pub mod hash;
 pub mod largefile;
 pub mod mdassets;
