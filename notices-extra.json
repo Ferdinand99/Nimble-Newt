@@ -120,6 +120,14 @@
       "holder": "Mads Marquart and the contributors of https://github.com/madsmtm/objc2"
     },
     {
+      "name": "objc2-uniform-type-identifiers",
+      "version": "0.3.2",
+      "license": "MIT",
+      "basis": "repository",
+      "source": "https://github.com/madsmtm/objc2: the crate lists no authors and neither the crate nor the repository at the published commit has a copyright notice (LICENSE.md only names the licences). The other crates of the same repository name Mads Marquart as author.",
+      "holder": "Mads Marquart and the contributors of https://github.com/madsmtm/objc2"
+    },
+    {
       "name": "objc2-web-kit",
       "version": "0.3.2",
       "license": "MIT",

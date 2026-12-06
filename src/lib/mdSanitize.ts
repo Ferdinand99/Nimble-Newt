@@ -109,6 +109,7 @@ function setUp(): Purifier {
 export function sanitizeMarkdown(html: string): SanitizedMarkdown {
   const p = setUp();
   counts = { remote: 0, local: 0 };
-  const fragment = p.sanitize(html, CONFIG);
+  // DOMPurify 3.5 types the result as nullable (input it cannot parse); show nothing in that case.
+  const fragment = p.sanitize(html, CONFIG) ?? document.createDocumentFragment();
   return { fragment, remoteImages: counts.remote, localImages: counts.local };
 }
