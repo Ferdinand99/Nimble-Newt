@@ -31,7 +31,7 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
 | NN-03 | Low | Replace in folder wrote lossily decoded files and had no modification-time check | Fixed in #27 |
 | NN-04 | Low | Folder search was quadratic on long lines | Fixed in #27 |
 | NN-05 | Low | Extension timeouts depend on host timers; storage rate; `ui.*` calls outside commands | Fixed: the timeout now terminates the worker, also for a script that tries to hide from it (ships in 0.3.0); storage writes are limited by count and by bytes, and `ui.*`, `editor.*` and `clipboard.*` calls outside a running command are refused (ships in 0.4.1) |
-| NN-06 | Low | Update version not covered by the signature; actions pinned by tag; signing key exposed to the build action | Partly fixed in #27 (actions pinned to commit SHAs). Open: the rest |
+| NN-06 | Low | Update version not covered by the signature; actions pinned by tag; signing key exposed to the build action | Partly fixed in #27 (actions pinned to commit SHAs). Fixed in 0.4.1: the update version is now bound to the signature (`requireSignedVersion`). Open: the signing key reaches the build action as a repository secret |
 | NN-07 | Info | `extract_zip` panic, install check, FIFOs, plaintext session buffers, `h()` helper trap, test hooks in release builds, optional signing | Partly fixed in #27 (the panic and non-regular files) and #32 (the `h()` helper refuses `innerHTML`, `outerHTML`, `srcdoc` and text `on*` handlers). Fixed in 0.4.1: the install check (a hash of the package, recorded and verified), the session buffers (access limited to the user on Unix; Windows keeps the profile's default access rules) and the test hooks (a cargo feature, not in release binaries). Open: optional code signing |
 
 ### What was changed (#27)
@@ -108,10 +108,22 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
   - Checked in the host and the backend, with tests in Rust and vitest. See [extensions.md](extensions.md). The limits
     guard against a runaway or noisy extension; CPU and memory use remain out of scope. (The timeout part was fixed
     earlier, see above.)
-- **NN-06, remainder, open.** The update version is not part of the signed data, and the signing key reaches the
-  build action as a repository secret. The recommendation is to run the signing job in a GitHub environment named
-  `release` with required reviewers and move the key secrets there; it is not applied because adding the environment
-  without moving the secrets would break signing.
+- **NN-06, remainder.**
+  - *Update version, fixed in code.* `latest.json` is not signed, so a forged one could pair a high version with an
+    older release's URL and (valid) signature and cause a downgrade. The Tauri CLI records the release version in
+    the trusted comment of each signature (covered by minisign's global signature), and the app now sets
+    `plugins.updater.requireSignedVersion`: the updater plugin refuses an update whose signed version differs from
+    the announced one, or is missing. The app also refuses a version that is not strictly newer than the running one,
+    before and at the start of the install (defence in depth). The release workflow checks the signatures of
+    `latest.json` before publishing. Covered: a forged `latest.json` cannot make the app install a release other than
+    the one announced, so no downgrade by pairing a newer version number with an older release. Not covered:
+    freezing clients by serving an old genuine `latest.json` (updates are withheld, not forged), a stolen signing
+    key, and builds older than 0.4.1, which do not enforce the check. Unit tests
+    keep the setting on, and the real `latest.json` of 0.4.0 passes the release check. See [updates.md](updates.md).
+  - *Signing key in the build action, open.* The signing key reaches the build action as a repository secret. The
+    recommendation is to run the signing job in a GitHub environment named `release` with required reviewers and
+    move the key secrets there; it is not applied because adding the environment without moving the secrets would
+    break signing. This needs the maintainer and is not a code change.
 - **NN-07, remainder.** Informational. The UI helper `h()` is fixed in #32.
   - *Install check, fixed.* The install used to compare the manifest only, so a script changed between the review
     and the install went through. Now the review returns a SHA-256 over every file of the package and the install

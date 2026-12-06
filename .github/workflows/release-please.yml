@@ -303,6 +303,10 @@ jobs:
           gh api -X DELETE "$api/releases/assets/$id"
           gh api -X PATCH "$api/releases/assets/$new_id" -f name=latest.json > /dev/null
           echo "latest.json now carries the changelog."
+      # The app refuses an update whose signature does not name the release version (requireSignedVersion). A release
+      # whose signatures lack it would be offered to everyone and refused by everyone, so stop here, before publishing.
+      - name: Check that the update signatures name the version
+        run: node scripts/check-update-signed-version.mjs latest.json
       - name: Publish release
         run: |
           gh api -X PATCH "repos/${{ github.repository }}/releases/$RELEASE_ID" \

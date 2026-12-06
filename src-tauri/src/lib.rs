@@ -1048,6 +1048,8 @@ async fn install_update(
         .unwrap()
         .clone()
         .ok_or_else(|| failure("no update has been checked"))?;
+    // `check_update` only keeps a newer version; look again before anything is downloaded (defence in depth).
+    update::require_newer(&update.current_version, &update.version).map_err(failure)?;
     let progress = on_event.clone();
     update
         .download_and_install(
@@ -1240,6 +1242,31 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The tauri.conf.json that ships, read the way the updater plugin reads it.
+    fn updater_config() -> tauri_plugin_updater::Config {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+        serde_json::from_value(conf["plugins"]["updater"].clone()).expect("plugins.updater")
+    }
+
+    #[test]
+    fn the_updater_requires_the_version_in_the_signature() {
+        // NN-06: the version in latest.json is not signed, the trusted comment of the signature is. With this
+        // flag the plugin refuses an update whose signature names another version, or none.
+        let c = updater_config();
+        assert!(
+            c.require_signed_version,
+            "plugins.updater.requireSignedVersion must stay true"
+        );
+        assert!(!c.allow_downgrades);
+        assert!(!c.dangerous_insecure_transport_protocol);
+        assert!(!c.dangerous_accept_invalid_certs);
+        assert!(!c.dangerous_accept_invalid_hostnames);
+        assert!(c.endpoints.iter().all(|u| u.scheme() == "https"));
+        assert!(!c.endpoints.is_empty());
+        assert!(!nimble_core::update::is_placeholder_key(&c.pubkey));
+    }
 
     #[test]
     fn paths_before_ready_are_queued_and_taken_once() {
