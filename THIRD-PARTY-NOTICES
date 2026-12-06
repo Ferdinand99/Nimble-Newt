@@ -13,7 +13,7 @@ at build time through a procedural macro may be listed.
 The npm packages are the production dependencies of the front end, which the app bundles.
 
 ==============================================================================
-Rust crates (389 packages)
+Rust crates (390 packages)
 ==============================================================================
 
 --- Apache-2.0 ---
@@ -21,6 +21,7 @@ Rust crates (389 packages)
 Used by:
   constant_time_eq 0.6.2 (https://codeberg.org/cesarb/constant_time_eq)
   dunce 1.0.5 (https://gitlab.com/kornelski/dunce)
+  ec4rs 1.2.0 (https://github.com/TheDaemoness/ec4rs)
   sync_wrapper 1.0.2 (https://github.com/Actyx/sync_wrapper)
 
 Apache License

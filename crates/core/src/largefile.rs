@@ -1068,6 +1068,8 @@ impl LargeFile {
             TextEncoding::Legacy(e) if !s.is_ascii() || e == encoding_rs::ISO_2022_JP => {
                 encoding::encode(s, self.encoding).bytes.len() as u64
             }
+            // One byte per character, whatever the character.
+            TextEncoding::Latin1 => s.chars().count() as u64,
             _ => s.len() as u64,
         }
     }
@@ -1282,6 +1284,8 @@ impl LargeFile {
 fn decode_bytes(enc: TextEncoding, bytes: &[u8], truncated: bool) -> Cow<'_, str> {
     let mut text = match enc {
         TextEncoding::Legacy(e) => e.decode_without_bom_handling(bytes).0,
+        // Every byte is the character with the same number.
+        TextEncoding::Latin1 => Cow::Owned(bytes.iter().map(|b| char::from(*b)).collect()),
         _ => String::from_utf8_lossy(bytes),
     };
     // A cut in the middle of a character leaves one replacement character at the end.
@@ -1370,6 +1374,7 @@ mod tests {
             (TextEncoding::Utf8, 0),
             (TextEncoding::Utf8Bom, 3),
             (TextEncoding::Windows1252, 0),
+            (TextEncoding::Latin1, 0),
             (TextEncoding::Legacy(encoding_rs::SHIFT_JIS), 0),
         ]
     }
@@ -1617,6 +1622,45 @@ mod tests {
         assert_eq!(l[2].text, "\u{FFFD}\u{FFFD}");
         let lf = open_idx(&p, 3, 2, Some(TextEncoding::Windows1252));
         assert_eq!(all_lines(&lf, 100)[2].text, "æø");
+    }
+
+    #[test]
+    fn iso_8859_1_is_read_byte_for_byte_and_offsets_count_one_byte_per_character() {
+        // 0xE9 is e-acute, 0x80 a control character (not the euro sign as in Windows-1252), 0xFF y-diaeresis.
+        let raw: &[u8] = b"caf\xE9 foo\nx\x80\xFF foo\nplain foo\n";
+        let (_d, p) = write_tmp(raw);
+        let lf = open_idx(&p, 4, 2, Some(TextEncoding::Latin1));
+        let t: Vec<String> = all_lines(&lf, 100).into_iter().map(|l| l.text).collect();
+        assert_eq!(t, ["caf\u{e9} foo", "x\u{80}\u{ff} foo", "plain foo"]);
+        assert!(!t.iter().any(|l| l.contains('\u{FFFD}')));
+        assert_eq!(
+            decode_bytes(TextEncoding::Latin1, b"\x80\xE9", false),
+            "\u{80}\u{e9}"
+        );
+        // Where a match is, in bytes of the file: the characters before it count one byte each.
+        let qu = q("foo", false, true, false);
+        let mut pos = SearchPos { line: 0, column: 0 };
+        let mut hits = Vec::new();
+        loop {
+            let h = lf
+                .search(&qu, pos, Direction::Forward, &NO)
+                .unwrap()
+                .unwrap();
+            if h.wrapped {
+                break;
+            }
+            assert_eq!(
+                &raw[h.byte_offset as usize..h.byte_offset as usize + 3],
+                b"foo"
+            );
+            hits.push((h.line, h.column, h.byte_offset));
+            pos = SearchPos {
+                line: h.line,
+                column: h.column + h.length,
+            };
+        }
+        assert_eq!(hits, [(0, 5, 5), (1, 4, 13), (2, 6, 23)]);
+        assert_eq!(lf.count_matches(&qu, &NO, &mut |_| {}).unwrap(), 3);
     }
 
     #[test]

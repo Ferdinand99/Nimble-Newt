@@ -23,6 +23,9 @@ pub struct OpenedFile {
     pub lossy: bool,
     pub mtime_ms: i64,
     pub size: u64,
+    /// What the `.editorconfig` files say about this file; only set when the caller asked for it (see the `open_file` command).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editorconfig: Option<crate::editorconfig::Resolved>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -99,6 +102,7 @@ pub fn read(path: &Path, default_eol: Eol) -> Result<OpenedFile> {
         lossy: d.lossy,
         mtime_ms: mtime_ms(path).unwrap_or(0),
         size: meta.len(),
+        editorconfig: None,
     })
 }
 
@@ -116,6 +120,7 @@ pub fn read_as(path: &Path, enc: TextEncoding, default_eol: Eol) -> Result<Opene
         lossy,
         mtime_ms: mtime_ms(path).unwrap_or(0),
         size: bytes.len() as u64,
+        editorconfig: None,
     })
 }
 

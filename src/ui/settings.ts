@@ -78,6 +78,7 @@ export async function openSettings(): Promise<void> {
       row(t("settings.defaultEncoding"), select("defaultEncoding", [], t("settings.defaultEncoding"), undefined, groups.size ? groups : undefined), t("settings.defaultEncodingHint")),
       row(t("settings.defaultEol"), select("defaultEol", EOLS, t("settings.defaultEol"), (v) => t(`eol.${v}`))),
       row(t("settings.restoreSession"), toggle("restoreSession", t("settings.restoreSession")), t("settings.restoreSessionHint")),
+      row(t("settings.editorconfig"), toggle("editorconfig", t("settings.editorconfig")), t("settings.editorconfigHint")),
     ),
     h("div", { class: "group-title" }, t("settings.updates")),
     list(

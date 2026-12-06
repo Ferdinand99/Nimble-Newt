@@ -14,6 +14,11 @@ describe("settings.normalize", () => {
     expect(s.wordWrap).toBe(true);
     expect(s.defaultEol).toBe("CRLF");
   });
+  it("follows .editorconfig files unless the setting says otherwise", () => {
+    expect(DEFAULTS.editorconfig).toBe(true);
+    expect(normalize({ editorconfig: false }).editorconfig).toBe(false);
+    expect(normalize({ editorconfig: "no" }).editorconfig).toBe(true);
+  });
   it("accepts any well-formed encoding label (the backend validates it)", () => {
     expect(normalize({ defaultEncoding: "Shift_JIS" }).defaultEncoding).toBe("Shift_JIS");
     expect(normalize({ defaultEncoding: "windows-1251" }).defaultEncoding).toBe("windows-1251");

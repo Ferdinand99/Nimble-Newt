@@ -585,5 +585,16 @@
  "markdown.renderFailed": "文書を表示できませんでした: {error}",
  "markdown.consentTitle": "リモート画像を表示しますか?",
  "markdown.consentMessage": "「{name}」はインターネットから {n} 件の画像を読み込みます。画像をホストしているサーバーには、あなたの IP アドレスとこの文書を開いたことが伝わります。Nimble Newt は再起動後にもう一度確認します。",
- "markdown.saveFirst": "先にファイルを保存してください。Web リンクとリモート画像は保存済みのファイルでのみ使えます。"
+ "markdown.saveFirst": "先にファイルを保存してください。Web リンクとリモート画像は保存済みのファイルでのみ使えます。",
+ "settings.editorconfig": "Use EditorConfig",
+ "settings.editorconfigHint": "Follows .editorconfig files: indentation when a file opens, trailing whitespace and final newline when it saves, and line endings and encoding for new files. A file that exists is never converted unless you say so. The files themselves are never changed.",
+ "status.editorconfig": "EditorConfig",
+ "status.editorconfigTitle": "An .editorconfig file sets the indentation, line endings, encoding or saving rules of this file. Click to open the settings.",
+ "toast.editorconfigIgnored": "EditorConfig: {detail}",
+ "status.editorconfigConvert": "Convert to EditorConfig: {what}",
+ "status.editorconfigConvertTitle": "The .editorconfig asks for other line endings or encoding than this file has. Click to convert: the tab is then marked as modified and the file is rewritten when you save.",
+ "editorconfig.eolPart": "line endings {want} (the file has {have})",
+ "editorconfig.charsetPart": "encoding {want} (the file has {have})",
+ "toast.editorconfigPending": "EditorConfig asks for {what} in {name}. The file stays as it is until you convert it with the button in the status bar.",
+ "toast.editorconfigConverted": "Converted to {what}. Save to write the change to the file."
 }

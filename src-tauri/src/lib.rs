@@ -64,15 +64,30 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 // ---- files ---------------------------------------------------------------
 
+/// With `editorconfig`, the `.editorconfig` files that apply to the file are read as well (read only) and what they say
+/// is returned in the result. The line ending and encoding in the result are always the ones the file has: the front end
+/// decides what to do when the config asks for others, and never converts an existing file without the user.
 #[tauri::command]
 async fn open_file(
     gate: State<'_, DocGate>,
     path: String,
     default_eol: Eol,
+    editorconfig: Option<bool>,
 ) -> CmdResult<OpenedFile> {
-    let f = fileio::read(Path::new(&path), default_eol).map_err(err)?;
+    let ec = editorconfig
+        .unwrap_or(false)
+        .then(|| nimble_core::editorconfig::resolve(Path::new(&path)));
+    let mut f = fileio::read(Path::new(&path), default_eol).map_err(err)?;
+    f.editorconfig = ec;
     register_doc(&gate, &path, &f.path);
     Ok(f)
+}
+
+/// What the `.editorconfig` files say about `path` right now. Asked for before a save, because the files may have
+/// changed since the tab was opened.
+#[tauri::command]
+async fn editorconfig_for(path: String) -> nimble_core::editorconfig::Resolved {
+    nimble_core::editorconfig::resolve(Path::new(&path))
 }
 
 /// Remembers a file the editor opened or saved, so the Markdown view may load its images and links.
@@ -1164,6 +1179,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_file,
+            editorconfig_for,
             open_file_as,
             save_file,
             file_mtimes,

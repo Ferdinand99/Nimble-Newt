@@ -15,6 +15,8 @@ export interface Settings {
   defaultEncoding: Encoding;
   defaultEol: Eol;
   restoreSession: boolean;
+  /** Follow `.editorconfig` files: indentation, line ending and encoding on open, trailing whitespace and final newline on save. */
+  editorconfig: boolean;
   autoUpdate: boolean;
 }
 
@@ -31,6 +33,7 @@ export const DEFAULTS: Settings = {
   defaultEncoding: "UTF-8",
   defaultEol: /Windows/.test(navigator.userAgent) ? "CRLF" : "LF",
   restoreSession: true,
+  editorconfig: true,
   autoUpdate: true,
 };
 
@@ -56,6 +59,7 @@ export function normalize(raw: unknown): Settings {
     defaultEncoding: typeof r.defaultEncoding === "string" && /^[A-Za-z0-9_. :-]{2,32}$/.test(r.defaultEncoding) ? r.defaultEncoding : DEFAULTS.defaultEncoding,
     defaultEol: pick(r.defaultEol, ["LF", "CRLF", "CR"], DEFAULTS.defaultEol),
     restoreSession: bool(r.restoreSession, DEFAULTS.restoreSession),
+    editorconfig: bool(r.editorconfig, DEFAULTS.editorconfig),
     autoUpdate: bool(r.autoUpdate, DEFAULTS.autoUpdate),
   };
 }

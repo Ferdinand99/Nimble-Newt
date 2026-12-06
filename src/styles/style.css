@@ -1152,6 +1152,11 @@ dialog {
   color: var(--brand);
   font-weight: 600;
 }
+.editorconfig-convert {
+  background: var(--warn-fill);
+  color: var(--warn-text);
+  font-weight: 600;
+}
 .status-rec {
   background: var(--bad-fill);
   color: var(--bad-text);

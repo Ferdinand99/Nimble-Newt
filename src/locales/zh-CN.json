@@ -585,5 +585,16 @@
  "markdown.renderFailed": "无法显示文档：{error}",
  "markdown.consentTitle": "显示远程图片？",
  "markdown.consentMessage": "“{name}”会从互联网加载 {n} 张图片。托管这些图片的服务器将看到你的 IP 地址以及你打开了此文档。重启后 Nimble Newt 会再次询问。",
- "markdown.saveFirst": "请先保存文件：网页链接和远程图片仅在已保存的文件中可用。"
+ "markdown.saveFirst": "请先保存文件：网页链接和远程图片仅在已保存的文件中可用。",
+ "settings.editorconfig": "Use EditorConfig",
+ "settings.editorconfigHint": "Follows .editorconfig files: indentation when a file opens, trailing whitespace and final newline when it saves, and line endings and encoding for new files. A file that exists is never converted unless you say so. The files themselves are never changed.",
+ "status.editorconfig": "EditorConfig",
+ "status.editorconfigTitle": "An .editorconfig file sets the indentation, line endings, encoding or saving rules of this file. Click to open the settings.",
+ "toast.editorconfigIgnored": "EditorConfig: {detail}",
+ "status.editorconfigConvert": "Convert to EditorConfig: {what}",
+ "status.editorconfigConvertTitle": "The .editorconfig asks for other line endings or encoding than this file has. Click to convert: the tab is then marked as modified and the file is rewritten when you save.",
+ "editorconfig.eolPart": "line endings {want} (the file has {have})",
+ "editorconfig.charsetPart": "encoding {want} (the file has {have})",
+ "toast.editorconfigPending": "EditorConfig asks for {what} in {name}. The file stays as it is until you convert it with the button in the status bar.",
+ "toast.editorconfigConverted": "Converted to {what}. Save to write the change to the file."
 }
