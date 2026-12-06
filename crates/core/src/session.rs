@@ -31,6 +31,10 @@ pub struct TabMeta {
     /// and the frontend treats anything it does not know as "edit".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub md_view: Option<String>,
+    /// The encoding the file on disk has, as the tab last read or wrote it. It differs from `encoding` for a tab that was
+    /// converted and not saved; "Compare with Saved Version" needs it after a restart. Older sessions lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_encoding: Option<TextEncoding>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -308,6 +312,30 @@ mod tests {
         assert_eq!(r.tabs[0].meta.selection_head, 4);
         assert!(r.tabs[0].meta.bookmarks.is_empty());
         assert_eq!(r.tabs[0].meta.md_view, None);
+    }
+
+    #[test]
+    fn the_disk_encoding_of_a_converted_tab_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        let mut t = tab("a", Some("/p/a.txt"), true);
+        t.encoding = Some(TextEncoding::Windows1252);
+        t.disk_encoding = Some(TextEncoding::Utf8);
+        s.write_meta(&SessionMeta {
+            tabs: vec![t.clone()],
+            active: Some("a".into()),
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        assert!(raw.contains("\"diskEncoding\": \"UTF-8\""), "{raw}");
+        let loaded = &s.load().tabs[0].meta;
+        assert_eq!(loaded.encoding, Some(TextEncoding::Windows1252));
+        assert_eq!(loaded.disk_encoding, Some(TextEncoding::Utf8));
+        // A session written before the field existed has none.
+        let old = r#"{"tabs":[{"id":"a","path":"/p","title":"p","encoding":"UTF-8","eol":"LF","language":null,"dirty":false,
+            "selectionAnchor":0,"selectionHead":0,"scrollTop":0.0,"scrollLeft":0.0,"savedMtimeMs":1}],"active":"a"}"#;
+        std::fs::write(dir.path().join("session.json"), old).unwrap();
+        assert_eq!(s.load().tabs[0].meta.disk_encoding, None);
     }
 
     #[test]

@@ -50,3 +50,10 @@ The payloads are in `e2e/payloads/`: `attack.js` (every way out it could think o
 never return or take a while), `evade.js` (answering a command early and then looping, a loop left behind by a finished
 command, a long synchronous step, forged messages) and `toplevel.js` (a loop at the top level). The attack runs twice, with
 the real worker bootstrap and without its lockdown part, so the policy is shown to hold on its own.
+
+## Compare with Saved Version
+
+`compare.spec.ts` uses the same real front end and stand-in backend, with a "disk" the test can change. It checks that the command
+opens the file on disk (read only) next to the buffer, that the apply button changes the buffer and writes nothing, that an
+untitled tab does not offer the command and the backend is told to grey out the native menu entry, and that a file that changed
+or was deleted on disk is said so in a notice.

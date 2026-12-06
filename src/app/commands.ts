@@ -22,6 +22,7 @@ import { toast } from "../ui/toast";
 import { extensionCommands, isExtensionCommand } from "../ext/registry";
 import { COMMAND_DEFS, MACRO_COMMANDS, MACRO_NOT_RECORDED, shortcutLabel } from "./commandDefs";
 import { mdCommand } from "./markdownView";
+import { commandAvailable } from "../lib/availability";
 import { allowedInReadView, effectiveMdView } from "../lib/mdView";
 import * as macros from "./macros";
 import { checkForUpdates } from "./updater";
@@ -232,6 +233,7 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "highlight.4": highlight(4),
   "highlight.5": highlight(5),
   "highlight.clear": () => clearHighlights(view()),
+  "compare.saved": async () => (await import("./compare")).compareWithSaved(),
   "compare.withTab": async () => (await import("./compare")).compareWithTab(),
   "compare.withFile": async () => (await import("./compare")).compareWithFile(),
   "compare.files": async () => (await import("./compare")).compareTwoFiles(),
@@ -280,7 +282,8 @@ export function runCommand(id: string): void {
 }
 
 export async function openPalette(): Promise<void> {
-  const items = COMMAND_DEFS.filter((c) => c.id !== "view.palette").map((c) => {
+  // Commands that do not apply to the active tab are left out (the native menu greys them out, see menuState.ts).
+  const items = COMMAND_DEFS.filter((c) => c.id !== "view.palette" && commandAvailable(c.id, workspace.active)).map((c) => {
     return { label: t(`cmd.${c.id}`), shortcut: shortcutLabel(c, isMac, formatShortcut), value: c.id };
   });
   for (const c of extensionCommands()) items.push({ label: c.title, shortcut: undefined, value: c.id });

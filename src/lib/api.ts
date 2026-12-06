@@ -31,6 +31,7 @@ export interface WriteResult {
   mtimeMs: number;
   lossy: boolean;
 }
+export type FileStatus = { kind: "exists"; mtimeMs: number } | { kind: "missing" } | { kind: "error"; message: string };
 export interface TabMeta {
   id: string;
   path: string | null;
@@ -47,6 +48,8 @@ export interface TabMeta {
   bookmarks?: number[];
   /** Markdown view of the tab ("split" or "read"); missing or null means "edit". */
   mdView?: string | null;
+  /** The encoding the file on disk has, as the tab last read or wrote it; missing in older sessions. */
+  diskEncoding?: Encoding | null;
 }
 export interface SessionMeta {
   tabs: TabMeta[];
@@ -253,6 +256,8 @@ export const api = {
   openFileAs: (path: string, encoding: Encoding, defaultEol: Eol) => invoke<OpenedFile>("open_file_as", { path, encoding, defaultEol }),
   saveFile: (path: string, text: string, encoding: Encoding, eol: Eol, expectedMtimeMs: number | null, allowLossy = false) => invoke<WriteResult>("save_file", { path, text, encoding, eol, expectedMtimeMs, allowLossy }),
   fileMtimes: (paths: string[]) => invoke<(number | null)[]>("file_mtimes", { paths }),
+  /** Whether a path exists, is gone, or could not be looked at (access denied and the like). */
+  fileStatus: (path: string) => invoke<FileStatus>("file_status", { path }),
   sessionLoad: () => invoke<RestoredSession>("session_load"),
   sessionSave: (meta: SessionMeta) => invoke<void>("session_save", { meta }),
   bufferWrite: (id: string, text: string) => invoke<void>("buffer_write", { id, text }),
@@ -284,6 +289,8 @@ export const api = {
   mdRemoteImage: (docPath: string, url: string) => invoke<string>("md_remote_image", { docPath, url }),
   /** Opens an http, https or mailto link of an open document in the system's default program. */
   openExternal: (docPath: string, url: string) => invoke<void>("open_external", { docPath, url }),
+  /** Greys out or enables a native menu entry; the backend remembers it for rebuilt menus. */
+  setMenuItemEnabled: (id: string, enabled: boolean) => invoke<void>("set_menu_item_enabled", { id, enabled }),
   setLocale: (locale: string) => invoke<void>("set_locale", { locale }),
   appReady: (stages: Record<string, number>) => invoke<boolean>("app_ready", { frontendMs: performance.now(), stages }),
   selftestDone: (ok: boolean, message: string) => invoke<void>("selftest_done", { ok, message }),

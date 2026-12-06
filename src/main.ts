@@ -15,6 +15,7 @@ import { isMac } from "./lib/dom";
 import { setLocale, t } from "./lib/i18n";
 import { PathInbox } from "./lib/pathInbox";
 import { applyTheme, settings } from "./lib/settings";
+import { initMenuState } from "./app/menuState";
 import { initStatusbar } from "./ui/statusbar";
 import { initTabbar } from "./ui/tabbar";
 import { openSheet } from "./ui/dialog";
@@ -68,6 +69,7 @@ async function boot(): Promise<void> {
   workspace.mount(document.getElementById("editor")!);
   initTabbar();
   const status = initStatusbar();
+  initMenuState();
 
   mark("mounted");
   // Show the window as soon as theme and chrome are in place; restoring tabs overlaps with the OS mapping it.

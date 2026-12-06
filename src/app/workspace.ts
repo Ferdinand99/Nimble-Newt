@@ -34,6 +34,8 @@ export interface Doc {
   /** Content equal to what is on disk; `null` for tabs that were never saved. */
   savedDoc: Text | null;
   savedMtime: number | null;
+  /** The encoding the file on disk has: as it was detected or chosen when the tab last read the file, or the tab's encoding when it last wrote it. Not changed by "Convert to". */
+  diskEncoding: Encoding;
   /** Set when only metadata (encoding, line ending, external edit) makes the tab differ from disk. */
   forceDirty: boolean;
   missing: boolean;
@@ -254,6 +256,7 @@ export class Workspace {
       state,
       savedDoc: p.savedDoc !== undefined ? p.savedDoc : path ? state.doc : null,
       savedMtime: p.savedMtime ?? null,
+      diskEncoding: p.diskEncoding ?? p.encoding ?? s.defaultEncoding,
       forceDirty: p.forceDirty ?? false,
       missing: false,
       anchor: p.anchor ?? 0,
@@ -505,6 +508,7 @@ export class Workspace {
       if (doc.bookmarks.length) doc.state = doc.state.update({ effects: setBookmarkEffect(doc.bookmarks) }).state;
       doc.savedDoc = doc.state.doc;
       doc.encoding = f.encoding;
+      doc.diskEncoding = f.encoding;
       doc.eol = f.eol;
       doc.savedMtime = f.mtimeMs;
       // A tab that is only restored from the last session does not repeat the message; the status bar still offers the conversion.
@@ -777,6 +781,7 @@ export class Workspace {
       const r = await api.saveFile(doc.path, snapshot.toString(), doc.encoding, doc.eol, expectedMtime(doc, skipCheck), allowLossy);
       doc.savedDoc = snapshot;
       doc.savedMtime = r.mtimeMs;
+      doc.diskEncoding = doc.encoding;
       doc.forceDirty = false;
       doc.missing = false;
       doc.ecRestore = null;
@@ -982,6 +987,7 @@ export class Workspace {
     if (!st) return;
     this.updateState(doc, { changes: { from: 0, to: st.doc.length, insert: f.text }, selection: { anchor: Math.min(st.selection.main.head, f.text.length) } });
     doc.encoding = f.encoding;
+    doc.diskEncoding = f.encoding;
     doc.eol = f.eol;
     if (f.editorconfig) {
       doc.editorconfig = f.editorconfig;
@@ -1096,6 +1102,7 @@ export class Workspace {
           path: d.path,
           title: d.title,
           encoding: d.encoding,
+          diskEncoding: d.diskEncoding,
           eol: d.eol,
           language: d.langManual ? d.langId : null,
           dirty: this.isDirty(d),
@@ -1125,6 +1132,7 @@ export class Workspace {
         const common = {
           id: m.id, path: m.path, title: m.title,
           encoding: m.encoding ?? settings.value.defaultEncoding,
+          diskEncoding: m.diskEncoding ?? m.encoding ?? settings.value.defaultEncoding,
           eol: m.eol ?? settings.value.defaultEol,
           langId: m.language ?? undefined, langManual: !!m.language,
           anchor: m.selectionAnchor, head: m.selectionHead,
