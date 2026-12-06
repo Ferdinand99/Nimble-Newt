@@ -1,6 +1,6 @@
 import { Text } from "@codemirror/state";
 import { describe, expect, it } from "vitest";
-import { applyChanges, isActive, mergeIndent, saveChanges, type EditorConfigInfo, type SaveRules } from "./editorconfig";
+import { adoptable, applyChanges, isActive, mergeIndent, pendingConversion, saveChanges, shapeOf, type EditorConfigInfo, type SaveRules } from "./editorconfig";
 
 const none: EditorConfigInfo = { indentStyle: null, indentSize: null, eol: null, charset: null, trimTrailingWhitespace: null, insertFinalNewline: null, files: [], warnings: [] };
 const ec = (p: Partial<EditorConfigInfo>): EditorConfigInfo => ({ ...none, ...p });
@@ -78,6 +78,25 @@ describe("saveChanges: insert_final_newline", () => {
   });
 });
 
+describe("saveChanges: long runs of whitespace", () => {
+  it("takes linear time for a long run of spaces or tabs in the middle of a line", () => {
+    // A pattern such as /[ \t]+$/ needs seconds here; a scan from the end of the line does not.
+    const lines = ["x" + " ".repeat(200_000) + "y  ", "\t".repeat(200_000) + "z\t", " ".repeat(200_000), "a" + " \t".repeat(100_000) + "b"];
+    const text = lines.join("\n");
+    const started = performance.now();
+    const out = save(text, { trimTrailingWhitespace: true, insertFinalNewline: true });
+    const ms = performance.now() - started;
+    expect(ms).toBeLessThan(200);
+    expect(out.split("\n")).toEqual(["x" + " ".repeat(200_000) + "y", "\t".repeat(200_000) + "z", "", "a" + " \t".repeat(100_000) + "b", ""]);
+  });
+  it("also for many long lines", () => {
+    const text = Array.from({ length: 300 }, () => "k" + " ".repeat(5_000) + "v ").join("\n");
+    const started = performance.now();
+    save(text, { trimTrailingWhitespace: true });
+    expect(performance.now() - started).toBeLessThan(200);
+  });
+});
+
 describe("saveChanges: both rules together", () => {
   it("trims the last line and still adds the line break once", () => {
     expect(save("a  \nb \t", { trimTrailingWhitespace: true, insertFinalNewline: true })).toBe("a\nb\n");
@@ -89,5 +108,48 @@ describe("saveChanges: both rules together", () => {
     const out = save(text, { trimTrailingWhitespace: true, insertFinalNewline: true });
     expect(out.endsWith("line 49999\n")).toBe(true);
     expect(out.split("\n").every((l) => l === l.trimEnd())).toBe(true);
+  });
+});
+
+describe("adoptable: what a config may take from an existing file without changing it", () => {
+  const cur = { eol: "LF" as const, encoding: "UTF-8" };
+  it("an empty file takes any encoding, a file without a line break any line ending", () => {
+    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-16 LE" }), cur, shapeOf(""))).toEqual({ eol: "CRLF", encoding: "UTF-16 LE" });
+    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-16 LE" }), cur, shapeOf("one line"))).toEqual({ eol: "CRLF", encoding: null });
+  });
+  it("a file with several lines keeps its line ending and encoding", () => {
+    expect(adoptable(ec({ eol: "CRLF", charset: "UTF-8 BOM" }), cur, shapeOf("a\nb\n"))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ eol: "LF", charset: "UTF-8" }), cur, shapeOf("a\nb\n"))).toEqual({ eol: null, encoding: null });
+  });
+  it("plain ASCII is the same bytes in UTF-8 and ISO-8859-1, but a BOM or UTF-16 is a change", () => {
+    expect(adoptable(ec({ charset: "ISO-8859-1" }), cur, shapeOf("plain\ntext\n"))).toEqual({ eol: null, encoding: "ISO-8859-1" });
+    expect(adoptable(ec({ charset: "ISO-8859-1" }), cur, shapeOf("caf\u00e9\n"))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ charset: "UTF-8 BOM" }), cur, shapeOf("plain\n"))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(ec({ charset: "UTF-8" }), { eol: "LF", encoding: "UTF-8 BOM" }, shapeOf("plain\n"))).toEqual({ eol: null, encoding: null });
+  });
+  it("nothing without a config", () => {
+    expect(adoptable(null, cur, shapeOf(""))).toEqual({ eol: null, encoding: null });
+    expect(adoptable(none, cur, shapeOf(""))).toEqual({ eol: null, encoding: null });
+  });
+  it("shapeOf", () => {
+    expect(shapeOf("").empty).toBe(true);
+    expect(shapeOf("a\r").singleLine).toBe(false);
+    expect(shapeOf("abc").singleLine).toBe(true);
+    expect(shapeOf("abc").ascii()).toBe(true);
+    expect(shapeOf("\u00e5").ascii()).toBe(false);
+  });
+});
+
+describe("pendingConversion", () => {
+  const cur = { eol: "LF" as const, encoding: "UTF-8" };
+  it("names what the config asks for and the file does not have", () => {
+    expect(pendingConversion(ec({ eol: "CRLF", charset: "UTF-8 BOM" }), cur)).toEqual({ eol: { want: "CRLF", have: "LF" }, charset: { want: "UTF-8 BOM", have: "UTF-8" } });
+    expect(pendingConversion(ec({ eol: "CRLF" }), cur)).toEqual({ eol: { want: "CRLF", have: "LF" }, charset: null });
+    expect(pendingConversion(ec({ charset: "UTF-8 BOM" }), cur)).toEqual({ eol: null, charset: { want: "UTF-8 BOM", have: "UTF-8" } });
+  });
+  it("is null when the tab has what is asked for, or nothing is asked", () => {
+    expect(pendingConversion(ec({ eol: "LF", charset: "UTF-8" }), cur)).toBeNull();
+    expect(pendingConversion(none, cur)).toBeNull();
+    expect(pendingConversion(null, cur)).toBeNull();
   });
 });

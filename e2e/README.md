@@ -20,9 +20,10 @@ images are not requested before "Show images", local images go through the backe
 ## EditorConfig
 
 `editorconfig.spec.ts` uses the same real front end and stand-in backend with a `.editorconfig` that sets two-space indentation,
-CRLF line endings, trimming and a final newline. It checks the indentation and line ending the file opens with, the **EditorConfig**
-label in the status bar, that a save writes the trimmed text with a final newline and that the editor shows the same text, and
-that the switch in the settings turns it all off and on again.
+CRLF line endings, trimming and a final newline for a file that has LF. It checks the indentation the file opens with and that its
+line ending is left alone, the **EditorConfig** label and the **Convert to EditorConfig** button in the status bar (the conversion
+happens only when it is clicked), that a save writes the trimmed text with a final newline and that the editor shows the same text,
+and that the switch in the settings turns it all off and on again.
 
 ## Run it
 

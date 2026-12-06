@@ -84,17 +84,6 @@ pub fn regular_file_metadata(path: &Path) -> Result<std::fs::Metadata> {
 
 /// Reads `path`. `default_eol` is used when the file has no line break at all.
 pub fn read(path: &Path, default_eol: Eol) -> Result<OpenedFile> {
-    read_with_charset(path, default_eol, None)
-}
-
-/// Like [`read`], with the encoding a `.editorconfig` declares for the file. The declared encoding is only taken when
-/// it reads the very same text as the detected one (a BOM or no BOM, ASCII text called Latin-1): it can change how the
-/// file is written back, never what it says. A declaration that would turn the text into something else is ignored.
-pub fn read_with_charset(
-    path: &Path,
-    default_eol: Eol,
-    declared: Option<TextEncoding>,
-) -> Result<OpenedFile> {
     let meta = regular_file_metadata(path)?;
     check_editable_size(path, meta.len())?;
     let bytes = std::fs::read(path)?;
@@ -105,21 +94,10 @@ pub fn read_with_charset(
         )));
     }
     let d = encoding::decode(&bytes);
-    let enc = match declared {
-        Some(want) if want != d.encoding && !d.lossy => {
-            let (text, lossy) = encoding::decode_as(&bytes, want);
-            if !lossy && text == d.text {
-                want
-            } else {
-                d.encoding
-            }
-        }
-        _ => d.encoding,
-    };
     Ok(OpenedFile {
         path: path.to_string_lossy().into_owned(),
         text: d.text,
-        encoding: enc,
+        encoding: d.encoding,
         eol: d.eol.unwrap_or(default_eol),
         lossy: d.lossy,
         mtime_ms: mtime_ms(path).unwrap_or(0),
@@ -355,58 +333,6 @@ mod tests {
         assert_eq!(o.encoding, TextEncoding::Utf16Le);
         assert_eq!(o.eol, Eol::Crlf);
         assert!(o.mtime_ms > 0);
-    }
-
-    fn read_declared(bytes: &[u8], declared: TextEncoding) -> OpenedFile {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("a.txt");
-        std::fs::write(&p, bytes).unwrap();
-        read_with_charset(&p, Eol::Lf, Some(declared)).unwrap()
-    }
-
-    #[test]
-    fn a_declared_charset_that_reads_the_same_text_is_taken() {
-        // BOM or no BOM: the text is the same, only the way it is written back changes.
-        let with_bom = read_declared(b"\xEF\xBB\xBFhi\n", TextEncoding::Utf8);
-        assert_eq!(with_bom.encoding, TextEncoding::Utf8);
-        assert_eq!(with_bom.text, "hi\n");
-        let without = read_declared(b"hi\n", TextEncoding::Utf8Bom);
-        assert_eq!(without.encoding, TextEncoding::Utf8Bom);
-        assert_eq!(without.text, "hi\n");
-        // ASCII text can be called Latin-1.
-        let ascii = read_declared(b"plain\n", TextEncoding::Windows1252);
-        assert_eq!(ascii.encoding, TextEncoding::Windows1252);
-        // An empty file takes whatever is declared.
-        assert_eq!(
-            read_declared(b"", TextEncoding::Utf16Le).encoding,
-            TextEncoding::Utf16Le
-        );
-    }
-
-    #[test]
-    fn a_declared_charset_that_would_change_the_text_is_ignored() {
-        let utf8 = "caf\u{e9} \u{263a}\n".as_bytes();
-        let o = read_declared(utf8, TextEncoding::Windows1252);
-        assert_eq!(o.encoding, TextEncoding::Utf8);
-        assert_eq!(o.text, "caf\u{e9} \u{263a}\n");
-        let o = read_declared(utf8, TextEncoding::Utf16Be);
-        assert_eq!(o.encoding, TextEncoding::Utf8);
-        assert_eq!(o.text, "caf\u{e9} \u{263a}\n");
-        // A Latin-1 file declared as UTF-8: the bytes are not UTF-8, so the text would be damaged.
-        let o = read_declared(b"caf\xE9\n", TextEncoding::Utf8);
-        assert_eq!(o.encoding, TextEncoding::Windows1252);
-        assert_eq!(o.text, "caf\u{e9}\n");
-        assert!(!o.lossy);
-    }
-
-    #[test]
-    fn reading_without_a_declaration_is_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let p = dir.path().join("a.txt");
-        std::fs::write(&p, b"\xEF\xBB\xBFhi").unwrap();
-        let o = read(&p, Eol::Lf).unwrap();
-        assert_eq!(o.encoding, TextEncoding::Utf8Bom);
-        assert!(o.editorconfig.is_none());
     }
 
     #[test]

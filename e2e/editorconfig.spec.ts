@@ -54,8 +54,9 @@ function tauriStub({ files, config, nothing }: { files: Record<string, string>; 
     open_file: (a) => {
       const text = files[a.path as string];
       if (text === undefined) throw "not found";
-      const info = a.editorconfig ? (infoFor(a.path as string) as { eol: string | null }) : undefined;
-      return { path: a.path, text, encoding: "UTF-8", eol: info?.eol ?? "LF", lossy: false, mtimeMs: 1, size: text.length, ...(info ? { editorconfig: info } : {}) };
+      // The backend reports the line ending the file has, whatever the config says.
+      const info = a.editorconfig ? infoFor(a.path as string) : undefined;
+      return { path: a.path, text, encoding: "UTF-8", eol: "LF", lossy: false, mtimeMs: 1, size: text.length, ...(info ? { editorconfig: info } : {}) };
     },
     editorconfig_for: (a) => infoFor(a.path as string),
     save_file: () => ({ mtimeMs: 2, lossy: false }),
@@ -123,23 +124,45 @@ test.describe.configure({ mode: "serial" });
 const calls = (page: Page, cmd: string) => page.evaluate((c) => (window as unknown as { __nn: { calls: { cmd: string; args: Record<string, unknown> }[] } }).__nn.calls.filter((x) => x.cmd === c).map((x) => x.args), cmd);
 const mod = async (page: Page) => ((await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.userAgent))) ? "Meta" : "Control");
 const pill = (page: Page) => page.locator("#statusbar .status-item.editorconfig");
+const convert = (page: Page) => page.locator("#statusbar .status-item.editorconfig-convert");
 const status = (page: Page, cls: string) => page.locator(`#statusbar .status-item.${cls}`);
 
-test("a file takes its indentation and line ending from the config, and the status bar says so", async ({ page, app }) => {
+test("a file takes its indentation from the config but keeps its line ending, and the status bar says so", async ({ page, app }) => {
   void app;
   await expect(pill(page)).toBeVisible();
   await expect(pill(page)).toHaveText("EditorConfig");
   await expect(pill(page)).toHaveAttribute("title", /\/work\/proj\/\.editorconfig/);
   await expect(status(page, "indent")).toHaveText("Spaces: 2");
-  await expect(status(page, "eol")).toHaveText("CRLF");
+  // The config asks for CRLF, the file has LF: it is left alone and the user is offered the conversion.
+  await expect(status(page, "eol")).toHaveText("LF");
+  await expect(convert(page)).toBeVisible();
+  await expect(convert(page)).toHaveText("Convert to EditorConfig: CRLF");
+  await expect(page.locator(".toast", { hasText: "CRLF" })).toBeVisible();
   // The backend was asked to read the config together with the file.
   expect((await calls(page, "open_file")).map((a) => [a.path, a.editorconfig])).toEqual([["/work/proj/main.py", true]]);
   // A file the config says nothing about has no pill.
   await page.locator('.tab[title="/work/proj/plain.txt"]').click();
   await expect(page.locator(".cm-content")).toContainText("no config here");
   await expect(pill(page)).toBeHidden();
+  await expect(convert(page)).toBeHidden();
   await page.locator('.tab[title="/work/proj/main.py"]').click();
   await expect(pill(page)).toBeVisible();
+  await expect(convert(page)).toBeVisible();
+});
+
+test("the status bar button converts the file, and only then the next save writes the config's line ending", async ({ page, app }) => {
+  void app;
+  const tab = page.locator('.tab[title="/work/proj/main.py"]');
+  await expect(tab).not.toHaveClass(/dirty/);
+  await convert(page).click();
+  await expect(tab).toHaveClass(/dirty/);
+  await expect(status(page, "eol")).toHaveText("CRLF");
+  await expect(convert(page)).toBeHidden();
+  const m = await mod(page);
+  await page.locator(".cm-content").click();
+  await page.keyboard.press(`${m}+s`);
+  await expect.poll(async () => (await calls(page, "save_file")).length).toBe(1);
+  expect((await calls(page, "save_file"))[0].eol).toBe("CRLF");
 });
 
 test("a save writes the text without trailing whitespace and with a final newline, and the editor shows the same text", async ({ page, app }) => {
@@ -157,7 +180,8 @@ test("a save writes the text without trailing whitespace and with a final newlin
   const [save] = await calls(page, "save_file");
   expect(save.path).toBe("/work/proj/main.py");
   expect(save.text).toBe("def f():\n    return 1\n");
-  expect(save.eol).toBe("CRLF");
+  // Not converted: the file had LF, and nobody asked for the conversion.
+  expect(save.eol).toBe("LF");
   await expect(page.locator(".cm-line")).toHaveCount(3);
   expect(await page.locator(".cm-content").evaluate((e) => e.textContent)).toBe("def f():    return 1");
 });

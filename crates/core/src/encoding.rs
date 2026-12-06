@@ -13,6 +13,9 @@ pub enum TextEncoding {
     Utf8Bom,
     Utf16Le,
     Utf16Be,
+    /// ISO-8859-1: every byte is the Unicode character with the same number. (`encoding_rs` has none of its own: the
+    /// web calls this label Windows-1252, which puts other characters in 0x80 to 0x9F.)
+    Latin1,
     /// A legacy code page: ISO-8859-x, Windows-125x, KOI8, Shift_JIS, EUC-KR, GBK, Big5 and so on.
     Legacy(&'static Encoding),
 }
@@ -28,6 +31,7 @@ impl TextEncoding {
             TextEncoding::Utf8Bom => "UTF-8 BOM",
             TextEncoding::Utf16Le => "UTF-16 LE",
             TextEncoding::Utf16Be => "UTF-16 BE",
+            TextEncoding::Latin1 => "ISO-8859-1",
             TextEncoding::Legacy(e) => legacy_label(e),
         }
     }
@@ -40,6 +44,7 @@ impl TextEncoding {
             TextEncoding::Utf8Bom,
             TextEncoding::Utf16Le,
             TextEncoding::Utf16Be,
+            TextEncoding::Latin1,
         ] {
             if e.label().eq_ignore_ascii_case(l) {
                 return Some(e);
@@ -54,6 +59,7 @@ impl TextEncoding {
     pub fn group(self) -> &'static str {
         match self {
             TextEncoding::Legacy(e) => legacy_group(e),
+            TextEncoding::Latin1 => "Western European",
             _ => "Unicode",
         }
     }
@@ -158,6 +164,8 @@ pub fn all() -> Vec<TextEncoding> {
         TextEncoding::Utf16Be,
     ];
     v.extend(SUPPORTED.iter().map(|e| TextEncoding::Legacy(e)));
+    // Next to Windows-1252, the first of the legacy code pages.
+    v.insert(5, TextEncoding::Latin1);
     v
 }
 
@@ -292,6 +300,7 @@ pub fn decode_as(bytes: &[u8], enc: TextEncoding) -> (String, bool) {
             let body = bytes.strip_prefix(BOM_UTF16_BE).unwrap_or(bytes);
             decode_utf16(body, u16::from_be_bytes)
         }
+        TextEncoding::Latin1 => (bytes.iter().map(|b| char::from(*b)).collect(), false),
         TextEncoding::Legacy(e) => {
             // The user (or the detector) chose this encoding; a stray BOM must not override it.
             let (s, had_errors) = e.decode_without_bom_handling(bytes);
@@ -347,8 +356,24 @@ pub fn encode(text: &str, enc: TextEncoding) -> Encoded {
         }
         TextEncoding::Utf16Le => encode_utf16(text, BOM_UTF16_LE, u16::to_le_bytes),
         TextEncoding::Utf16Be => encode_utf16(text, BOM_UTF16_BE, u16::to_be_bytes),
+        TextEncoding::Latin1 => encode_latin1(text),
         TextEncoding::Legacy(e) => encode_legacy(text, e),
     }
+}
+
+/// ISO-8859-1: characters up to U+00FF are their own byte; anything else becomes `?` and sets `lossy`.
+fn encode_latin1(text: &str) -> Encoded {
+    let mut lossy = false;
+    let bytes = text
+        .chars()
+        .map(|c| {
+            u8::try_from(u32::from(c)).unwrap_or_else(|_| {
+                lossy = true;
+                b'?'
+            })
+        })
+        .collect();
+    Encoded { bytes, lossy }
 }
 
 /// Encodes with a legacy code page; characters it cannot represent become `?` and set `lossy`.
@@ -590,6 +615,46 @@ mod tests {
         let e = encode(&long, TextEncoding::Windows1252);
         assert!(e.lossy);
         assert_eq!(e.bytes.len(), 10000);
+    }
+
+    #[test]
+    fn latin1_is_real_iso_8859_1() {
+        // Every byte is the character with the same number, including 0x80 to 0x9F (controls, not the euro sign).
+        let all: Vec<u8> = (0..=255).collect();
+        let (text, lossy) = decode_as(&all, TextEncoding::Latin1);
+        assert!(!lossy);
+        assert_eq!(text.chars().count(), 256);
+        assert_eq!(text.chars().nth(0x80), Some('\u{80}'));
+        assert_eq!(text.chars().nth(0xE9), Some('\u{e9}'));
+        assert_eq!(encode(&text, TextEncoding::Latin1).bytes, all);
+        // The euro sign and curly quotes have no place in it.
+        let e = encode("5 \u{20ac} \u{201c}x\u{201d}", TextEncoding::Latin1);
+        assert!(e.lossy);
+        assert_eq!(e.bytes, b"5 ? ?x?");
+        // It is not Windows-1252.
+        assert_ne!(TextEncoding::Latin1, TextEncoding::Windows1252);
+        assert_eq!(encode("\u{e9}", TextEncoding::Windows1252).bytes, b"\xE9");
+        assert_eq!(encode("\u{20ac}", TextEncoding::Windows1252).bytes, b"\x80");
+        assert_eq!(
+            TextEncoding::from_label("ISO-8859-1"),
+            Some(TextEncoding::Latin1)
+        );
+        assert_eq!(
+            TextEncoding::from_label("iso-8859-1"),
+            Some(TextEncoding::Latin1)
+        );
+        assert_eq!(TextEncoding::Latin1.label(), "ISO-8859-1");
+        assert_eq!(TextEncoding::Latin1.group(), "Western European");
+        assert!(all_listed().contains(&TextEncoding::Latin1));
+        let j = serde_json::to_string(&TextEncoding::Latin1).unwrap();
+        assert_eq!(
+            serde_json::from_str::<TextEncoding>(&j).unwrap(),
+            TextEncoding::Latin1
+        );
+    }
+
+    fn all_listed() -> Vec<TextEncoding> {
+        all()
     }
 
     #[test]

@@ -64,9 +64,9 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 // ---- files ---------------------------------------------------------------
 
-/// With `editorconfig`, the `.editorconfig` files that apply to the file are read as well (read only): their
-/// `end_of_line` and `charset` decide the line ending and encoding the file is shown with, and what they say is
-/// returned in the result for the indentation and the status bar.
+/// With `editorconfig`, the `.editorconfig` files that apply to the file are read as well (read only) and what they say
+/// is returned in the result. The line ending and encoding in the result are always the ones the file has: the front end
+/// decides what to do when the config asks for others, and never converts an existing file without the user.
 #[tauri::command]
 async fn open_file(
     gate: State<'_, DocGate>,
@@ -77,18 +77,8 @@ async fn open_file(
     let ec = editorconfig
         .unwrap_or(false)
         .then(|| nimble_core::editorconfig::resolve(Path::new(&path)));
-    let mut f = fileio::read_with_charset(
-        Path::new(&path),
-        default_eol,
-        ec.as_ref().and_then(|r| r.charset),
-    )
-    .map_err(err)?;
-    if let Some(r) = ec {
-        if let Some(eol) = r.eol {
-            f.eol = eol;
-        }
-        f.editorconfig = Some(r);
-    }
+    let mut f = fileio::read(Path::new(&path), default_eol).map_err(err)?;
+    f.editorconfig = ec;
     register_doc(&gate, &path, &f.path);
     Ok(f)
 }

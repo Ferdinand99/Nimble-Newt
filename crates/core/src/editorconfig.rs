@@ -11,9 +11,11 @@
 use crate::encoding::TextEncoding;
 use crate::eol::Eol;
 use ec4rs::property as prop;
-use ec4rs::{ConfigFile, ParseError, Properties, PropertiesSource};
+use ec4rs::{ConfigParser, ParseError, Properties, PropertiesSource, PropertyKey, PropertyValue};
 use serde::Serialize;
-use std::path::Path;
+use std::fs::File;
+use std::io::{BufReader, Read, Take};
+use std::path::{Path, PathBuf};
 
 /// The editor never needs a configuration file bigger than this; a larger one is ignored (a runaway or hostile file).
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
@@ -63,7 +65,7 @@ pub fn resolve(path: &Path) -> Resolved {
     let target = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
 
     // Nearest first while walking up; applied farthest first so that nearer files win.
-    let mut found: Vec<ConfigFile> = Vec::new();
+    let mut found: Vec<Found> = Vec::new();
     for dir in target.ancestors().skip(1) {
         let candidate = dir.join(FILE_NAME);
         match usable(&candidate) {
@@ -74,15 +76,15 @@ pub fn resolve(path: &Path) -> Resolved {
                 continue;
             }
         }
-        match ConfigFile::open(&candidate) {
+        match open_config(&candidate) {
             Ok(file) => {
-                let root = file.reader.is_root;
+                let root = file.parser.is_root;
                 found.push(file);
                 if root {
                     break;
                 }
             }
-            Err(e) => out.warnings.push(describe(&candidate, None, &e)),
+            Err(w) => out.warnings.push(w),
         }
     }
 
@@ -91,13 +93,21 @@ pub fn resolve(path: &Path) -> Resolved {
     for mut file in found.into_iter().rev() {
         // Apply to a copy: a file with an error halfway is ignored as a whole, not half used.
         let mut next = props.clone();
-        match (&mut file).apply_to(&mut next, &target) {
+        // A section's pattern is matched against the path of the file relative to the folder of its `.editorconfig`.
+        let relative = file
+            .path
+            .parent()
+            .and_then(|dir| target.strip_prefix(dir).ok())
+            .unwrap_or(&target)
+            .to_path_buf();
+        match (&mut file.parser).apply_to(&mut next, &relative) {
             Ok(()) => {
                 props = next;
                 used.push(file.path.to_string_lossy().into_owned());
             }
-            Err(ec4rs::Error::InFile(p, line, e)) => {
-                out.warnings.push(describe(&p, Some(line), &e))
+            Err(ec4rs::Error::Parse(e)) => {
+                out.warnings
+                    .push(describe(&file.path, Some(file.parser.line_no()), &e));
             }
             Err(e) => out.warnings.push(format!("{}: {e}", file.path.display())),
         }
@@ -105,9 +115,47 @@ pub fn resolve(path: &Path) -> Resolved {
     used.reverse();
     out.files = used;
 
+    warn_about_unusable_values(&props, &mut out);
     props.use_fallbacks();
     read_properties(&props, &mut out);
     out
+}
+
+/// An open `.editorconfig` with its preamble read. The reader stops after [`MAX_CONFIG_BYTES`], whatever the file does
+/// after it was checked.
+struct Found {
+    path: PathBuf,
+    parser: ConfigParser<BufReader<Take<File>>>,
+}
+
+/// Opens one config file and checks the handle that was opened, not the name: the type and size are the ones of the
+/// file that is read, even if the name was swapped after [`usable`] looked at it.
+fn open_config(path: &Path) -> Result<Found, String> {
+    let file = File::open(path).map_err(|e| format!("{}: cannot be read ({e})", path.display()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("{}: cannot be read ({e})", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!(
+            "{}: ignored, it is not a regular file",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_CONFIG_BYTES {
+        return Err(format!(
+            "{}: ignored, the file is larger than {} KB",
+            path.display(),
+            MAX_CONFIG_BYTES / 1024
+        ));
+    }
+    let reader = file.take(MAX_CONFIG_BYTES);
+    match ConfigParser::new_buffered_with_path(reader, Some(path)) {
+        Ok(parser) => Ok(Found {
+            path: path.to_path_buf(),
+            parser,
+        }),
+        Err(e) => Err(describe(path, None, &e)),
+    }
 }
 
 /// `Ok(true)` when the candidate is a regular file of a sensible size, `Ok(false)` when there is no file, and a
@@ -140,6 +188,35 @@ fn describe(path: &Path, line: Option<usize>, e: &ParseError) -> String {
         Some(n) => format!("{}:{n}: ignored, the file {what}", path.display()),
         None => format!("{}: ignored, the file {what}", path.display()),
     }
+}
+
+/// A known property with a value that cannot be used is dropped by the parser. Says so, once per property, so that a
+/// setting that does not apply is not a mystery. Looked at before the fallbacks copy a value from one size to the other.
+fn warn_about_unusable_values(props: &Properties, out: &mut Resolved) {
+    fn check<K: PropertyKey + PropertyValue>(props: &Properties, name: &str, out: &mut Resolved) {
+        let raw = props.get_raw::<K>().filter_unset();
+        let Some(value) = raw.into_option() else {
+            return;
+        };
+        if raw.parse::<K>().is_ok() {
+            return;
+        }
+        let hint = if value.contains('#') || value.contains(';') {
+            " (a comment after a value is part of the value in EditorConfig, put it on a line of its own)"
+        } else {
+            ""
+        };
+        out.warnings.push(format!(
+            "{name} = {value} is ignored, it is not a valid value{hint}"
+        ));
+    }
+    check::<prop::IndentStyle>(props, "indent_style", out);
+    check::<prop::IndentSize>(props, "indent_size", out);
+    check::<prop::TabWidth>(props, "tab_width", out);
+    check::<prop::EndOfLine>(props, "end_of_line", out);
+    check::<prop::Charset>(props, "charset", out);
+    check::<prop::TrimTrailingWs>(props, "trim_trailing_whitespace", out);
+    check::<prop::FinalNewline>(props, "insert_final_newline", out);
 }
 
 fn read_properties(props: &Properties, out: &mut Resolved) {
@@ -176,8 +253,7 @@ fn read_properties(props: &Properties, out: &mut Resolved) {
         prop::Charset::Utf8Bom => TextEncoding::Utf8Bom,
         prop::Charset::Utf16Le => TextEncoding::Utf16Le,
         prop::Charset::Utf16Be => TextEncoding::Utf16Be,
-        // ISO-8859-1 is read as Windows-1252, the way the web does: the two agree except for 0x80 to 0x9F.
-        prop::Charset::Latin1 => TextEncoding::Windows1252,
+        prop::Charset::Latin1 => TextEncoding::Latin1,
     });
     out.trim_trailing_whitespace = props
         .get::<prop::TrimTrailingWs>()
@@ -426,7 +502,8 @@ mod tests {
             "root = true\n[a.*]\ncharset = latin1\n[b.*]\ncharset = utf-16le\n[c.*]\ncharset = utf-16be\n[d.*]\ncharset = nonsense\n",
         );
         let c = |p: &str| resolve(&d.path().join(p)).charset;
-        assert_eq!(c("a.x"), Some(TextEncoding::Windows1252));
+        // Real ISO-8859-1, not the Windows code page the web calls by that name.
+        assert_eq!(c("a.x"), Some(TextEncoding::Latin1));
         assert_eq!(c("b.x"), Some(TextEncoding::Utf16Le));
         assert_eq!(c("c.x"), Some(TextEncoding::Utf16Be));
         assert_eq!(c("d.x"), None);
@@ -504,7 +581,140 @@ mod tests {
         assert_eq!(r.indent_style, Some(IndentStyle::Space));
         // A value with trailing text is not a number; the other lines still count.
         assert_eq!(r.indent_size, None);
-        assert!(r.warnings.is_empty());
+        // ...and the user is told why the setting does not apply.
+        assert_eq!(r.warnings.len(), 1, "{:?}", r.warnings);
+        assert!(
+            r.warnings[0].contains("indent_size = 2 # trailing words"),
+            "{:?}",
+            r.warnings
+        );
+        assert!(r.warnings[0].contains("comment"), "{:?}", r.warnings);
+    }
+
+    #[test]
+    fn a_known_property_with_a_value_that_cannot_be_used_gives_one_warning_each() {
+        let d = tmp();
+        write(
+            d.path(),
+            ".editorconfig",
+            "root = true\n[*]\nindent_style = tabs\nindent_size = lots\nend_of_line = windows\ncharset = utf-32\ntrim_trailing_whitespace = yes please\ninsert_final_newline = maybe\ntab_width = 4 ; four\nmax_line_length = 80\nunknown_thing = whatever\n",
+        );
+        let r = resolve(&d.path().join("f.txt"));
+        assert!(!r.is_active());
+        for name in [
+            "indent_style",
+            "indent_size",
+            "end_of_line",
+            "charset",
+            "trim_trailing_whitespace",
+            "insert_final_newline",
+            "tab_width",
+        ] {
+            let n = r
+                .warnings
+                .iter()
+                .filter(|w| w.starts_with(&format!("{name} = ")))
+                .count();
+            assert_eq!(n, 1, "{name}: {:?}", r.warnings);
+        }
+        // Unknown properties are not the editor's business, and `unset` is a valid value.
+        assert_eq!(r.warnings.len(), 7, "{:?}", r.warnings);
+        write(
+            d.path(),
+            "u/.editorconfig",
+            "root = true\n[*]\nindent_style = unset\nindent_size = unset\n",
+        );
+        assert!(resolve(&d.path().join("u/f.txt")).warnings.is_empty());
+    }
+
+    #[test]
+    fn numeric_ranges_in_section_names() {
+        let d = tmp();
+        write(
+            d.path(),
+            ".editorconfig",
+            "root = true\n[file{1..3}.txt]\nindent_size = 2\n[rev{3..1}.txt]\nindent_size = 3\n[neg{-2..0}.txt]\nindent_size = 4\n[one{5..5}.txt]\nindent_size = 5\n",
+        );
+        let size = |p: &str| resolve(&d.path().join(p)).indent_size;
+        assert_eq!(size("file1.txt"), Some(2));
+        assert_eq!(size("file3.txt"), Some(2));
+        assert_eq!(size("file4.txt"), None);
+        assert_eq!(size("file0.txt"), None);
+        assert_eq!(size("file01.txt"), None);
+        // Reversed bounds mean the same range.
+        assert_eq!(size("rev1.txt"), Some(3));
+        assert_eq!(size("rev2.txt"), Some(3));
+        assert_eq!(size("rev3.txt"), Some(3));
+        assert_eq!(size("rev4.txt"), None);
+        assert_eq!(size("neg-1.txt"), Some(4));
+        assert_eq!(size("neg0.txt"), Some(4));
+        assert_eq!(size("one5.txt"), Some(5));
+    }
+
+    #[test]
+    fn section_names_match_case_sensitively_on_every_system() {
+        let d = tmp();
+        write(
+            d.path(),
+            ".editorconfig",
+            "root = true\n[Makefile]\nindent_style = tab\n[*.PY]\nindent_size = 2\n",
+        );
+        assert_eq!(
+            resolve(&d.path().join("Makefile")).indent_style,
+            Some(IndentStyle::Tab)
+        );
+        assert_eq!(resolve(&d.path().join("makefile")).indent_style, None);
+        assert_eq!(resolve(&d.path().join("a.PY")).indent_size, Some(2));
+        assert_eq!(resolve(&d.path().join("a.py")).indent_size, None);
+    }
+
+    #[test]
+    fn the_handle_that_is_opened_is_the_one_that_is_checked() {
+        let d = tmp();
+        let big = write(
+            d.path(),
+            "big/.editorconfig",
+            &"# padding\n".repeat(120_000),
+        );
+        let err = open_config(&big)
+            .err()
+            .expect("a file over the limit is refused");
+        assert!(err.contains("larger"), "{err}");
+        let dir = d.path().join("dir/.editorconfig");
+        fs::create_dir_all(&dir).unwrap();
+        let err = open_config(&dir).err().expect("a folder is refused");
+        assert!(
+            err.contains("not a regular file") || err.contains("cannot be read"),
+            "{err}"
+        );
+        let ok = write(
+            d.path(),
+            "ok/.editorconfig",
+            "root = true\n[*]\nindent_size = 2\n",
+        );
+        assert!(open_config(&ok).unwrap().parser.is_root);
+        assert!(open_config(&d.path().join("missing/.editorconfig")).is_err());
+    }
+
+    #[test]
+    fn a_config_that_keeps_going_after_the_limit_is_read_only_up_to_it() {
+        // A file of one single line, longer than the limit, is cut at the limit instead of being read whole.
+        let d = tmp();
+        let p = d.path().join(".editorconfig");
+        let mut f = File::create(&p).unwrap();
+        use std::io::Write;
+        f.write_all(b"root = true\n[*]\nindent_size = 2\n#")
+            .unwrap();
+        f.write_all(&vec![b'x'; 3 * 1024 * 1024]).unwrap();
+        drop(f);
+        // The size check refuses it before anything is read; reading through `Take` would stop at the limit anyway.
+        assert!(usable(&p).is_err());
+        let limited = File::open(&p).unwrap().take(MAX_CONFIG_BYTES);
+        let mut n = 0u64;
+        std::io::copy(&mut BufReader::new(limited), &mut std::io::sink())
+            .map(|c| n = c)
+            .unwrap();
+        assert_eq!(n, MAX_CONFIG_BYTES);
     }
 
     #[test]
