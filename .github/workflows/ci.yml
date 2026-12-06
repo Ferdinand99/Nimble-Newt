@@ -159,7 +159,8 @@ jobs:
       # store and atomic file writes. Only the core crate is built for it.
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
-        run: cargo test -p nimble-core -- mdassets extensions:: session:: fileio::
+        run: |
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio::
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
