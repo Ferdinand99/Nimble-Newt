@@ -26,10 +26,16 @@ import { commandAvailable } from "../lib/availability";
 import { allowedInReadView, effectiveMdView } from "../lib/mdView";
 import * as macros from "./macros";
 import { checkForUpdates } from "./updater";
+import { closeSplit, focusOtherSide, moveToOtherSide, showTwoTabs, toggleSplit } from "./split";
 import { workspace } from "./workspace";
 import { LANGUAGES } from "../lib/languages";
 
 const view = (): EditorView => workspace.focusedView();
+const history = (cmd: (v: EditorView) => boolean) => (): boolean => {
+  const ok = workspace.runHistory(cmd);
+  workspace.focus();
+  return ok;
+};
 const cm = (cmd: (v: EditorView) => boolean) => (): boolean => {
   const ok = cmd(view());
   workspace.focus();
@@ -143,8 +149,9 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "file.close": () => void (active() && workspace.close(active()!.id)),
   "file.closeOthers": () => void (active() && workspace.closeOthers(active()!.id)),
   "file.reopenClosed": () => workspace.reopenClosed(),
-  "edit.undo": cm(undo),
-  "edit.redo": cm(redo),
+  // With two views of one tab the text and its history are in the first editor, whichever view has the focus.
+  "edit.undo": history(undo),
+  "edit.redo": history(redo),
   "edit.selectAll": cm(selectAll),
   "edit.find": () => {
     const lv = workspace.largeViewer();
@@ -179,10 +186,12 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "view.zoomReset": () => zoom(null),
   "view.folder": () => toggleFolder(),
   "file.openFolder": () => openFolder(),
-  "view.split": () => import("./split").then((m) => m.toggleSplit("right")),
-  "view.splitBelow": () => import("./split").then((m) => m.toggleSplit("below")),
-  "view.splitTabs": () => import("./compare").then((m) => m.showTabsSideBySide()),
-  "view.splitClose": () => import("./split").then((m) => m.closeSplit()),
+  "view.split": () => toggleSplit("right"),
+  "view.splitBelow": () => toggleSplit("below"),
+  "view.splitTabs": () => showTwoTabs(),
+  "view.splitClose": () => closeSplit(),
+  "view.focusOtherSide": () => focusOtherSide(),
+  "view.moveToOtherSide": () => moveToOtherSide(),
   "view.outline": () => togglePanel("outline"),
   "view.nextTab": () => workspace.nextTab(1),
   "view.prevTab": () => workspace.nextTab(-1),

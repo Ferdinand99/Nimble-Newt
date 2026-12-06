@@ -11,7 +11,7 @@ class BookmarkMarker extends GutterMarker {
 }
 const marker = new BookmarkMarker();
 
-const toggleEffect = StateEffect.define<number>(); // line start position
+const toggleEffect = StateEffect.define<number>({ map: (pos, changes) => changes.mapPos(pos) }); // a position in the line to toggle
 const setEffect = StateEffect.define<number[]>(); // 1-based line numbers
 const clearEffect = StateEffect.define<null>();
 
@@ -20,6 +20,11 @@ function buildFromLines(state: EditorState, lines: number[]): RangeSet<BookmarkM
   const sorted = [...new Set(lines)].filter((n) => n >= 1 && n <= state.doc.lines).sort((a, c) => a - c);
   for (const n of sorted) b.add(state.doc.line(n).from, state.doc.line(n).from, marker);
   return b.finish();
+}
+
+/** The bookmark changes in a transaction. A tab shown in two views keeps its bookmarks in one of them, so these are passed on. */
+export function bookmarkEffects(tr: { effects: readonly StateEffect<unknown>[] }): StateEffect<unknown>[] {
+  return tr.effects.filter((e) => e.is(toggleEffect) || e.is(setEffect) || e.is(clearEffect));
 }
 
 export const bookmarkField = StateField.define<RangeSet<BookmarkMarker>>({

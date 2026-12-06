@@ -1,5 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { EditorConfigInfo } from "./editorconfig";
+import type { SplitMeta } from "./sides";
 
 /** An encoding label such as "UTF-8" or "Shift_JIS"; the full list comes from `api.listEncodings()`. */
 export type Encoding = string;
@@ -56,6 +57,8 @@ export interface TabMeta {
 export interface SessionMeta {
   tabs: TabMeta[];
   active: string | null;
+  /** The two sides of the split view; missing or null for a single editor. Older sessions lack it. */
+  split?: SplitMeta | null;
 }
 export interface RestoredTab extends TabMeta {
   buffer: string | null;
@@ -63,6 +66,8 @@ export interface RestoredTab extends TabMeta {
 export interface RestoredSession {
   tabs: RestoredTab[];
   active: string | null;
+  /** What the session said about the split view. Not trusted: the front end checks it against the tabs. */
+  split?: unknown;
 }
 
 export interface SearchOptions {

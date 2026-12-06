@@ -1,5 +1,6 @@
 // Git in the margin and the branch in the status bar. Read only: the backend (`crates/core/src/git.rs`) reads the
 // repository files itself and never starts a program. This file decides when to ask, and shows the answer.
+import type { Text } from "@codemirror/state";
 import { setGitMarks } from "../editor/gitGutter";
 import { gitStripEffect } from "../editor/setup";
 import { api, type GitFileState, type GitMarks, type GitStatus } from "../lib/api";
@@ -80,14 +81,21 @@ export function initGit(ws: Workspace): () => void {
     ws.emit("git");
   };
 
+  /** The tabs that are on a side: with a split, both have their markers. */
+  const shown = (d: Doc): boolean => ws.shownDocs().includes(d);
+  /** The text the markers of a tab on screen were worked out for, so that the tab of the side that does not have the focus is not asked again for text that did not change. */
+  const computedFor = new WeakMap<Doc, Text>();
+
   const computeMarks = async (doc: Doc): Promise<void> => {
     const tr = tracks.get(doc);
-    if (!tr || !hasMarkers(tr.status.state) || doc !== ws.active || doc.large) return;
+    if (!tr || !hasMarkers(tr.status.state) || !shown(doc) || doc.large) return;
+    const state = ws.stateOf(doc);
+    if (!state) return;
     if (inflight) {
       again = true;
       return;
     }
-    const sent = ws.view.state.doc;
+    const sent = state.doc;
     if (tr.bigAt !== null) {
       if (sent.length >= tr.bigAt) return;
       tr.bigAt = null;
@@ -102,10 +110,13 @@ export function initGit(ws: Workspace): () => void {
     let result = await withTimeout<GitMarks>(api.gitMarks(tr.path, sent.toString()), GIT_TIMEOUT_MS);
     inflight = false;
     if (result && !Array.isArray(result.marks)) result = null;
-    const stale = !enabled || ws.active !== doc || ws.view.state.doc !== sent || doc.path !== tr.path;
+    const stale = !enabled || !shown(doc) || ws.stateOf(doc)?.doc !== sent || doc.path !== tr.path;
     if (result && !stale) {
       if (result.state === "tooLarge") big(doc, tr, sent.length);
-      else if (result.state === "tracked") ws.view.dispatch({ effects: setGitMarks.of(result.marks) });
+      else if (result.state === "tracked") {
+        ws.updateState(doc, { effects: setGitMarks.of(result.marks) });
+        computedFor.set(doc, sent);
+      }
     }
     // The text moved on while the backend worked: ask again for the text as it is now.
     if (again || stale) {
@@ -115,8 +126,10 @@ export function initGit(ws: Workspace): () => void {
   };
 
   const schedule = debounce(() => {
-    const doc = ws.active;
-    if (doc) void computeMarks(doc);
+    for (const doc of ws.shownDocs()) {
+      if (doc !== ws.active && computedFor.get(doc) === ws.stateOf(doc)?.doc) continue;
+      void computeMarks(doc);
+    }
   }, GIT_DEBOUNCE_MS);
 
   /** Tabs whose repository is being looked at right now, and those that must be looked at again when that is done. */
@@ -175,7 +188,7 @@ export function initGit(ws: Workspace): () => void {
     known.add(path);
     if (hasMarkers(status.state)) {
       ws.updateState(doc, { effects: gitStripEffect(tr.bigAt === null) });
-      if (doc === ws.active) void computeMarks(doc);
+      if (shown(doc)) void computeMarks(doc);
     } else {
       clear(doc);
       warn(doc, status.state);
@@ -190,17 +203,18 @@ export function initGit(ws: Workspace): () => void {
     ws.emit("git");
   };
 
-  /** Looks at the active tab again when it has not been looked at lately, or when its file or encoding changed. */
+  /** Looks at the tabs that are shown again when they have not been looked at lately, or when their file or encoding changed. */
   const check = (force = false): void => {
-    const doc = ws.active;
-    if (!eligible(doc)) {
-      if (doc) untrack(doc);
-      return;
+    for (const doc of ws.shownDocs()) {
+      if (!eligible(doc)) {
+        untrack(doc);
+        continue;
+      }
+      const tr = tracks.get(doc);
+      const stale = !tr || tr.path !== doc.path || tr.encoding !== doc.diskEncoding || force || Date.now() - tr.checked > GIT_RECHECK_MS;
+      if (stale) void refresh(doc);
+      else if (hasMarkers(tr.status.state) && (doc === ws.active || computedFor.get(doc) !== ws.stateOf(doc)?.doc)) void computeMarks(doc);
     }
-    const tr = tracks.get(doc);
-    const stale = !tr || tr.path !== doc.path || tr.encoding !== doc.diskEncoding || force || Date.now() - tr.checked > GIT_RECHECK_MS;
-    if (stale) void refresh(doc);
-    else if (hasMarkers(tr.status.state)) void computeMarks(doc);
   };
 
   /** Tabs that were closed no longer need their `HEAD` version in the backend. */

@@ -30,6 +30,8 @@ export interface KeyLike {
   metaKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
+  /** Not on test events. `getModifierState("AltGraph")` is true for the AltGr key, which Windows reports as Ctrl+Alt. */
+  getModifierState?: (key: string) => boolean;
 }
 
 /** Does this key event match an accelerator like "CmdOrCtrl+Shift+P"? */
@@ -50,6 +52,9 @@ export function matchesAccel(e: KeyLike, accel: string, mac: boolean): boolean {
     else if (l === "shift") shift = true;
   }
   if (e.ctrlKey !== ctrl || e.metaKey !== meta || e.altKey !== alt || e.shiftKey !== shift) return false;
+  // Where a browser reports AltGr as Ctrl+Alt together with AltGraph, the key types a character (µ on a Nordic keyboard) and is not a shortcut.
+  // WebView2 clears Ctrl and Alt when it reports AltGraph, so there this changes nothing; it is kept for engines that do not.
+  if (ctrl && alt && e.getModifierState?.("AltGraph")) return false;
   const k = key.toLowerCase();
   if (k.length === 1 && /[a-z]/.test(k)) return e.code === `Key${k.toUpperCase()}` || e.key.toLowerCase() === k;
   if (k.length === 1 && /[0-9]/.test(k)) return e.code === `Digit${k}` || e.key === k;

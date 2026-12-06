@@ -19,6 +19,7 @@ import { dirname } from "../lib/logic";
 import { resolveRelative } from "../lib/mdLinks";
 import { effectiveMdView, isMarkdownDoc, nextMdView, renderDelay, type MdAction, type MdView } from "../lib/mdView";
 import { toast } from "../ui/toast";
+import { closeSplit } from "./split";
 import { workspace, type Doc } from "./workspace";
 import "../styles/markdown.css";
 
@@ -99,6 +100,8 @@ function apply(): void {
   const d = workspace.active;
   const view = effectiveMdView(d);
   const c = col();
+  // The editor's own split (two editors) and the Markdown view share the space: one at a time. The tab that has the focus stays.
+  if (view !== "edit" && c.classList.contains("split")) closeSplit();
   const before = shownView;
   if (before === "read" && shown && pane) {
     if (shown.doc !== d) stateOf(shown.doc).scrollTop = pane.body.scrollTop;
@@ -117,8 +120,6 @@ function apply(): void {
     if (before !== "edit") workspace.view.requestMeasure();
     return;
   }
-  // The editor's own split (a second editor) and the Markdown view share the space: one at a time.
-  if (c.classList.contains("split")) void import("./split").then((m) => m.closeSplit());
   const p = ensurePane();
   p.root.hidden = false;
   if (before === "read" || view === "read") workspace.view.requestMeasure();

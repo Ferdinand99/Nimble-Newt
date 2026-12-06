@@ -29,12 +29,12 @@ what is done, what remains, and where to continue. Measurements are from the Lin
 - Phase 0: `latest.json` notes, `Cargo.lock` handling, language guessed from content.
 - Phase 1: about 100 languages (lazy) and custom languages, macros, bookmarks, five highlight colours, column editing with number sequences, line operations, word completion (setting, lazy), function list.
 - Phase 2: 35 legacy code pages with detection, follow file, large-file reader in Rust (indexed, chunked) with a read-only virtual-scrolling viewer, search and go to line.
-- Phase 3: compare (live, apply per hunk; Rust diff for large inputs), split view of the same file, minimap, tools panel (JSON/XML, Base64/URL/HTML/hex, checksums, timestamps, UUIDs), folder as workspace.
+- Phase 3: compare (live, apply per hunk; Rust diff for large inputs), split view, minimap, tools panel (JSON/XML, Base64/URL/HTML/hex, checksums, timestamps, UUIDs), folder as workspace.
 - Phase 4: sandboxed extensions (design in `docs/extensions.md`; Rust manager in `crates/core/src/extensions.rs`; JS host in `src/ext/`; Extensions sheet; three built-in examples) and 26 interface languages with right-to-left support and a coverage test.
 
 ## Known limits
 
-- Split view mirrors the active tab; two different tabs side by side use the compare view.
+- Split view shows two different tabs, both editable, or one tab twice (one text); large files and the Markdown reading views are not part of it (see `docs/split-view.md`).
 - The large-file viewer is read-only; UTF-16 files are not supported there.
 - Compare above about 2 M characters shows a hunk list instead of a side-by-side editor.
 - Git changes (the branch and the change markers in the margin) compare with the last commit only; see `docs/git.md`.

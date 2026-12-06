@@ -33,6 +33,10 @@ and that the switch in the settings turns it all off and on again.
 
 `spell.spec.ts` uses the same real front end and stand-in backend, with a tiny list of misspelled words (the real checker and its dictionaries are tested in Rust). It checks that misspelled words in a Markdown tab get a wavy underline that is really drawn and that the code in the Markdown is not sent, that the right-click menu offers corrections and **Add to dictionary**, that typing underlines a word after a pause and not on every key, that a code file is only checked when **Also check code** is on (and then only its comments), that the language is picked in the status bar and checking can be switched off for a tab, that an interface language without a dictionary checks nothing until one is picked in the status bar, and that the switch in the settings turns it all off and on again.
 
+## Two tabs side by side
+
+`split.spec.ts` uses the same real front end and a stand-in backend that keeps the session in the page's session storage, so a reload is a restart of the app. It checks that dragging a tab to the right half shows two different tabs that can both be edited, the drop zones while a tab is dragged, the keyboard (Move to the Other Side, Focus the Other Side, Close Split View, the divider with the arrow keys), that the side that has the focus drives the status bar, that one tab on both sides is one text with one undo history, that Save All writes the text of both sides, and that a restart brings back both sides, the focus and the text that was not saved.
+
 ## Run it
 
 In CI it is the job `Sandbox (Playwright, Chromium and WebKit)`; it installs only those two browsers.

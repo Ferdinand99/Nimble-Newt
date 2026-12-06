@@ -49,3 +49,50 @@
   background: var(--brand-ring);
   outline: none;
 }
+/* The side that has the focus: a thin line along its top edge. */
+.editor-col.split #editor,
+.editor-col.split .split-pane {
+  position: relative;
+}
+.editor-col.split #editor.side-focused::after,
+.editor-col.split .split-pane.side-focused::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 2px;
+  background: var(--brand);
+  pointer-events: none;
+  z-index: 2;
+}
+.tab.other-side:not([aria-selected="true"]) {
+  color: var(--text);
+  box-shadow: inset 0 -2px 0 var(--brand-ring);
+}
+
+/* While a tab is dragged over the editor area: the two halves it can be dropped on. */
+.split-drop {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  pointer-events: none;
+}
+.split-drop-below {
+  flex-direction: column;
+}
+.split-drop-zone {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  margin: 8px;
+  border: 2px dashed var(--line);
+  border-radius: var(--r-lg);
+  color: var(--muted);
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+.split-drop-zone.on {
+  border-color: var(--brand);
+  background: var(--brand-fill);
+  color: var(--brand);
+}

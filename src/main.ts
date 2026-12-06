@@ -10,6 +10,7 @@ import { initSpell } from "./app/spell";
 import { restoreFolderPanel } from "./app/panels";
 import { onUpdateAvailable, showAvailable, startAutoUpdates } from "./app/updater";
 import { workspace } from "./app/workspace";
+import "./app/split";
 import "./app/markdownView";
 import { isMarkdownDoc } from "./lib/mdView";
 import { api, errorMessage, listEncodings } from "./lib/api";
@@ -58,7 +59,7 @@ async function boot(): Promise<void> {
   // Settings, session and files passed on the command line load in parallel.
   const [, session, pending] = await Promise.all([
     settings.load(),
-    api.sessionLoad().catch(() => ({ tabs: [], active: null })),
+    api.sessionLoad().catch(() => ({ tabs: [], active: null, split: null })),
     api.takePendingPaths().catch(() => [] as string[]),
     workspace.loadRecent(),
   ]);
@@ -78,7 +79,7 @@ async function boot(): Promise<void> {
   mark("mounted");
   // Show the window as soon as theme and chrome are in place; restoring tabs overlaps with the OS mapping it.
   const shown = getCurrentWindow().show().then(() => mark("shown"));
-  if (settings.value.restoreSession && session.tabs.length) await workspace.restore(session.tabs, session.active);
+  if (settings.value.restoreSession && session.tabs.length) await workspace.restore(session.tabs, session.active, session.split);
   if (pending.length) await workspace.openPaths(pending);
   if (workspace.docs.length === 0) workspace.newDoc();
   await workspace.activate(workspace.activeId ?? workspace.docs[0].id);
