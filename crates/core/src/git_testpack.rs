@@ -159,11 +159,72 @@ pub(crate) fn craft(work: &Path, blob_hex: &str, content: &[u8], claimed: u64, d
     let name: String = pack_sum.iter().map(|b| format!("{b:02x}")).collect();
     std::fs::write(dir.join(format!("pack-{name}.pack")), pack).unwrap();
     std::fs::write(dir.join(format!("pack-{name}.idx")), idx).unwrap();
+    remove_loose(work, blob_hex);
+}
+
+/// Makes the blob `blob_hex` (whose text is `content`, shorter than 128 bytes) a one-entry pack in which it is stored as a
+/// change of `base_hex` that names its base by id (a `REF_DELTA`), and removes the loose copy of the blob. The base
+/// (`base_len` bytes) is not in the pack: a reader has to find it elsewhere, as a loose object.
+pub(crate) fn craft_ref_delta(
+    work: &Path,
+    blob_hex: &str,
+    content: &[u8],
+    base_hex: &str,
+    base_len: u64,
+) {
+    let hex = |h: &str| -> [u8; 20] {
+        let mut id = [0u8; 20];
+        for (k, b) in id.iter_mut().enumerate() {
+            *b = u8::from_str_radix(&h[2 * k..2 * k + 2], 16).expect("hex");
+        }
+        id
+    };
+    let mut delta = delta_varint(base_len);
+    delta.extend(delta_varint(content.len() as u64));
+    delta.push(
+        u8::try_from(content.len())
+            .ok()
+            .filter(|n| *n < 128)
+            .expect("short content"),
+    );
+    delta.extend_from_slice(content);
+    let mut raw = entry_header(7, delta.len() as u64);
+    raw.extend(hex(base_hex));
+    raw.extend(zlib_stored(&delta));
+    let mut pack = b"PACK".to_vec();
+    pack.extend(2u32.to_be_bytes());
+    pack.extend(1u32.to_be_bytes());
+    pack.extend(&raw);
+    let pack_sum = sha1(&pack);
+    pack.extend(pack_sum);
+
+    let oid = hex(blob_hex);
+    let mut idx = vec![0xFF, b't', b'O', b'c'];
+    idx.extend(2u32.to_be_bytes());
+    for first in 0..=255u8 {
+        idx.extend(u32::from(first >= oid[0]).to_be_bytes());
+    }
+    idx.extend(oid);
+    idx.extend(crc32(&raw).to_be_bytes());
+    idx.extend(12u32.to_be_bytes());
+    idx.extend(pack_sum);
+    let idx_sum = sha1(&idx);
+    idx.extend(idx_sum);
+
+    let dir = work.join(".git").join("objects").join("pack");
+    std::fs::create_dir_all(&dir).unwrap();
+    let name: String = pack_sum.iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(dir.join(format!("pack-{name}.pack")), pack).unwrap();
+    std::fs::write(dir.join(format!("pack-{name}.idx")), idx).unwrap();
+    remove_loose(work, blob_hex);
+}
+
+fn remove_loose(work: &Path, hex: &str) {
     let loose = work
         .join(".git")
         .join("objects")
-        .join(&blob_hex[..2])
-        .join(&blob_hex[2..]);
+        .join(&hex[..2])
+        .join(&hex[2..]);
     if loose.exists() {
         let mut perm = std::fs::metadata(&loose).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]
@@ -171,4 +232,40 @@ pub(crate) fn craft(work: &Path, blob_hex: &str, content: &[u8], claimed: u64, d
         std::fs::set_permissions(&loose, perm).unwrap();
         std::fs::remove_file(loose).unwrap();
     }
+}
+
+/// Replaces the first pack name in the `PNAM` chunk of a `multi-pack-index` with `name`, which must be as long as the
+/// name it replaces (so no offset moves). Returns the name that was there.
+pub(crate) fn rename_pack_in_multi_pack_index(midx: &Path, name: &str) -> String {
+    let mut data = std::fs::read(midx).unwrap();
+    assert_eq!(&data[..4], b"MIDX", "not a multi-pack-index");
+    let chunks = usize::from(data[6]);
+    let mut start = None;
+    for i in 0..=chunks {
+        let at = 12 + 12 * i;
+        if &data[at..at + 4] == b"PNAM" {
+            let mut off = [0u8; 8];
+            off.copy_from_slice(&data[at + 4..at + 12]);
+            start = Some(usize::try_from(u64::from_be_bytes(off)).unwrap());
+        }
+    }
+    let start = start.expect("a PNAM chunk");
+    let end = start
+        + data[start..]
+            .iter()
+            .position(|b| *b == 0)
+            .expect("a NUL-terminated name");
+    let old = String::from_utf8(data[start..end].to_vec()).unwrap();
+    assert_eq!(
+        old.len(),
+        name.len(),
+        "the new name must be as long as {old}"
+    );
+    data[start..end].copy_from_slice(name.as_bytes());
+    let mut perm = std::fs::metadata(midx).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    perm.set_readonly(false);
+    std::fs::set_permissions(midx, perm).unwrap();
+    std::fs::write(midx, data).unwrap();
+    old
 }

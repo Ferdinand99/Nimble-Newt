@@ -10,19 +10,26 @@
 //!
 //! * a `.git` that is a file (a linked work tree, a submodule) or a link is not supported (`Reject::Layout`);
 //! * a `commondir` or `gitdir` file, `objects/info/alternates`, a `core.worktree` in `config` or `config.worktree`
-//!   (any value), or a symbolic link anywhere below the folder of the repository on the way to a file that `gix` reads,
-//!   is not supported (`Reject::Config`). Links are looked at with `symlink_metadata`, so no link is ever followed and
-//!   no `..` has to be understood;
-//! * the files `gix` reads (`HEAD`, the branch `HEAD` names, `config`, `packed-refs`, the pack folder, loose objects)
-//!   must be regular files of a sensible size, opened without waiting: a pipe, a device or a file of many gigabytes
-//!   would make the lookup wait for ever or use all the memory;
+//!   (any value), references kept in another format (`extensions.refStorage`, such as `reftable`), a `tags`, `heads`
+//!   or `remotes` entry directly in `.git` (see [`NOT_REFERENCE_FOLDERS`]), a `multi-pack-index` that names anything
+//!   but packs of its own folder, or a symbolic link anywhere below the folder of the repository on the way to a file
+//!   that `gix` touches (including every entry of `objects` and of its loose-object folders, and `index`), is not
+//!   supported (`Reject::Config`). Links are looked at with `symlink_metadata` (or the type of a folder entry), so no
+//!   link is ever followed and no `..` has to be understood;
+//! * the files that are read (`HEAD`, the references it leads to, `config`, `config.worktree`, `packed-refs`, the pack
+//!   folder and its `multi-pack-index`, loose objects) must be regular files of a sensible size, opened without
+//!   waiting: a pipe, a device or a file of many gigabytes would make the lookup wait for ever or use all the memory.
+//!   There may be at most [`MAX_OBJECT_ENTRIES`] entries in `objects` and its loose-object folders (`Reject::TooLarge`);
 //! * the repository and its folder must belong to the user of the program, as Git wants, and must not be on a network
 //!   drive or file system.
 //!
-//! The caller opens exactly the `.git` folder found here, with an option that never turns to another folder, so
-//! `gix` reads the files that were checked and no others. What the checks cannot do: `gix` opens the files again a
-//! moment later, so something that swaps a file in between is not caught (that needs a program on this computer
-//! that is racing the editor).
+//! `HEAD` and the branch it names are resolved here ([`Head`]), from the loose reference files and `packed-refs`, so
+//! `gix` is only asked for objects by their ids, never to find a reference (`gix-ref` looks in more places than Git
+//! when a reference is missing). The caller opens exactly the `.git` folder found here, with an option that never
+//! turns to another folder. `gix` then touches only what was looked at here: [`Checked::looked_at`] and the entries of
+//! [`Checked::listed`]. A Linux test (`git::traced`) runs lookups under `strace` and fails when it touches anything
+//! else inside `.git`. What the checks cannot do: `gix` opens the files again a moment later, so something that swaps
+//! a file in between is not caught (that needs a program on this computer that is racing the editor).
 
 use sha1::{Digest, Sha1};
 use std::fs::{File, Metadata};
@@ -41,8 +48,24 @@ pub(crate) enum Reject {
     Untrusted,
     /// A linked work tree, a submodule, or a `.git` that is a link: not supported.
     Layout,
-    /// A repository with shared objects, a moved work tree, or links inside `.git`: not supported.
+    /// A repository with shared objects, a moved work tree, links inside `.git`, references kept in another format, or
+    /// files where Git keeps none: not supported.
     Config,
+    /// More loose objects than are looked at.
+    TooLarge,
+}
+
+/// What `HEAD` leads to. It is worked out here, from files that were checked, so `gix` is never asked to find a
+/// reference: when a reference is not where it should be, `gix` looks for it in other places too (see
+/// [`NOT_REFERENCE_FOLDERS`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Head {
+    /// `HEAD` holds a commit id.
+    Detached(gix::ObjectId),
+    /// `HEAD` names a branch (the full name of the last reference on the way) that holds this commit id.
+    Branch(String, gix::ObjectId),
+    /// `HEAD` names a branch that is neither a loose file nor a line in `packed-refs`: it has no commit yet.
+    Unborn(String),
 }
 
 /// What was seen of one file.
@@ -68,15 +91,38 @@ pub(crate) struct Checked {
     pub work_dir: PathBuf,
     /// The `.git` folder, which is what is opened.
     pub git_dir: PathBuf,
+    /// Where `HEAD` leads.
+    pub head: Head,
+    /// Every path that was looked at (a part of the path that is not there counts too: it was seen not to be there).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub looked_at: Vec<PathBuf>,
+    /// The folders whose entries were all looked at: anything directly in them was seen (or seen not to be there).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub listed: Vec<PathBuf>,
 }
 
 const SMALL: u64 = 64 * 1024;
 const CONFIG: u64 = 1024 * 1024;
 const PACKED_REFS: u64 = 256 * 1024 * 1024;
+/// The longest line of `packed-refs` (an id, a space and a reference name of less than 1024 bytes).
+const PACKED_REFS_LINE: u64 = 2048;
+/// A `multi-pack-index` (about 40 bytes for each object) bigger than this is not looked at.
+const MULTI_PACK_INDEX: u64 = 256 * 1024 * 1024;
 /// A folder of packs with more entries than this is not looked at.
 const MAX_PACK_ENTRIES: usize = 4096;
+/// A repository with more entries than this in `objects` and its loose-object folders is not looked at (Git packs
+/// loose objects once there are about 6 700 of them).
+pub(crate) const MAX_OBJECT_ENTRIES: usize = 200_000;
+/// The memory `gix` may use to read the names in a `multi-pack-index`.
+const NAME_ALLOC_LIMIT: usize = 64 * 1024 * 1024;
 /// A reference that points to another reference, and so on: more than this is a loop.
 const MAX_REF_DEPTH: usize = 6;
+/// Folders of `.git` where `gix` 0.91 (`gix-ref`, `store/file/find.rs`) also looks for a reference that is not where it
+/// should be: `<name>` under each of them, and `remotes/<name>/HEAD`. A plain repository has none of them (`remotes`
+/// was used by Git before 1.5). The program resolves references itself, so `gix` does not look there; refusing a
+/// repository that has them is a second line. The list belongs to `gix-ref`'s rules for finding a reference: check
+/// it again when `gix` is updated.
+pub(crate) const NOT_REFERENCE_FOLDERS: [&str; 3] = ["tags", "heads", "remotes"];
 
 // ---- which paths are on this computer ------------------------------------------------------------------------------
 
@@ -265,10 +311,13 @@ struct Guard {
     /// The folder with the `.git`.
     root: PathBuf,
     stamp: Stamp,
+    looked_at: Vec<PathBuf>,
+    listed: Vec<PathBuf>,
 }
 
 impl Guard {
-    fn meta(&self, path: &Path) -> Result<Option<Metadata>, Reject> {
+    fn meta(&mut self, path: &Path) -> Result<Option<Metadata>, Reject> {
+        self.looked_at.push(path.to_path_buf());
         plain_meta(&self.root, path)
     }
 
@@ -290,6 +339,7 @@ impl Guard {
     /// (`Ok(false)`: go on looking higher), or something that is not supported or not safe.
     fn candidate(&mut self, ancestor: &Path) -> Result<bool, Reject> {
         let dot_git = ancestor.join(".git");
+        self.looked_at.push(dot_git.clone());
         let meta = match std::fs::symlink_metadata(&dot_git) {
             Ok(m) => m,
             Err(e) if missing(&e) => return Ok(false),
@@ -335,27 +385,32 @@ impl Guard {
             return Err(Reject::Refused);
         }
         self.stamp.push((dot_git.clone(), Seen::Dir));
-        self.check_repository(&dot_git)?;
         Ok(true)
     }
 
-    fn check_repository(&mut self, git_dir: &Path) -> Result<(), Reject> {
+    /// The checks of a `.git` folder that has a `HEAD` and `objects` and `refs` folders; returns where `HEAD` leads.
+    fn check_repository(&mut self, git_dir: &Path) -> Result<Head, Reject> {
         // A linked work tree has these; a plain repository does not.
         for name in ["commondir", "gitdir"] {
             if self.meta(&git_dir.join(name))?.is_some() {
                 return Err(Reject::Layout);
             }
         }
-        self.check_head(git_dir)?;
+        for name in NOT_REFERENCE_FOLDERS {
+            if self.meta(&git_dir.join(name))?.is_some() {
+                return Err(Reject::Config);
+            }
+        }
         for name in ["config", "config.worktree"] {
             if let Some(bytes) = self.read(&git_dir.join(name), CONFIG)? {
-                // Any `core.worktree` at all, read as `gix` reads it (every way of writing a key, quoting and joining
-                // lines), is not supported.
-                if !worktree_values(&bytes)?.is_empty() {
+                if unsupported_config(&bytes)? {
                     return Err(Reject::Config);
                 }
             }
         }
+        // `gix` looks at the index (a `stat`, which follows a link) when it opens the repository; it is never read.
+        // Being looked at through `meta`, a link there is not supported.
+        self.meta(&git_dir.join("index"))?;
         let packed = git_dir.join("packed-refs");
         if let Some(m) = self.meta(&packed)? {
             if !m.is_file() || m.len() > PACKED_REFS {
@@ -363,39 +418,139 @@ impl Guard {
             }
         }
         self.stamp.push(stamp_of(&packed));
+        let head = self.resolve_head(git_dir)?;
+        let objects = git_dir.join("objects");
         // Objects borrowed from another repository: not supported, whatever the line says.
-        let alternates = git_dir.join("objects").join("info").join("alternates");
+        let alternates = objects.join("info").join("alternates");
         match self.meta(&alternates)? {
             Some(m) if m.is_file() && m.len() == 0 => {}
             Some(_) => return Err(Reject::Config),
             None => {}
         }
-        self.check_packs(&git_dir.join("objects").join("pack"))
+        self.check_loose_objects(&objects, MAX_OBJECT_ENTRIES)?;
+        self.check_packs(&objects.join("pack"))?;
+        Ok(head)
     }
 
-    /// `HEAD` and the references it leads to (loose files; packed ones are in `packed-refs`).
-    fn check_head(&mut self, git_dir: &Path) -> Result<(), Reject> {
+    /// Where `HEAD` leads: a commit id, or the branch it names, followed through loose reference files and
+    /// `packed-refs`. A branch that is in neither has no commit yet.
+    fn resolve_head(&mut self, git_dir: &Path) -> Result<Head, Reject> {
         let Some(bytes) = self.read(&git_dir.join("HEAD"), SMALL)? else {
-            return Ok(());
+            return Err(Reject::Broken); // it was there a moment ago
         };
-        let mut current = String::from_utf8_lossy(&bytes).trim().to_owned();
+        let Some(mut name) = symbolic(&bytes)? else {
+            return object_id(&bytes).map(Head::Detached);
+        };
         for _ in 0..MAX_REF_DEPTH {
-            let Some(name) = current.strip_prefix("ref:") else {
-                return Ok(()); // an object id, or something gix will refuse
+            let loose = git_dir.join(&name);
+            let content = match self.meta(&loose)? {
+                // A folder: there are branches below this name (`name/x`), but not this one as a loose file.
+                Some(m) if m.is_dir() => None,
+                Some(_) => self.read(&loose, SMALL)?,
+                None => {
+                    self.stamp.push((loose.clone(), Seen::Meta(None)));
+                    None
+                }
             };
-            let name = name.trim();
-            if !valid_ref_name(name) {
-                return Err(Reject::Broken);
-            }
-            match self.read(&git_dir.join(name), SMALL)? {
-                Some(b) => current = String::from_utf8_lossy(&b).trim().to_owned(),
-                None => return Ok(()), // not a loose file: packed, or not born yet
+            let Some(bytes) = content else {
+                return Ok(match self.packed_ref(git_dir, &name)? {
+                    Some(id) => Head::Branch(name, id),
+                    None => Head::Unborn(name),
+                });
+            };
+            match symbolic(&bytes)? {
+                Some(next) => name = next,
+                None => return object_id(&bytes).map(|id| Head::Branch(name, id)),
             }
         }
         Err(Reject::Broken)
     }
 
-    /// Every entry of the pack folder must be a regular file, and there must not be thousands of them.
+    /// The id `packed-refs` holds for `name`, read line by line from a regular file of a sensible size.
+    fn packed_ref(&mut self, git_dir: &Path, name: &str) -> Result<Option<gix::ObjectId>, Reject> {
+        use std::io::BufRead;
+        let path = git_dir.join("packed-refs");
+        if self.meta(&path)?.is_none() {
+            return Ok(None);
+        }
+        let file = open_without_waiting(&path).map_err(|_| Reject::Broken)?;
+        let meta = file.metadata().map_err(|_| Reject::Broken)?;
+        if !meta.is_file() || meta.len() > PACKED_REFS {
+            return Err(Reject::Broken);
+        }
+        let mut reader = std::io::BufReader::new(file.take(PACKED_REFS));
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let n = (&mut reader)
+                .take(PACKED_REFS_LINE)
+                .read_until(b'\n', &mut line)
+                .map_err(|_| Reject::Broken)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            if line.last() != Some(&b'\n') && n as u64 == PACKED_REFS_LINE {
+                return Err(Reject::Broken); // a line that does not end
+            }
+            let text = line.trim_ascii_end();
+            if text.is_empty() || text.starts_with(b"#") || text.starts_with(b"^") {
+                continue; // the header, and the commit a tag on the line above points to
+            }
+            let Some(space) = text.iter().position(|b| *b == b' ') else {
+                return Err(Reject::Broken);
+            };
+            if &text[space + 1..] == name.as_bytes() {
+                return object_id(&text[..space]).map(Some);
+            }
+        }
+    }
+
+    /// `objects` and every loose-object folder in it (`00` to `ff`): no entry may be a link, a loose object must be a
+    /// regular file, and there must not be more than `cap` entries in all. `gix` reads loose objects that this program
+    /// does not ask for (the base of a change in a pack can be one), so all of them are looked at.
+    fn check_loose_objects(&mut self, objects: &Path, cap: usize) -> Result<(), Reject> {
+        let mut seen = 0usize;
+        let mut one_more = || {
+            seen += 1;
+            if seen > cap {
+                Err(Reject::TooLarge)
+            } else {
+                Ok(())
+            }
+        };
+        let entries = std::fs::read_dir(objects).map_err(|_| Reject::Broken)?;
+        for entry in entries {
+            let entry = entry.map_err(|_| Reject::Broken)?;
+            one_more()?;
+            let kind = entry.file_type().map_err(|_| Reject::Broken)?;
+            if kind.is_symlink() {
+                return Err(Reject::Config);
+            }
+            if !is_loose_object_folder(&entry.file_name()) {
+                continue;
+            }
+            if !kind.is_dir() {
+                return Err(Reject::Broken);
+            }
+            for inner in std::fs::read_dir(entry.path()).map_err(|_| Reject::Broken)? {
+                let inner = inner.map_err(|_| Reject::Broken)?;
+                one_more()?;
+                let kind = inner.file_type().map_err(|_| Reject::Broken)?;
+                if kind.is_symlink() {
+                    return Err(Reject::Config);
+                }
+                if !kind.is_file() {
+                    return Err(Reject::Broken);
+                }
+            }
+            self.listed.push(entry.path());
+        }
+        self.listed.push(objects.to_path_buf());
+        Ok(())
+    }
+
+    /// Every entry of the pack folder must be a regular file, and there must not be thousands of them. A
+    /// `multi-pack-index` may only name packs of this folder.
     fn check_packs(&mut self, pack_dir: &Path) -> Result<(), Reject> {
         match self.meta(pack_dir)? {
             Some(m) if m.is_dir() => {}
@@ -403,6 +558,7 @@ impl Guard {
             None => return Ok(()),
         }
         let entries = std::fs::read_dir(pack_dir).map_err(|_| Reject::Broken)?;
+        let mut names = std::collections::HashSet::new();
         for (n, entry) in entries.enumerate() {
             if n >= MAX_PACK_ENTRIES {
                 return Err(Reject::Broken);
@@ -412,9 +568,80 @@ impl Guard {
                 Some(m) if m.is_file() => {}
                 _ => return Err(Reject::Broken),
             }
+            names.insert(entry.file_name());
+        }
+        self.listed.push(pack_dir.to_path_buf());
+        if names.contains(std::ffi::OsStr::new("multi-pack-index")) {
+            check_multi_pack_index(&pack_dir.join("multi-pack-index"), &names)?;
         }
         Ok(())
     }
+}
+
+/// `gix` takes the names of the packs a `multi-pack-index` lists as they are and joins them to the pack folder, so an
+/// absolute name (`/net/...`, `\\server\share\...`) or one with `..` would be opened wherever it points. Each name must
+/// be `pack-<id>.idx` and that index and its pack must be in the folder (`names`). The file is read with the parser
+/// `gix` uses.
+fn check_multi_pack_index(
+    path: &Path,
+    names: &std::collections::HashSet<std::ffi::OsString>,
+) -> Result<(), Reject> {
+    let len = std::fs::symlink_metadata(path)
+        .map_err(|_| Reject::Broken)?
+        .len();
+    if len > MULTI_PACK_INDEX {
+        return Err(Reject::Config);
+    }
+    let index = gix::odb::pack::multi_index::File::at(path, Some(NAME_ALLOC_LIMIT))
+        .map_err(|_| Reject::Config)?;
+    for name in index.index_names() {
+        let Some(name) = name.to_str().filter(|n| is_pack_index_name(n)) else {
+            return Err(Reject::Config);
+        };
+        let pack = format!("{}.pack", &name[..name.len() - ".idx".len()]);
+        if !names.contains(std::ffi::OsStr::new(name))
+            || !names.contains(std::ffi::OsStr::new(&pack))
+        {
+            return Err(Reject::Config);
+        }
+    }
+    Ok(())
+}
+
+/// `pack-` and 40 (SHA-1) or 64 (SHA-256) lower-case hexadecimal digits and `.idx`: a plain file name.
+fn is_pack_index_name(name: &str) -> bool {
+    let Some(id) = name
+        .strip_prefix("pack-")
+        .and_then(|n| n.strip_suffix(".idx"))
+    else {
+        return false;
+    };
+    matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A loose-object folder of `objects`: two lower-case hexadecimal digits.
+fn is_loose_object_folder(name: &std::ffi::OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+}
+
+/// The name a reference file holds (`ref: refs/heads/main`), `None` for anything else (an id). A name that would
+/// leave the references is `Broken`.
+fn symbolic(bytes: &[u8]) -> Result<Option<String>, Reject> {
+    let text = String::from_utf8_lossy(bytes);
+    let Some(name) = text.trim().strip_prefix("ref:") else {
+        return Ok(None);
+    };
+    let name = name.trim();
+    if !valid_ref_name(name) {
+        return Err(Reject::Broken);
+    }
+    Ok(Some(name.to_owned()))
+}
+
+/// The commit id a reference file holds. Anything else (including an id of another hash kind) is `Broken`.
+fn object_id(bytes: &[u8]) -> Result<gix::ObjectId, Reject> {
+    gix::ObjectId::from_hex(bytes.trim_ascii()).map_err(|_| Reject::Broken)
 }
 
 fn stamp_of(path: &Path) -> (PathBuf, Seen) {
@@ -434,22 +661,41 @@ fn valid_ref_name(name: &str) -> bool {
             .any(|c| c.is_empty() || c == "." || c == "..")
 }
 
-/// The values of every `core.worktree` of a configuration file, read with the parser `gix` uses. A file that does not
-/// parse is `Broken`: `gix` would not open the repository either.
-fn worktree_values(config: &[u8]) -> Result<Vec<String>, Reject> {
-    let file = gix::config::File::from_bytes_no_includes(
+fn parse_config(config: &[u8]) -> Result<gix::config::File, Reject> {
+    gix::config::File::from_bytes_no_includes(
         config,
         gix::config::file::Metadata::from(gix::config::Source::Local),
         Default::default(),
     )
-    .map_err(|_| Reject::Broken)?;
+    .map_err(|_| Reject::Broken)
+}
+
+/// The values of every `key` in every `[section]` of a configuration file, read with the parser `gix` uses (every way
+/// of writing a key, quoting and joining lines). A file that does not parse is `Broken`: `gix` would not open the
+/// repository either.
+fn config_values(config: &[u8], section: &str, key: &str) -> Result<Vec<String>, Reject> {
+    let file = parse_config(config)?;
     let mut out = Vec::new();
-    for section in file.sections_by_name("core").into_iter().flatten() {
-        for value in section.values("worktree") {
+    for s in file.sections_by_name(section).into_iter().flatten() {
+        for value in s.values(key) {
             out.push(String::from_utf8_lossy(&value).into_owned());
         }
     }
     Ok(out)
+}
+
+/// The values of every `core.worktree` of a configuration file.
+fn worktree_values(config: &[u8]) -> Result<Vec<String>, Reject> {
+    config_values(config, "core", "worktree")
+}
+
+/// Whether a configuration file asks for something that is not supported: any `core.worktree` at all (the work tree
+/// somewhere else), or references kept in another format than files (`extensions.refStorage`, such as `reftable`).
+fn unsupported_config(config: &[u8]) -> Result<bool, Reject> {
+    Ok(!worktree_values(config)?.is_empty()
+        || config_values(config, "extensions", "refStorage")?
+            .iter()
+            .any(|v| !v.eq_ignore_ascii_case("files")))
 }
 
 /// Finds the repository that a folder belongs to and checks it (see the top of this file). `Ok(None)`: there is none.
@@ -460,13 +706,20 @@ pub(crate) fn check(dir: &Path) -> Result<Option<Checked>, Reject> {
     let mut guard = Guard {
         root: PathBuf::new(),
         stamp: Stamp::new(),
+        looked_at: Vec::new(),
+        listed: Vec::new(),
     };
     for ancestor in dir.ancestors() {
         if guard.candidate(ancestor)? {
+            let git_dir = ancestor.join(".git");
+            let head = guard.check_repository(&git_dir)?;
             return Ok(Some(Checked {
                 stamp: guard.stamp,
                 work_dir: ancestor.to_path_buf(),
-                git_dir: ancestor.join(".git"),
+                git_dir,
+                head,
+                looked_at: guard.looked_at,
+                listed: guard.listed,
             }));
         }
     }
@@ -581,6 +834,173 @@ mod tests {
         assert!(found("[core]\n\tbare = true\n[other]\n\tworktree = //x/y\n").is_empty());
         // A file that is not a configuration file.
         assert_eq!(worktree_values(b"[[[ \0 = \n").unwrap_err(), Reject::Broken);
+    }
+
+    #[test]
+    fn references_in_other_formats_are_not_supported() {
+        assert!(unsupported_config(
+            b"[extensions]
+	refStorage = reftable
+"
+        )
+        .unwrap());
+        assert!(unsupported_config(
+            b"[Extensions]
+	REFSTORAGE = \"reftable\"
+"
+        )
+        .unwrap());
+        assert!(!unsupported_config(
+            b"[extensions]
+	refStorage = files
+"
+        )
+        .unwrap());
+        assert!(!unsupported_config(
+            b"[core]
+	bare = false
+"
+        )
+        .unwrap());
+        assert!(unsupported_config(
+            b"[core]
+	worktree = x
+"
+        )
+        .unwrap());
+    }
+
+    #[test]
+    fn only_plain_pack_names_are_accepted_from_a_multi_pack_index() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        assert!(is_pack_index_name(&format!("pack-{id}.idx")));
+        assert!(is_pack_index_name(&format!("pack-{id}{}.idx", &id[..24])));
+        for bad in [
+            format!("pack-{}.idx", id.to_uppercase()),
+            format!("pack-{id}.pack"),
+            format!("pack-{}.idx", &id[..39]),
+            format!("/net/x/pack-{id}.idx"),
+            format!("../pack-{id}.idx"),
+            format!(r"\\host\share\pack-{id}.idx"),
+            format!("pack-{id}.idx/x"),
+            String::new(),
+        ] {
+            assert!(!is_pack_index_name(&bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reference_files_are_read_as_names_or_ids() {
+        assert_eq!(
+            symbolic(
+                b"ref: refs/heads/main
+"
+            )
+            .unwrap()
+            .as_deref(),
+            Some("refs/heads/main")
+        );
+        assert_eq!(
+            symbolic(b"ref:refs/heads/x").unwrap().as_deref(),
+            Some("refs/heads/x")
+        );
+        assert_eq!(
+            symbolic(
+                b"ref: ../../etc/passwd
+"
+            )
+            .unwrap_err(),
+            Reject::Broken
+        );
+        assert_eq!(
+            symbolic(
+                b"0123456789abcdef0123456789abcdef01234567
+"
+            )
+            .unwrap(),
+            None
+        );
+        assert!(object_id(
+            b"0123456789abcdef0123456789abcdef01234567
+"
+        )
+        .is_ok());
+        for bad in [
+            &b"zz"[..],
+            b"",
+            b"0123456789abcdef0123456789abcdef0123456",
+            &[b'a'; 64],
+        ] {
+            assert_eq!(object_id(bad).unwrap_err(), Reject::Broken);
+        }
+    }
+
+    fn guard() -> Guard {
+        Guard {
+            root: PathBuf::new(),
+            stamp: Stamp::new(),
+            looked_at: Vec::new(),
+            listed: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_loose_objects_are_counted_and_too_many_are_not_looked_at() {
+        let d = tempfile::tempdir().unwrap();
+        let objects = d.path().join("objects");
+        for folder in ["00", "ab", "ff"] {
+            std::fs::create_dir_all(objects.join(folder)).unwrap();
+            for i in 0..3 {
+                std::fs::write(objects.join(folder).join(format!("{i:038}")), b"x").unwrap();
+            }
+        }
+        std::fs::create_dir_all(objects.join("info")).unwrap();
+        std::fs::create_dir_all(objects.join("pack")).unwrap();
+        // 5 entries in `objects`, 9 in its loose-object folders.
+        assert_eq!(guard().check_loose_objects(&objects, 14), Ok(()));
+        assert_eq!(
+            guard().check_loose_objects(&objects, 13),
+            Err(Reject::TooLarge)
+        );
+        let mut g = guard();
+        g.check_loose_objects(&objects, 14).unwrap();
+        assert_eq!(g.listed.len(), 4);
+        // A folder where a loose-object folder should be is fine only as a folder.
+        std::fs::write(objects.join("12"), b"").unwrap();
+        assert_eq!(
+            guard().check_loose_objects(&objects, 100),
+            Err(Reject::Broken)
+        );
+        std::fs::remove_file(objects.join("12")).unwrap();
+        // A folder where a loose object should be.
+        std::fs::create_dir(objects.join("ab").join("sub")).unwrap();
+        assert_eq!(
+            guard().check_loose_objects(&objects, 100),
+            Err(Reject::Broken)
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_anywhere_among_the_loose_objects_is_not_supported() {
+        for place in ["info-link", "ab", "ab/obj"] {
+            let d = tempfile::tempdir().unwrap();
+            let objects = d.path().join("objects");
+            std::fs::create_dir_all(objects.join("ab")).unwrap();
+            std::fs::write(objects.join("ab/kept"), b"x").unwrap();
+            let link = objects.join(place);
+            if place == "ab" {
+                std::fs::rename(&link, d.path().join("kept-ab")).unwrap();
+                std::os::unix::fs::symlink(d.path().join("kept-ab"), &link).unwrap();
+            } else {
+                std::os::unix::fs::symlink(objects.join("ab/kept"), &link).unwrap();
+            }
+            assert_eq!(
+                guard().check_loose_objects(&objects, 100),
+                Err(Reject::Config),
+                "{place}"
+            );
+        }
     }
 
     #[test]
