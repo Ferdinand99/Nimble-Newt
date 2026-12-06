@@ -13,6 +13,7 @@ use nimble_core::search::{self, ReplaceReport, SearchOptions, SearchReport};
 use nimble_core::session::{RestoredSession, SessionMeta, SessionStore};
 use nimble_core::update::{self, UpdateErrorKind};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -646,10 +647,38 @@ fn set_locale(app: AppHandle, locale: String) -> CmdResult<()> {
         .lock()
         .unwrap()
         .clone_from(&locale);
-    let m =
-        menu::build(&app, &locale, &app.state::<MenuExtras>().0.lock().unwrap()).map_err(err)?;
+    let m = menu::build(
+        &app,
+        &locale,
+        &app.state::<MenuExtras>().0.lock().unwrap(),
+        &app.state::<DisabledMenuItems>().0.lock().unwrap(),
+    )
+    .map_err(err)?;
     app.set_menu(m).map_err(err)?;
     Ok(())
+}
+
+/// Menu entries that are greyed out because they do not apply to the active tab (for example "Compare with Saved
+/// Version" in a tab without a file). Kept here so that a rebuilt menu shows them the same way.
+#[derive(Default)]
+struct DisabledMenuItems(Mutex<HashSet<String>>);
+
+#[tauri::command]
+fn set_menu_item_enabled(
+    app: AppHandle,
+    disabled: State<'_, DisabledMenuItems>,
+    id: String,
+    enabled: bool,
+) {
+    {
+        let mut set = disabled.0.lock().unwrap();
+        if enabled {
+            set.remove(&id);
+        } else {
+            set.insert(id.clone());
+        }
+    }
+    menu::set_item_enabled(&app, &id, enabled);
 }
 
 // ---- extensions ----------------------------------------------------------------------------
@@ -903,7 +932,13 @@ fn set_extension_menu(
     items: Vec<menu::Extra>,
 ) -> CmdResult<()> {
     *extras.0.lock().unwrap() = items;
-    let m = menu::build(&app, &locale, &extras.0.lock().unwrap()).map_err(err)?;
+    let m = menu::build(
+        &app,
+        &locale,
+        &extras.0.lock().unwrap(),
+        &app.state::<DisabledMenuItems>().0.lock().unwrap(),
+    )
+    .map_err(err)?;
     app.set_menu(m).map_err(err)?;
     Ok(())
 }
@@ -1119,6 +1154,7 @@ pub fn run() {
         .manage(CompareCache::default())
         .manage(LargeFiles::default())
         .manage(MenuExtras::default())
+        .manage(DisabledMenuItems::default())
         .manage(DocGate::default())
         .manage(UiLocale::default())
         .manage(sandbox::SandboxDocs::default())
@@ -1138,7 +1174,7 @@ pub fn run() {
                 std::env::current_dir().ok().as_deref(),
             );
             app.state::<Pending>().deliver(args);
-            app.set_menu(menu::build(app.handle(), "en", &[])?)?;
+            app.set_menu(menu::build(app.handle(), "en", &[], &HashSet::new())?)?;
             // The window starts hidden and the frontend shows it when ready. If the frontend never
             // gets that far, show it anyway so the user is not left with an invisible process.
             let handle = app.handle().clone();
@@ -1198,6 +1234,7 @@ pub fn run() {
             replace_in_folder,
             take_pending_paths,
             set_locale,
+            set_menu_item_enabled,
             set_extension_menu,
             sandbox_stage,
             sandbox_release,

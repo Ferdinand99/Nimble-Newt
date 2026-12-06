@@ -278,6 +278,8 @@ export const api = {
   mdRemoteImage: (docPath: string, url: string) => invoke<string>("md_remote_image", { docPath, url }),
   /** Opens an http, https or mailto link of an open document in the system's default program. */
   openExternal: (docPath: string, url: string) => invoke<void>("open_external", { docPath, url }),
+  /** Greys out or enables a native menu entry; the backend remembers it for rebuilt menus. */
+  setMenuItemEnabled: (id: string, enabled: boolean) => invoke<void>("set_menu_item_enabled", { id, enabled }),
   setLocale: (locale: string) => invoke<void>("set_locale", { locale }),
   appReady: (stages: Record<string, number>) => invoke<boolean>("app_ready", { frontendMs: performance.now(), stages }),
   selftestDone: (ok: boolean, message: string) => invoke<void>("selftest_done", { ok, message }),

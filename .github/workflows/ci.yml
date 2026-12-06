@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, "next/**"]
   workflow_dispatch:
 
 # Pull requests are checked by the pull_request event only, so a push to a PR branch runs CI

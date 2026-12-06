@@ -164,3 +164,18 @@
 .compare.plain .cm-insertedLine {
   background: none;
 }
+
+.compare-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--warn-fill);
+  color: var(--text);
+  font-size: 0.8125rem;
+}
+.compare-notice .icon {
+  flex: none;
+  color: var(--warn-text);
+}

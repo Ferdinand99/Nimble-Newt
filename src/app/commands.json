@@ -407,6 +407,9 @@
    "id": "view.completion"
   },
   {
+   "id": "compare.saved"
+  },
+  {
    "id": "compare.withTab"
   },
   {
@@ -769,6 +772,7 @@
     {
      "id": "tools.compare",
      "items": [
+      "compare.saved",
       "compare.withTab",
       "compare.withFile",
       "compare.files",

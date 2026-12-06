@@ -1,11 +1,13 @@
 import { getChunks, goToNextChunk, goToPreviousChunk, MergeView } from "@codemirror/merge";
+import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { editorExtensions } from "../editor/setup";
 import { api, errorMessage, type Comparison, type DiffOptions, type Hunk } from "../lib/api";
 import { debounce, h, icon } from "../lib/dom";
 import { t } from "../lib/i18n";
-import { basename } from "../lib/logic";
+import { basename, type Indent } from "../lib/logic";
+import { settings } from "../lib/settings";
 import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
 import { workspace, type Doc } from "./workspace";
@@ -56,21 +58,38 @@ function unmount(root: HTMLElement): void {
 const button = (label: string, ic: string, onClick: () => void): HTMLButtonElement =>
   h("button", { class: "btn btn-sm", type: "button", onclick: onClick }, icon(ic), h("span", {}, label));
 
-/** Compares two open tabs side by side. Edits in either pane go straight into the tab. */
-export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}): Promise<void> {
-  closeCompare();
-  if (!(await workspace.ensureLoaded(a)) || !(await workspace.ensureLoaded(b))) return;
-  const ta = workspace.textOf(a);
-  const tb = workspace.textOf(b);
-  if (!opts.plain && (ta.length > LARGE_CHARS || tb.length > LARGE_CHARS)) return compareLarge(a.title, b.title, ta, tb, a, b);
+/** One side of a side-by-side comparison. Without `onEdit` the side is read-only. */
+interface Pane {
+  text: string;
+  language: Extension;
+  indent: Indent;
+  /** Called, debounced, with the pane's text after it was edited. */
+  onEdit?: (text: string) => void;
+}
 
-  const [la, lb] = await Promise.all([workspace.languageExtensionFor(a), workspace.languageExtensionFor(b)]);
-  const m = mount(`${a.title}  ↔  ${b.title}`);
+interface SideBySide {
+  title: string;
+  a: Pane;
+  b: Pane;
+  /** No diff markers, no apply buttons: two tabs next to each other. */
+  plain?: boolean;
+  /** Something the user must know about the comparison, shown above it. */
+  notice?: string;
+  /** Apply buttons move changes only from the left side to the right one (the left side is not a tab). */
+  oneWay?: boolean;
+}
+
+const READ_ONLY: Extension = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
+
+function sideBySide(spec: SideBySide): void {
+  const opts = { plain: spec.plain };
+  const m = mount(spec.title);
   m.root.classList.toggle("plain", !!opts.plain);
+  if (spec.notice) m.root.insertBefore(noticeBox(spec.notice), m.body);
   let direction: "a-to-b" | "b-to-a" = "a-to-b";
 
-  const syncA = debounce(() => workspace.applyText(a, view.a.state.doc.toString()), 250);
-  const syncB = debounce(() => workspace.applyText(b, view.b.state.doc.toString()), 250);
+  const syncA = debounce(() => spec.a.onEdit?.(view.a.state.doc.toString()), 250);
+  const syncB = debounce(() => spec.b.onEdit?.(view.b.state.doc.toString()), 250);
   const refreshStats = debounce(() => {
     const n = getChunks(view.b.state)?.chunks.length ?? 0;
     m.stats.textContent = n === 0 ? t("compare.identical") : t("compare.differences", { n });
@@ -82,10 +101,11 @@ export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}
         refreshStats();
       }
     });
+  const pane = (p: Pane, sync: () => void) => ({ doc: p.text, extensions: [editorExtensions(workspace.viewOptions(p.indent), p.language), p.onEdit ? listen(sync) : READ_ONLY] });
 
   const view = new MergeView({
-    a: { doc: ta, extensions: [editorExtensions(workspace.viewOptions(a.indent), la), listen(syncA)] },
-    b: { doc: tb, extensions: [editorExtensions(workspace.viewOptions(b.indent), lb), listen(syncB)] },
+    a: pane(spec.a, syncA),
+    b: pane(spec.b, syncB),
     parent: m.body,
     revertControls: opts.plain ? undefined : direction,
     highlightChanges: !opts.plain,
@@ -108,7 +128,7 @@ export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}
     view.b.focus();
   };
   m.bar.append(
-    ...(opts.plain ? [] : [button(t("compare.previous"), "arrow-up", prev), button(t("compare.next"), "arrow-down", next), dirBtn]),
+    ...(opts.plain ? [] : [button(t("compare.previous"), "arrow-up", prev), button(t("compare.next"), "arrow-down", next), ...(spec.oneWay ? [] : [dirBtn])]),
     h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: closeCompare }, t(opts.plain ? "split.closeTabs" : "compare.close")),
   );
   if (opts.plain) m.stats.textContent = "";
@@ -124,18 +144,43 @@ export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}
   current = { root: m.root, destroy, close: destroy, next, prev };
 }
 
+/** Compares two open tabs side by side. Edits in either pane go straight into the tab. */
+export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}): Promise<void> {
+  closeCompare();
+  if (!(await workspace.ensureLoaded(a)) || !(await workspace.ensureLoaded(b))) return;
+  const ta = workspace.textOf(a);
+  const tb = workspace.textOf(b);
+  if (!opts.plain && (ta.length > LARGE_CHARS || tb.length > LARGE_CHARS)) return compareLarge(a.title, b.title, ta, tb, a, b);
+
+  const [la, lb] = await Promise.all([workspace.languageExtensionFor(a), workspace.languageExtensionFor(b)]);
+  sideBySide({
+    title: `${a.title}  ↔  ${b.title}`,
+    plain: opts.plain,
+    a: { text: ta, language: la, indent: a.indent, onEdit: (text) => workspace.applyText(a, text) },
+    b: { text: tb, language: lb, indent: b.indent, onEdit: (text) => workspace.applyText(b, text) },
+  });
+}
+
 // ---- large comparisons ---------------------------------------------------------------
 
 interface HunkSource {
   title: string;
+  /** Something the user must know about the comparison, shown above it. */
+  notice?: string;
+  /** Names of the two sides; "First" and "Second" when missing. */
+  sides?: [string, string];
   comparison: Comparison;
   preview(side: "a" | "b", start: number, len: number): Promise<string[]>;
   jump?(side: "a" | "b", line: number): void | Promise<void>;
 }
 
+const noticeBox = (text: string): HTMLElement => h("div", { class: "compare-notice", role: "status" }, icon("alert"), h("span", {}, text));
+
 function showHunks(src: HunkSource): void {
   closeCompare();
   const m = mount(src.title);
+  if (src.notice) m.root.insertBefore(noticeBox(src.notice), m.body);
+  const [nameA, nameB] = src.sides ?? [t("compare.sideA"), t("compare.sideB")];
   const c = src.comparison;
   m.stats.textContent = c.identical ? t("compare.identical") : t("compare.largeSummary", { hunks: c.hunks.length, added: c.addedLines, removed: c.removedLines }) + (c.timedOut ? ` ${t("compare.timedOut")}` : "");
   m.bar.append(h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: closeCompare }, t("compare.close")));
@@ -153,8 +198,8 @@ function showHunks(src: HunkSource): void {
     selected?.removeAttribute("aria-current");
     li.setAttribute("aria-current", "true");
     selected = li;
-    titleA.textContent = `${t("compare.sideA")} · ${t("compare.lines", { from: hunk.aStart + 1, to: hunk.aStart + hunk.aLen })}`;
-    titleB.textContent = `${t("compare.sideB")} · ${t("compare.lines", { from: hunk.bStart + 1, to: hunk.bStart + hunk.bLen })}`;
+    titleA.textContent = `${nameA} · ${t("compare.lines", { from: hunk.aStart + 1, to: hunk.aStart + hunk.aLen })}`;
+    titleB.textContent = `${nameB} · ${t("compare.lines", { from: hunk.bStart + 1, to: hunk.bStart + hunk.bLen })}`;
     const [a, b] = await Promise.all([src.preview("a", hunk.aStart, Math.min(hunk.aLen, 200)), src.preview("b", hunk.bStart, Math.min(hunk.bLen, 200))]);
     sideA.replaceChildren(titleA, a.join("\n") || t("compare.nothing"));
     sideB.replaceChildren(titleB, b.join("\n") || t("compare.nothing"));
@@ -173,7 +218,8 @@ function showHunks(src: HunkSource): void {
   current = { root: m.root, destroy: () => unmount(m.root), close: () => { unmount(m.root); current = null; } };
 }
 
-async function compareLarge(titleA: string, titleB: string, ta: string, tb: string, a?: Doc, b?: Doc): Promise<void> {
+/** A comparison done in Rust: the diff runs there and the result is a list of changed blocks. `extra` overrides what is shown. */
+async function compareLarge(titleA: string, titleB: string, ta: string, tb: string, a?: Doc, b?: Doc, extra: Partial<HunkSource> = {}): Promise<void> {
   toast(t("compare.largeStart"), "info");
   try {
     const options: DiffOptions = { whitespace: "exact", ignoreCase: false, timeoutMs: 20000 };
@@ -192,10 +238,66 @@ async function compareLarge(titleA: string, titleB: string, ta: string, tb: stri
           workspace.goTo(line, 0);
         }
       },
+      ...extra,
     });
   } catch (e) {
     toast(errorMessage(e), "error");
   }
+}
+
+/** What is on disk for a tab, with a notice when that is not what the tab was opened from. `null` when it could not be read. */
+async function savedVersion(doc: Doc): Promise<{ text: string; notice?: string } | null> {
+  const path = doc.path!;
+  const eol = settings.value.defaultEol;
+  const [mtime] = await api.fileMtimes([path]).catch(() => [undefined]);
+  if (mtime === null) {
+    // The best "saved version" left is the text from when the tab last read or wrote the file.
+    return { text: doc.savedDoc ? doc.savedDoc.toString() : "", notice: t("compare.deleted") };
+  }
+  try {
+    // The tab's own encoding, unless it was changed since the file was read (then the file on disk still has the old one).
+    let f = doc.forceDirty ? await api.openFile(path, eol) : await api.openFileAs(path, doc.encoding, eol);
+    if (f.lossy && !doc.forceDirty) f = await api.openFile(path, eol);
+    const changed = doc.savedMtime !== null && f.mtimeMs !== doc.savedMtime;
+    return { text: f.text.replace(/\r\n?/g, "\n"), notice: changed ? t("compare.changedOnDisk") : undefined };
+  } catch (e) {
+    toast(`${doc.title}: ${errorMessage(e)}`, "error");
+    return null;
+  }
+}
+
+/**
+ * Compares the active tab with the file on disk: the file on the left (read only), the tab on the right. The apply
+ * buttons copy a change from the file into the tab, so nothing is written to disk until the tab is saved.
+ */
+export async function compareWithSaved(): Promise<void> {
+  const doc = workspace.active;
+  if (!doc) return;
+  if (!doc.path) return void toast(t("compare.needsFile"), "info");
+  if (doc.large) return void toast(t("large.notAvailable"), "info");
+  closeCompare();
+  if (!(await workspace.ensureLoaded(doc))) return;
+  const saved = await savedVersion(doc);
+  if (!saved || workspace.active !== doc) return;
+  const buffer = workspace.textOf(doc);
+  const title = `${doc.title}  ·  ${t("compare.onDisk")}  ↔  ${t("compare.inEditor")}`;
+  if (saved.text.length > LARGE_CHARS || buffer.length > LARGE_CHARS) {
+    return compareLarge(doc.title, doc.title, saved.text, buffer, undefined, doc, { title: `${title}  (${t("compare.largeMode")})`, notice: saved.notice, sides: [t("compare.onDisk"), t("compare.inEditor")],
+      jump: async (_side, line) => {
+        closeCompare();
+        workspace.goTo(line, 0);
+      },
+    });
+  }
+  const language = await workspace.languageExtensionFor(doc);
+  if (workspace.active !== doc) return;
+  sideBySide({
+    title,
+    notice: saved.notice,
+    oneWay: true,
+    a: { text: saved.text, language, indent: doc.indent },
+    b: { text: buffer, language, indent: doc.indent, onEdit: (text) => workspace.applyText(doc, text) },
+  });
 }
 
 /** Compares the active tab with another open tab chosen from a list. */

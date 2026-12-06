@@ -4,9 +4,9 @@
 
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tauri::menu::{
-    Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder,
+    Menu, MenuBuilder, MenuItemBuilder, MenuItemKind, PredefinedMenuItem, Submenu, SubmenuBuilder,
 };
 use tauri::{AppHandle, Wry};
 
@@ -126,6 +126,8 @@ struct Ctx<'a> {
     t: HashMap<String, String>,
     cmds: HashMap<String, Command>,
     mac: bool,
+    /// Items that are shown greyed out (see [`set_item_enabled`]); a rebuilt menu keeps them that way.
+    disabled: &'a HashSet<String>,
 }
 
 impl Ctx<'_> {
@@ -147,7 +149,7 @@ impl Ctx<'_> {
     }
 
     fn item(&self, id: &str, accel: Option<&str>) -> tauri::Result<tauri::menu::MenuItem<Wry>> {
-        let mut b = MenuItemBuilder::with_id(id, self.l(id));
+        let mut b = MenuItemBuilder::with_id(id, self.l(id)).enabled(!self.disabled.contains(id));
         if let Some(a) = accel {
             b = b.accelerator(a);
         }
@@ -222,7 +224,12 @@ pub struct Extra {
     pub label: String,
 }
 
-pub fn build(app: &AppHandle, locale: &str, extras: &[Extra]) -> tauri::Result<Menu<Wry>> {
+pub fn build(
+    app: &AppHandle,
+    locale: &str,
+    extras: &[Extra],
+    disabled: &HashSet<String>,
+) -> tauri::Result<Menu<Wry>> {
     let spec: Spec = serde_json::from_str(COMMANDS).expect("commands.json is valid");
     let mac = cfg!(target_os = "macos");
     let ctx = Ctx {
@@ -234,6 +241,7 @@ pub fn build(app: &AppHandle, locale: &str, extras: &[Extra]) -> tauri::Result<M
             .map(|c| (c.id.clone(), c))
             .collect(),
         mac,
+        disabled,
     };
 
     let mut menu = MenuBuilder::new(app);
@@ -280,6 +288,25 @@ pub fn build(app: &AppHandle, locale: &str, extras: &[Extra]) -> tauri::Result<M
         menu = menu.item(&sub);
     }
     menu.build()
+}
+
+/// Greys out (or enables again) the entry `id` of the menu that is showing. The caller keeps the set of disabled ids
+/// and passes it to [`build`], so a menu that is rebuilt (a new language, new extension commands) keeps the state.
+pub fn set_item_enabled(app: &AppHandle, id: &str, enabled: bool) {
+    fn walk(items: Vec<MenuItemKind<Wry>>, id: &str, enabled: bool) {
+        for kind in items {
+            match kind {
+                MenuItemKind::MenuItem(m) if m.id().as_ref() == id => {
+                    let _ = m.set_enabled(enabled);
+                }
+                MenuItemKind::Submenu(s) => walk(s.items().unwrap_or_default(), id, enabled),
+                _ => {}
+            }
+        }
+    }
+    if let Some(menu) = app.menu() {
+        walk(menu.items().unwrap_or_default(), id, enabled);
+    }
 }
 
 #[cfg(test)]
