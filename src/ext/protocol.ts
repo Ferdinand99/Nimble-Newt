@@ -12,6 +12,8 @@ export const LIMITS = {
   keyChars: 100,
   valueChars: 64 * 1024,
   callsPerSecond: 200,
+  /** At most this many `ui.message` toasts per command run. */
+  messagesPerCommand: 10,
   commandTimeoutMs: 10_000,
   /** The sandbox iframe owns the command timeout; the app's own clock runs this much longer, as a backstop. */
   commandBackstopMs: 2_000,

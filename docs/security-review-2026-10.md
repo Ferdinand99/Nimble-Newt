@@ -30,7 +30,7 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
 | NN-02 | Medium | Extensions can send data out through WebRTC from the sandbox iframe | Fixed: extensions run in a Web Worker (ships in 0.3.0) |
 | NN-03 | Low | Replace in folder wrote lossily decoded files and had no modification-time check | Fixed in #27 |
 | NN-04 | Low | Folder search was quadratic on long lines | Fixed in #27 |
-| NN-05 | Low | Extension timeouts depend on host timers; storage rate; `ui.*` calls outside commands | Fixed: the timeout now terminates the worker, also for a script that tries to hide from it (ships in 0.3.0); storage writes are rate limited and `ui.*` calls outside a running command are refused (ships in 0.4.1) |
+| NN-05 | Low | Extension timeouts depend on host timers; storage rate; `ui.*` calls outside commands | Fixed: the timeout now terminates the worker, also for a script that tries to hide from it (ships in 0.3.0); storage writes are limited by count and by bytes, and `ui.*`, `editor.*` and `clipboard.*` calls outside a running command are refused (ships in 0.4.1) |
 | NN-06 | Low | Update version not covered by the signature; actions pinned by tag; signing key exposed to the build action | Partly fixed in #27 (actions pinned to commit SHAs). Open: the rest |
 | NN-07 | Info | `extract_zip` panic, install check, FIFOs, plaintext session buffers, `h()` helper trap, test hooks in release builds, optional signing | Partly fixed in #27 (the panic and non-regular files) and #32 (the `h()` helper refuses `innerHTML`, `outerHTML`, `srcdoc` and text `on*` handlers). The other notes are open |
 
@@ -94,11 +94,19 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
 
 ## Accepted and open items
 
-- **NN-05, remainder, fixed.** Storage writes (`storage.set` and `storage.remove`) are limited in the backend to 30 per
-  extension in any 10 seconds, and `ui.*` calls are refused unless a command of that extension is running (checked in
-  the host, with tests in Rust and vitest). See [extensions.md](extensions.md). The limits are a guard against a
-  runaway or noisy extension, not a quota: 30 writes of up to 64 KB per 10 seconds is still a lot of disk traffic, and
-  CPU and memory use remain out of scope. (The timeout part was fixed earlier, see above.)
+- **NN-05, remainder, fixed.**
+  - Storage writes (`storage.set` and `storage.remove` that change the store) are limited in the backend per extension
+    by count (30 in any 10 seconds) and by bytes (8 MB actually written in any minute). Every write rewrites the whole
+    store file, up to 1 MB, so the count alone allowed about 3 MB/s (roughly 260 GB a day); with the byte budget the
+    worst case is about 11 GB a day. Only writes that really happen are counted.
+  - `ui.*`, `editor.*` (reads and writes) and `clipboard.writeText` are refused unless a command of that extension,
+    started through the app, is running. v1 has no event handlers, so there is no other legitimate moment. Not
+    gated: `storage.*` (limited as above, nothing the user sees) and `commands.register`.
+  - Residual: the host cannot attribute a call to a particular command, so while a command runs, the extension's own
+    timers are served too. Narrowed by one open dialog per extension and at most 10 toasts per command run.
+  - Checked in the host and the backend, with tests in Rust and vitest. See [extensions.md](extensions.md). The limits
+    guard against a runaway or noisy extension; CPU and memory use remain out of scope. (The timeout part was fixed
+    earlier, see above.)
 - **NN-06, remainder, open.** The update version is not part of the signed data, and the signing key reaches the
   build action as a repository secret. The recommendation is to run the signing job in a GitHub environment named
   `release` with required reviewers and move the key secrets there; it is not applied because adding the environment

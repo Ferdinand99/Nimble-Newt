@@ -149,8 +149,9 @@ describe("Sandbox", () => {
 
   it("answers a call from the extension only if it passes the checks, and refuses one without the permission", async () => {
     const handle = vi.fn(async () => "the text");
-    const { posted, fromFrame } = await boot(["editor.read"], handle);
+    const { sb, posted, fromFrame } = await boot(["editor.read"], handle);
     await fromFrame({ event: "ready" });
+    void sb.run("go");
     await fromFrame({ id: 5, method: "editor.getText", params: {} });
     expect(handle).toHaveBeenCalledWith("editor.getText", {});
     expect(posted).toHaveBeenLastCalledWith({ id: 5, result: "the text" }, "*");
@@ -204,14 +205,75 @@ describe("Sandbox", () => {
       expect(posted).toHaveBeenLastCalledWith({ id: 6, error: expect.stringContaining("only allowed while a command") }, "*");
     });
 
-    it("only limits ui calls: other methods work outside commands", async () => {
+    const acting: [string, Record<string, unknown>][] = [
+      ["editor.getText", {}],
+      ["editor.getSelection", {}],
+      ["editor.getLanguage", {}],
+      ["editor.getFileName", {}],
+      ["editor.replaceSelection", { text: "x" }],
+      ["editor.insertText", { text: "x" }],
+      ["editor.replaceAll", { text: "x" }],
+      ["clipboard.writeText", { text: "x" }],
+    ];
+
+    it.each(acting)("refuses %s while no command is running, and answers it during one", async (method, params) => {
       const handle = vi.fn(async () => "v");
-      const { posted, fromFrame } = await boot(["ui", "storage", "editor.read"], handle);
+      const { sb, posted, fromFrame, onDead } = await boot(["editor.read", "editor.write", "clipboard.write"], handle);
+      await fromFrame({ event: "ready" });
+      await fromFrame({ id: 5, method, params });
+      expect(handle).not.toHaveBeenCalled();
+      expect(posted).toHaveBeenLastCalledWith({ id: 5, error: expect.stringContaining("only allowed while a command") }, "*");
+      void sb.run("go");
+      await fromFrame({ id: 6, method, params });
+      expect(handle).toHaveBeenCalledWith(method, params);
+      expect(posted).toHaveBeenLastCalledWith({ id: 6, result: "v" }, "*");
+      expect(onDead).not.toHaveBeenCalled();
+    });
+
+    it("does not gate storage or command registration", async () => {
+      const handle = vi.fn(async () => "v");
+      const { sb, posted, fromFrame } = await boot(["storage"], handle);
       await fromFrame({ event: "ready" });
       await fromFrame({ id: 5, method: "storage.get", params: { key: "k" } });
-      await fromFrame({ id: 6, method: "editor.getText", params: {} });
+      await fromFrame({ id: 6, method: "storage.set", params: { key: "k", value: "v" } });
+      await fromFrame({ id: 7, method: "commands.register", params: { id: "go" } });
       expect(handle).toHaveBeenCalledTimes(2);
-      expect(posted).toHaveBeenLastCalledWith({ id: 6, result: "v" }, "*");
+      expect(sb.hasCommand("go")).toBe(true);
+      expect(posted).toHaveBeenLastCalledWith({ id: 7, result: null }, "*");
+    });
+
+    it("allows one dialog at a time, also when a timer of the extension asks for another", async () => {
+      let answer: (v: unknown) => void = () => {};
+      const handle = vi.fn(() => new Promise<unknown>((r) => (answer = r)));
+      const { sb, posted, fromFrame } = await boot(["ui"], handle);
+      await fromFrame({ event: "ready" });
+      void sb.run("go");
+      await fromFrame({ id: 5, method: "ui.prompt", params: { title: "one" } });
+      await fromFrame({ id: 6, method: "ui.pick", params: { title: "two", items: ["a"] } });
+      expect(handle).toHaveBeenCalledTimes(1);
+      expect(posted).toHaveBeenLastCalledWith({ id: 6, error: expect.stringContaining("already open") }, "*");
+      answer("typed");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(posted).toHaveBeenLastCalledWith({ id: 5, result: "typed" }, "*");
+      // Closed: the next one is fine.
+      void fromFrame({ id: 7, method: "ui.prompt", params: { title: "three" } });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(handle).toHaveBeenCalledTimes(2);
+    });
+
+    it("caps the toasts of one command run and starts counting again with the next run", async () => {
+      const handle = vi.fn(async () => null);
+      const { sb, posted, fromFrame, onDead } = await boot(["ui"], handle);
+      await fromFrame({ event: "ready" });
+      void sb.run("go");
+      for (let i = 0; i < LIMITS.messagesPerCommand + 3; i++) await fromFrame({ id: 100 + i, method: "ui.message", params: { text: "t" } });
+      expect(handle).toHaveBeenCalledTimes(LIMITS.messagesPerCommand);
+      expect(posted).toHaveBeenLastCalledWith({ id: 100 + LIMITS.messagesPerCommand + 2, error: expect.stringContaining("messages per command") }, "*");
+      await fromFrame({ id: 1, result: null });
+      void sb.run("go");
+      await fromFrame({ id: 500, method: "ui.message", params: { text: "t" } });
+      expect(handle).toHaveBeenCalledTimes(LIMITS.messagesPerCommand + 1);
+      expect(onDead).not.toHaveBeenCalled();
     });
   });
 
@@ -276,6 +338,7 @@ describe("Sandbox", () => {
     it("stops a flood of calls", async () => {
       const { sb, onDead, fromFrame } = await boot(["editor.read"]);
       await fromFrame({ event: "ready" });
+      sb.run("go").catch(() => {});
       await burst(fromFrame, (i) => ({ id: i + 1, method: "editor.getText", params: {} }));
       expect(onDead).toHaveBeenCalledExactlyOnceWith("rate-limit");
       expect(sb.running).toBe(false);
@@ -284,6 +347,7 @@ describe("Sandbox", () => {
     it("leaves a busy but legitimate extension alone", async () => {
       const { sb, onDead, fromFrame } = await boot(["editor.read"]);
       await fromFrame({ event: "ready" });
+      void sb.run("go");
       for (let i = 0; i < 100; i++) await fromFrame({ id: i + 1, method: "editor.getText", params: {} });
       await vi.advanceTimersByTimeAsync(1100);
       for (let i = 0; i < 100; i++) await fromFrame({ id: i + 1, method: "editor.getText", params: {} });

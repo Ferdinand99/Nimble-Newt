@@ -22,11 +22,15 @@ pub const MAX_COMMANDS: usize = 50;
 pub const MAX_STORAGE_KEY: usize = 100;
 pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
 pub const MAX_STORAGE_TOTAL: u64 = 1024 * 1024;
-/// At most this many storage writes (`set` and `remove`) per extension in any window of
-/// [`STORAGE_WRITE_WINDOW`]. Every write rewrites the whole store file (up to 1 MB), so an
-/// extension that writes in a loop would otherwise wear the disk.
+/// Limits on storage writes (`set` and `remove` that change the store), per extension. Every write rewrites
+/// (and syncs) the whole store file, up to 1 MB, so a count alone is not enough: 30 writes of a full store are
+/// 30 MB. Two sliding windows apply together: at most [`STORAGE_WRITES_PER_WINDOW`] writes in
+/// [`STORAGE_WRITE_WINDOW`], and at most [`STORAGE_BYTES_PER_BUDGET_WINDOW`] bytes actually written in
+/// [`STORAGE_BUDGET_WINDOW`] (8 MB a minute is at most about 11 GB a day, against about 260 GB with the count alone).
 pub const STORAGE_WRITES_PER_WINDOW: usize = 30;
 pub const STORAGE_WRITE_WINDOW: Duration = Duration::from_secs(10);
+pub const STORAGE_BYTES_PER_BUDGET_WINDOW: u64 = 8 * 1024 * 1024;
+pub const STORAGE_BUDGET_WINDOW: Duration = Duration::from_secs(60);
 const MAX_DEPTH: usize = 8;
 const MAX_PATH_LEN: usize = 200;
 const MANIFEST_FILE: &str = "manifest.json";
@@ -672,12 +676,14 @@ struct State {
 }
 
 /// Sliding-window record of the recent storage writes of each extension. Shared by every clone of the store.
-type WriteLog = Arc<Mutex<HashMap<String, VecDeque<Instant>>>>;
+type WriteLog = Arc<Mutex<HashMap<String, VecDeque<(Instant, u64)>>>>;
 
 #[derive(Clone)]
 pub struct ExtensionStore {
     root: PathBuf,
     writes: WriteLog,
+    max_writes: usize,
+    max_bytes: u64,
 }
 
 impl ExtensionStore {
@@ -685,28 +691,51 @@ impl ExtensionStore {
         ExtensionStore {
             root,
             writes: WriteLog::default(),
+            max_writes: STORAGE_WRITES_PER_WINDOW,
+            max_bytes: STORAGE_BYTES_PER_BUDGET_WINDOW,
         }
     }
 
-    /// Counts one storage write of `id` at `now` and refuses it when the extension already made
-    /// [`STORAGE_WRITES_PER_WINDOW`] writes in the last [`STORAGE_WRITE_WINDOW`]. Refused writes are
-    /// not counted, so a caller that backs off gets through again after the window has passed.
-    fn allow_write_at(&self, id: &str, now: Instant) -> Result<()> {
+    /// The same store with other storage write limits (writes per [`STORAGE_WRITE_WINDOW`], bytes per
+    /// [`STORAGE_BUDGET_WINDOW`]); for tests that write a lot on purpose.
+    pub fn with_write_limits(mut self, max_writes: usize, max_bytes: u64) -> Self {
+        self.max_writes = max_writes;
+        self.max_bytes = max_bytes;
+        self
+    }
+
+    /// Books one storage write of `bytes` bytes for `id` at `now`, or refuses it when the extension already used
+    /// its count in [`STORAGE_WRITE_WINDOW`] or would pass its byte budget in [`STORAGE_BUDGET_WINDOW`]. Only
+    /// writes that really happen are booked (call it right before the file is written), and a refused write is not
+    /// booked, so a caller that backs off gets through again once the window has passed.
+    fn reserve_write_at(&self, id: &str, now: Instant, bytes: u64) -> Result<()> {
         let mut log = self.writes.lock().unwrap_or_else(|p| p.into_inner());
-        let times = log.entry(id.to_string()).or_default();
-        while times
+        let log = log.entry(id.to_string()).or_default();
+        while log
             .front()
-            .is_some_and(|t| now.saturating_duration_since(*t) >= STORAGE_WRITE_WINDOW)
+            .is_some_and(|(t, _)| now.saturating_duration_since(*t) >= STORAGE_BUDGET_WINDOW)
         {
-            times.pop_front();
+            log.pop_front();
         }
-        if times.len() >= STORAGE_WRITES_PER_WINDOW {
+        let recent = log
+            .iter()
+            .filter(|(t, _)| now.saturating_duration_since(*t) < STORAGE_WRITE_WINDOW)
+            .count();
+        if recent >= self.max_writes {
             return bad(format!(
-                "too many storage writes (at most {STORAGE_WRITES_PER_WINDOW} in {} seconds); try again shortly",
+                "too many storage writes (at most {} in {} seconds); try again shortly",
+                self.max_writes,
                 STORAGE_WRITE_WINDOW.as_secs()
             ));
         }
-        times.push_back(now);
+        let used: u64 = log.iter().map(|(_, b)| *b).sum();
+        if used.saturating_add(bytes) > self.max_bytes {
+            return bad(format!(
+                "storage write budget used up (at most {} MB a minute); try again shortly",
+                self.max_bytes / (1024 * 1024)
+            ));
+        }
+        log.push_back((now, bytes));
         Ok(())
     }
 
@@ -1039,7 +1068,6 @@ impl ExtensionStore {
     pub fn storage_set(&self, id: &str, key: &str, value: &serde_json::Value) -> Result<()> {
         Self::check_key(key)?;
         let path = self.storage_path(id)?;
-        self.allow_write_at(id, Instant::now())?;
         if serde_json::to_vec(value)?.len() > MAX_STORAGE_VALUE {
             return bad("storage value is larger than 64 KB");
         }
@@ -1049,16 +1077,18 @@ impl ExtensionStore {
         if bytes.len() as u64 > MAX_STORAGE_TOTAL {
             return bad("storage would exceed 1 MB in total");
         }
+        self.reserve_write_at(id, Instant::now(), bytes.len() as u64)?;
         fileio::write_bytes_atomic(&path, &bytes)
     }
 
     pub fn storage_remove(&self, id: &str, key: &str) -> Result<()> {
         Self::check_key(key)?;
         let path = self.storage_path(id)?;
-        self.allow_write_at(id, Instant::now())?;
         let mut map = Self::load_storage(&path);
         if map.remove(key).is_some() {
-            fileio::write_bytes_atomic(&path, &serde_json::to_vec(&map)?)?;
+            let bytes = serde_json::to_vec(&map)?;
+            self.reserve_write_at(id, Instant::now(), bytes.len() as u64)?;
+            fileio::write_bytes_atomic(&path, &bytes)?;
         }
         Ok(())
     }
@@ -2110,7 +2140,9 @@ mod tests {
 
     #[test]
     fn storage_total_limit() {
+        // This test writes about 9 MB on purpose; the write limits are tested separately.
         let (t, s) = store();
+        let s = s.with_write_limits(usize::MAX, u64::MAX);
         install_default(&s, &t);
         let id = "com.example.hello";
         let v = json!("v".repeat(60 * 1024));
@@ -2173,12 +2205,13 @@ mod tests {
         }
         let e = s.storage_set(id, "k", &json!("one too many")).unwrap_err();
         assert!(e.to_string().contains("too many storage writes"), "{e}");
-        // The refused write did not happen, removals count as writes, reads are free.
+        // The refused write did not happen, removals that change the store count as writes, reads are free.
         assert_eq!(
             s.storage_get(id, "k").unwrap(),
             Some(json!(STORAGE_WRITES_PER_WINDOW - 1))
         );
         assert!(s.storage_remove(id, "k").is_err());
+        assert!(s.storage_get(id, "k").unwrap().is_some());
         assert!(s.storage_get(id, "k").is_ok());
         // Another extension has its own budget.
         s.storage_set("com.example.bbb", "k", &json!(1)).unwrap();
@@ -2191,19 +2224,71 @@ mod tests {
         let id = "com.example.hello";
         let t0 = Instant::now();
         for _ in 0..STORAGE_WRITES_PER_WINDOW {
-            s.allow_write_at(id, t0).unwrap();
+            s.reserve_write_at(id, t0, 1).unwrap();
         }
         // A caller that keeps pushing does not extend its own ban.
         let just_before = t0 + STORAGE_WRITE_WINDOW - Duration::from_millis(1);
         for _ in 0..100 {
-            assert!(s.allow_write_at(id, just_before).is_err());
+            assert!(s.reserve_write_at(id, just_before, 1).is_err());
         }
         // Once the window has passed the whole budget is back.
         let after = t0 + STORAGE_WRITE_WINDOW;
         for _ in 0..STORAGE_WRITES_PER_WINDOW {
-            s.allow_write_at(id, after).unwrap();
+            s.reserve_write_at(id, after, 1).unwrap();
         }
-        assert!(s.allow_write_at(id, after).is_err());
+        assert!(s.reserve_write_at(id, after, 1).is_err());
+    }
+
+    #[test]
+    fn storage_writes_have_a_byte_budget_too() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        let t0 = Instant::now();
+        let mb = 1024 * 1024;
+        // Eight writes of a full store (1 MB each) use the budget of a minute, far below the count limit.
+        for i in 0..8 {
+            s.reserve_write_at(id, t0 + Duration::from_secs(i), mb)
+                .unwrap();
+        }
+        let e = s
+            .reserve_write_at(id, t0 + Duration::from_secs(9), 1)
+            .unwrap_err();
+        assert!(e.to_string().contains("budget"), "{e}");
+        // Refusals are not booked; the budget comes back as old writes leave the window.
+        for _ in 0..50 {
+            assert!(s
+                .reserve_write_at(id, t0 + Duration::from_secs(10), mb)
+                .is_err());
+        }
+        s.reserve_write_at(id, t0 + STORAGE_BUDGET_WINDOW, mb)
+            .unwrap();
+        // Through the real API: the same budget applies to stored data.
+        let tight = ExtensionStore::new(s.root().to_path_buf()).with_write_limits(1000, 600);
+        let v = json!("v".repeat(200));
+        tight.storage_set(id, "a", &v).unwrap();
+        tight.storage_set(id, "a", &v).unwrap();
+        let e = tight.storage_set(id, "b", &v).unwrap_err().to_string();
+        assert!(e.contains("budget"), "{e}");
+        assert_eq!(tight.storage_get(id, "b").unwrap(), None);
+    }
+
+    #[test]
+    fn writes_that_are_refused_or_change_nothing_use_no_budget() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        for _ in 0..(3 * STORAGE_WRITES_PER_WINDOW) {
+            // Too big, a bad key, a missing key: none of them writes anything.
+            assert!(s
+                .storage_set(id, "big", &json!("v".repeat(MAX_STORAGE_VALUE)))
+                .is_err());
+            assert!(s.storage_set(id, "", &json!(1)).is_err());
+            s.storage_remove(id, "never-set").unwrap();
+        }
+        for i in 0..STORAGE_WRITES_PER_WINDOW {
+            s.storage_set(id, "k", &json!(i)).unwrap();
+        }
     }
 
     #[test]
