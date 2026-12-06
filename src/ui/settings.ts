@@ -1,6 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { checkForUpdates } from "../app/updater";
-import { EOLS, listEncodings } from "../lib/api";
+import { api, EOLS, listEncodings } from "../lib/api";
 import { h } from "../lib/dom";
 import { LOCALE_CODES, LOCALES, t } from "../lib/i18n";
 import { FONT_MAX, FONT_MIN, settings, type Settings } from "../lib/settings";
@@ -36,6 +36,14 @@ function select<K extends "defaultEncoding" | "defaultEol" | "locale">(key: K, v
   return sel;
 }
 
+/** The dictionary for tabs that have not picked one: "Automatic" follows the interface language. */
+function spellLanguageSelect(langs: { id: string; name: string }[]): HTMLElement {
+  const sel = h("select", { class: "input", style: "width:auto", "aria-label": t("settings.spellLanguage") });
+  for (const [value, text] of [["auto", t("settings.langAuto")], ...langs.map((l) => [l.id, l.name])]) sel.append(h("option", { value, selected: settings.value.spellLanguage === value }, text));
+  sel.addEventListener("change", () => settings.set({ spellLanguage: sel.value }));
+  return sel;
+}
+
 function stepper(key: "fontSize" | "tabSize", min: number, max: number, label: string): HTMLElement {
   const input = h("input", { class: "input", type: "number", min: String(min), max: String(max), value: String(settings.value[key]), "aria-label": label });
   const set = (n: number) => {
@@ -56,6 +64,8 @@ export async function openSettings(): Promise<void> {
     const g = e.group === "Unicode" ? t("enc.group.unicode") : t(`enc.group.${e.group}`);
     groups.set(g, [...(groups.get(g) ?? []), e.label]);
   }
+  const spellList = await api.spellLanguages().catch(() => []);
+  const spellLangs = Array.isArray(spellList) ? spellList : [];
   const list = (...rows: HTMLElement[]) => h("ul", { class: "inset-list" }, ...rows);
   const body = [
     h("div", { class: "group-title" }, t("settings.appearance")),
@@ -80,6 +90,12 @@ export async function openSettings(): Promise<void> {
       row(t("settings.restoreSession"), toggle("restoreSession", t("settings.restoreSession")), t("settings.restoreSessionHint")),
       row(t("settings.editorconfig"), toggle("editorconfig", t("settings.editorconfig")), t("settings.editorconfigHint")),
       row(t("settings.gitMarkers"), toggle("gitMarkers", t("settings.gitMarkers")), t("settings.gitMarkersHint")),
+    ),
+    h("div", { class: "group-title" }, t("settings.spelling")),
+    list(
+      row(t("settings.spellcheck"), toggle("spellcheck", t("settings.spellcheck")), t("settings.spellcheckHint")),
+      row(t("settings.spellcheckCode"), toggle("spellcheckCode", t("settings.spellcheckCode")), t("settings.spellcheckCodeHint")),
+      row(t("settings.spellLanguage"), spellLanguageSelect(spellLangs), t("settings.spellLanguageHint")),
     ),
     h("div", { class: "group-title" }, t("settings.updates")),
     list(

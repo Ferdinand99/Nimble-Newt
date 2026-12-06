@@ -16,6 +16,7 @@ pub mod largefile;
 pub mod mdassets;
 pub mod search;
 pub mod session;
+pub mod spell;
 pub mod update;
 pub mod userlang;
 

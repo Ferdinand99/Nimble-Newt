@@ -5,6 +5,8 @@ export interface MenuEntry {
   run?: () => void;
   checked?: boolean;
   separator?: boolean;
+  /** Shown greyed out and does nothing (a line of explanation, such as "No suggestions"). */
+  disabled?: boolean;
 }
 
 let openMenu: { el: HTMLElement; off: () => void } | null = null;
@@ -28,6 +30,7 @@ export function showMenu(entries: MenuEntry[], anchor: HTMLElement | { x: number
       type: "button",
       role: "menuitem",
       "aria-checked": e.checked === undefined ? undefined : String(e.checked),
+      disabled: e.disabled,
       onclick: () => {
         closeMenu();
         e.run?.();

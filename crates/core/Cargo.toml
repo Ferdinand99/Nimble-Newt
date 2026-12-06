@@ -27,6 +27,9 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 url = "2"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 ec4rs = "1.2"
+# Spell checking (spell.rs): a Hunspell-compatible checker (MPL-2.0), and the decoder for the bundled word lists (gzip).
+spellbook = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 # Reads the branch and the HEAD version of a file (git.rs), and nothing else. Only `sha1` is enabled: no network transport,
 # credential helper, attributes or filters, status, diff or merge, so no feature that starts a program is compiled in.
 gix = { version = "0.91", default-features = false, features = ["sha1"] }

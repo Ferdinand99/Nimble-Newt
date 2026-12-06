@@ -50,6 +50,8 @@ export interface TabMeta {
   mdView?: string | null;
   /** The encoding the file on disk has, as the tab last read or wrote it; missing in older sessions. */
   diskEncoding?: Encoding | null;
+  /** The spell checking language picked for the tab ("off" for none); missing or null follows the setting. */
+  spellLang?: string | null;
 }
 export interface SessionMeta {
   tabs: TabMeta[];
@@ -139,6 +141,22 @@ export interface InstalledExtension {
   enabled: boolean;
   dir: string;
   builtin: boolean;
+}
+
+/** A dictionary that ships with the program (see `crates/core/src/spell.rs`). */
+export interface SpellLanguage {
+  id: string;
+  name: string;
+}
+/** A misspelled word: where it is in the text that was sent, in UTF-16 units (the editor's own positions). */
+export interface SpellMiss {
+  start: number;
+  end: number;
+}
+export interface SpellReport {
+  misses: SpellMiss[];
+  /** The text was cut, or there were too many misspellings to report. */
+  truncated: boolean;
 }
 
 /** What is known about a file and its Git repository (see `crates/core/src/git.rs`). */
@@ -281,6 +299,17 @@ export const api = {
   /** The markers for the text in the editor against what `gitRefresh` found. */
   gitMarks: (path: string, text: string) => invoke<GitMarks>("git_marks", { path, text }),
   gitForget: (path: string) => invoke<void>("git_forget", { path }),
+  /** The dictionaries that ship with the program (nothing is downloaded). */
+  spellLanguages: () => invoke<SpellLanguage[]>("spell_languages"),
+  /** The misspelled words of a text. The first call for a language decodes its word list, which takes a moment. */
+  spellCheck: (lang: string, text: string) => invoke<SpellReport>("spell_check", { lang, text }),
+  spellSuggest: (lang: string, word: string) => invoke<string[]>("spell_suggest", { lang, word }),
+  /** Adds the word to the user's dictionary of the language (a text file in the data folder); `false`: it was there. */
+  spellAdd: (lang: string, word: string) => invoke<boolean>("spell_add", { lang, word }),
+  /** Accepts the word until the program is closed. */
+  spellIgnore: (lang: string, word: string) => invoke<void>("spell_ignore", { lang, word }),
+  /** The user's dictionary file of the language (created empty when there is none). */
+  spellUserDictionary: (lang: string) => invoke<string>("spell_user_dictionary", { lang }),
   openFileAs: (path: string, encoding: Encoding, defaultEol: Eol) => invoke<OpenedFile>("open_file_as", { path, encoding, defaultEol }),
   saveFile: (path: string, text: string, encoding: Encoding, eol: Eol, expectedMtimeMs: number | null, allowLossy = false) => invoke<WriteResult>("save_file", { path, text, encoding, eol, expectedMtimeMs, allowLossy }),
   fileMtimes: (paths: string[]) => invoke<(number | null)[]>("file_mtimes", { paths }),

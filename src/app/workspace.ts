@@ -15,6 +15,7 @@ import { basename, detectIndent, nextUntitledName, pushRecent, type Indent } fro
 import { expectedMtime, isConflict } from "../lib/saveConflict";
 import { isLossy, lossyPlan, type LossyChoice } from "../lib/saveLossy";
 import { parseMdView, type MdView } from "../lib/mdView";
+import { parseTabLang } from "../lib/spell";
 import { settings } from "../lib/settings";
 import { confirmSheet, openSheet } from "../ui/dialog";
 import type { LargeViewer } from "../ui/largeView";
@@ -58,10 +59,12 @@ export interface Doc {
   editorconfig: EditorConfigInfo | null;
   /** The line ending and encoding the file had before a config set them without changing the file (see `adoptable`); put back when EditorConfig is switched off. */
   ecRestore: { eol?: Eol; encoding?: Encoding } | null;
+  /** The spell checking dictionary picked for this tab, or "off"; `null` follows the setting. */
+  spellLang: string | null;
 }
 
-/** "view": the Markdown view (edit / split / read) of the active tab changed. "git": the Git status of a tab (branch, markers) changed. */
-export type ChangeKind = "tabs" | "active" | "doc" | "selection" | "settings" | "view" | "git";
+/** "view": the Markdown view (edit / split / read) of the active tab changed. "git": the Git status of a tab (branch, markers) changed. "spell": what is spell checked in a tab changed. */
+export type ChangeKind = "tabs" | "active" | "doc" | "selection" | "settings" | "view" | "git" | "spell";
 type Listener = (kind: ChangeKind) => void;
 
 const newId = () => (crypto.randomUUID?.() ?? `${Date.now()}${Math.random().toString(16).slice(2)}`).replace(/[^a-zA-Z0-9-]/g, "");
@@ -274,6 +277,7 @@ export class Workspace {
       mdView: p.mdView ?? "edit",
       editorconfig,
       ecRestore: null,
+      spellLang: p.spellLang ?? null,
     };
     if (doc.bookmarks.length) doc.state = state.update({ effects: setBookmarkEffect(doc.bookmarks) }).state;
     return doc;
@@ -988,6 +992,17 @@ export class Workspace {
     }
   }
 
+  /** Reads the file of an open tab again when the tab has no unsaved changes (a program of ours wrote the file). A tab with changes is left alone: the usual conflict message follows when it is saved. */
+  async reloadClean(path: string): Promise<void> {
+    const doc = this.docs.find((d) => d.path === path && this.stateOf(d) && !d.large);
+    if (!doc || this.isDirty(doc)) return;
+    try {
+      this.replaceContents(doc, await this.readFile(path));
+    } catch {
+      // The file is gone or unreadable: the external-change check says so.
+    }
+  }
+
   private replaceContents(doc: Doc, f: OpenedFile): void {
     const st = this.stateOf(doc);
     if (!st) return;
@@ -1119,6 +1134,7 @@ export class Workspace {
           savedMtimeMs: d.savedMtime,
           bookmarks: this.stateOf(d) ? bookmarkedLines(this.stateOf(d)!) : d.bookmarks,
           mdView: d.mdView === "edit" ? null : d.mdView,
+          spellLang: d.spellLang,
         })),
       });
     } catch (e) {
@@ -1145,6 +1161,7 @@ export class Workspace {
           scrollTop: m.scrollTop, scrollLeft: m.scrollLeft, savedMtime: m.savedMtimeMs,
           bookmarks: m.bookmarks ?? [],
           mdView: parseMdView(m.mdView),
+          spellLang: parseTabLang(m.spellLang, null),
         };
         if (m.buffer !== null) {
           let savedDoc: Text | null = null;

@@ -12,6 +12,7 @@ use nimble_core::git::{GitCache, GitStatus, Marks as GitMarks};
 use nimble_core::mdassets::DocGate;
 use nimble_core::search::{self, ReplaceReport, SearchOptions, SearchReport};
 use nimble_core::session::{RestoredSession, SessionMeta, SessionStore};
+use nimble_core::spell::{self, LanguageInfo, Report as SpellReport, SpellChecker};
 use nimble_core::update::{self, UpdateErrorKind};
 use serde::Serialize;
 use std::collections::HashSet;
@@ -122,6 +123,74 @@ async fn git_marks(
 async fn git_forget(cache: State<'_, Arc<GitCache>>, path: String) -> CmdResult<()> {
     let cache = cache.inner().clone();
     blocking(move || cache.forget(Path::new(&path))).await
+}
+
+// ---- spell checking (read only, the word lists are inside the program, see nimble_core::spell) -----------------
+
+/// The dictionaries that ship with the program.
+#[tauri::command]
+fn spell_languages() -> Vec<LanguageInfo> {
+    spell::languages()
+}
+
+/// The misspelled words of a text, in UTF-16 positions. The first call for a language decodes its word list.
+#[tauri::command]
+async fn spell_check(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    text: String,
+) -> CmdResult<SpellReport> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.check(&lang, &text).map_err(err)).await?
+}
+
+/// Corrections for one word.
+#[tauri::command]
+async fn spell_suggest(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    word: String,
+) -> CmdResult<Vec<String>> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.suggest(&lang, &word).map_err(err)).await?
+}
+
+/// Adds a word to the user's dictionary of a language (a text file in the data folder). `false`: it was there.
+#[tauri::command]
+async fn spell_add(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    word: String,
+) -> CmdResult<bool> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.add_word(&lang, &word).map_err(err)).await?
+}
+
+/// Accepts a word until the program is closed.
+#[tauri::command]
+async fn spell_ignore(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    word: String,
+) -> CmdResult<()> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.ignore_word(&lang, &word).map_err(err)).await?
+}
+
+/// The file with the user's words of a language (created empty when there is none), for opening it in a tab.
+#[tauri::command]
+async fn spell_user_dictionary(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+) -> CmdResult<String> {
+    let checker = checker.inner().clone();
+    blocking(move || {
+        checker
+            .user_dictionary_path(&lang)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(err)
+    })
+    .await?
 }
 
 /// Remembers a file the editor opened or saved, so the Markdown view may load its images and links.
@@ -1218,6 +1287,7 @@ pub fn run() {
             app.manage(nimble_core::extensions::ExtensionStore::new(
                 dir.join("extensions"),
             ));
+            app.manage(Arc::new(SpellChecker::new(dir.join("spelling"))));
             app.manage(SessionStore::new(dir).map_err(|e| e.to_string())?);
             let args = existing_files(
                 std::env::args().skip(1),
@@ -1254,6 +1324,12 @@ pub fn run() {
             git_refresh,
             git_marks,
             git_forget,
+            spell_languages,
+            spell_check,
+            spell_suggest,
+            spell_add,
+            spell_ignore,
+            spell_user_dictionary,
             open_file_as,
             save_file,
             file_mtimes,
