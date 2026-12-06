@@ -3036,8 +3036,13 @@ mod tests {
         for name in ["NUL", "com3.txt", "name.", "name "] {
             let (t, s) = store();
             let d = make_dir(t.path(), "com.example.hello", "1.0.0");
-            // On Windows such files cannot even be created; elsewhere they can, and must still be refused.
-            if fs::write(d.join(name), "x").is_err() {
+            // On Windows such files cannot even be created (or `name.` silently becomes `name`); elsewhere they can,
+            // and must still be refused.
+            if fs::write(d.join(name), "x").is_err()
+                || !fs::read_dir(&d)
+                    .unwrap()
+                    .any(|e| e.unwrap().file_name() == name)
+            {
                 continue;
             }
             let e = s
