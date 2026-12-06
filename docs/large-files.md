@@ -16,7 +16,7 @@ Once the whole file is indexed (the bar at the bottom says so), lines can be edi
 - In the line: `Enter` splits it at the caret, `Backspace` at the start joins it with the line above, `Delete` at the
   end joins it with the line below, `↑` and `↓` move to the next line, `Ctrl/Cmd+Shift+K` deletes it.
 - **Undo** and **Redo** (`Ctrl/Cmd+Z`, `Ctrl+Y` or `Cmd+Shift+Z`) take edits back one at a time; a Replace All is one
-  step.
+  step. Saving starts a new history: the saved file is what the edits are made to from then on.
 - **Replace** (`Ctrl+H`, `Cmd+Alt+F` on macOS) adds a replace row to the find bar: **Replace** replaces the match that
   was found and finds the next one, **Replace All** replaces every match in the file. With a regular expression, `$1` and
   `${name}` in the replacement refer to groups.
