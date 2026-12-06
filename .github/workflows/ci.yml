@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
@@ -46,7 +46,22 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The test hooks (see the build job) are compiled only with this feature; keep that code building and lint-clean.
       - run: cargo clippy -p nimble-newt --all-targets --features test-hooks -- -D warnings
+      # NN_TRACE_REQUIRED: the test that traces which files the Git reader opens (git::traced) must not skip for want of
+      # strace here.
       - run: cargo test --workspace
+        env:
+          NN_TRACE_REQUIRED: "1"
+      # The Git reader (docs/git.md) may only have the parts of gix that were reviewed: none that start programs. A new
+      # dependency could switch features on, so the set is checked against the list in scripts/check-gix-features.mjs, for the app and
+      # for every target (the features of a package are worked out for the whole app).
+      - name: gix crates and features are as reviewed
+        # bash -eo pipefail: a cargo tree that fails after printing part of the tree fails the step.
+        shell: bash
+        run: cargo tree -p nimble-newt -p nimble-core --target all -e features --prefix none --format '{p}' | node scripts/check-gix-features.mjs
+      # Proves the check above sees a feature that is switched on from src-tauri (and on any target), which `-p nimble-core` alone would not.
+      - name: the gix check notices a feature switched on from the app crate
+        shell: bash
+        run: scripts/test-gix-features-fail.sh
 
   frontend:
     name: Frontend (typecheck, lint, test)
@@ -158,12 +173,14 @@ jobs:
       # The Rust tests run on Linux (the rust job). The parts of the small core crate that depend on the file system
       # also run here on Windows and macOS: the path checks of the Markdown view (drive letters, UNC paths,
       # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
-      # store and atomic file writes, and the EditorConfig lookup (Windows paths against section patterns). Only the core
-      # crate is built for it.
+      # store and atomic file writes, the EditorConfig lookup (Windows paths against section patterns) and the Git lookup
+      # (finding the repository, work trees and submodules, paths in the work tree, and that no program is started: on Windows
+      # with fake .exe and .cmd programs, see git_no_spawn_windows.rs). Only
+      # the core crate is built for it.
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
         run: |
-          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding::
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22

@@ -1,3 +1,4 @@
+import { gitInfo } from "../app/git";
 import { toggleRecording } from "../app/macros";
 import { setView } from "../app/markdownView";
 import { workspace } from "../app/workspace";
@@ -6,6 +7,7 @@ import { COMMON_ENCODINGS, EOLS } from "../lib/api";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { isActive, pendingConversion } from "../lib/editorconfig";
+import { branchLabel, showsBranch } from "../lib/git";
 import { getLanguage, LANGUAGES } from "../lib/languages";
 import { formatShortcut } from "../lib/logic";
 import { isMac } from "../lib/dom";
@@ -44,6 +46,8 @@ export function initStatusbar(): StatusHandles {
     if (d) workspace.convertToEditorConfig(d);
   });
   convert.hidden = true;
+  // The Git branch of the active file: only reads what the repository says, nothing to click.
+  const git = h("span", { class: "status-item status-git", hidden: true });
   const rec = item("status-rec", () => toggleRecording());
   rec.hidden = true;
   const follow = item("status-update", () => {
@@ -65,7 +69,7 @@ export function initStatusbar(): StatusHandles {
     return b;
   });
   const md = h("div", { class: "segmented status-seg", role: "group", "aria-label": t("markdown.view"), hidden: true }, ...mdButtons);
-  bar.append(pos, sel, rec, follow, h("span", { class: "spacer" }), update, md, convert, editorconfig, indent, lang, enc, eol);
+  bar.append(pos, sel, git, rec, follow, h("span", { class: "spacer" }), update, md, convert, editorconfig, indent, lang, enc, eol);
 
   const renderMd = () => {
     const d = workspace.active;
@@ -78,9 +82,22 @@ export function initStatusbar(): StatusHandles {
     }
   };
 
+  const renderGit = () => {
+    const info = gitInfo(workspace.active);
+    if (!info || !showsBranch(info.status)) {
+      git.hidden = true;
+      return;
+    }
+    const [key, args] = branchLabel(info.status);
+    git.hidden = false;
+    git.textContent = t(key, args);
+    git.title = [t("git.branchTitle"), t(`git.state.${info.state}`)].join("\n");
+  };
+
   const render = () => {
     const d = workspace.active;
     renderMd();
+    renderGit();
     if (!d) {
       editorconfig.hidden = true;
       convert.hidden = true;

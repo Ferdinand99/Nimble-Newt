@@ -19,6 +19,11 @@ describe("settings.normalize", () => {
     expect(normalize({ editorconfig: false }).editorconfig).toBe(false);
     expect(normalize({ editorconfig: "no" }).editorconfig).toBe(true);
   });
+  it("shows Git changes unless the setting says otherwise", () => {
+    expect(DEFAULTS.gitMarkers).toBe(true);
+    expect(normalize({ gitMarkers: false }).gitMarkers).toBe(false);
+    expect(normalize({ gitMarkers: 0 }).gitMarkers).toBe(true);
+  });
   it("accepts any well-formed encoding label (the backend validates it)", () => {
     expect(normalize({ defaultEncoding: "Shift_JIS" }).defaultEncoding).toBe("Shift_JIS");
     expect(normalize({ defaultEncoding: "windows-1251" }).defaultEncoding).toBe("windows-1251");

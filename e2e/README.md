@@ -25,6 +25,10 @@ line ending is left alone, the **EditorConfig** label and the **Convert to Edito
 happens only when it is clicked), that a save writes the trimmed text with a final newline and that the editor shows the same text,
 and that the switch in the settings turns it all off and on again.
 
+## Git changes
+
+`git.spec.ts` uses the same real front end and stand-in backend, which says that one file is in the last commit on a branch and another is not, and compares the text line by line (the real comparison and the repository reading are tested in Rust). It checks the branch in the status bar and its tooltip, that the strip in the margin appears only for the file in the last commit, that changed and added lines get markers that are really drawn (with a size, at the height of their line), that the text is sent after a pause and not on every key, that taking the changes back removes the markers, and that the switch in the settings turns the markers and the branch off and on again.
+
 ## Run it
 
 In CI it is the job `Sandbox (Playwright, Chromium and WebKit)`; it installs only those two browsers.

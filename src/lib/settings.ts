@@ -17,6 +17,8 @@ export interface Settings {
   restoreSession: boolean;
   /** Follow `.editorconfig` files: indentation, line ending and encoding on open, trailing whitespace and final newline on save. */
   editorconfig: boolean;
+  /** Mark lines that changed against the last Git commit in the margin and show the branch in the status bar. */
+  gitMarkers: boolean;
   autoUpdate: boolean;
 }
 
@@ -34,6 +36,7 @@ export const DEFAULTS: Settings = {
   defaultEol: /Windows/.test(navigator.userAgent) ? "CRLF" : "LF",
   restoreSession: true,
   editorconfig: true,
+  gitMarkers: true,
   autoUpdate: true,
 };
 
@@ -60,6 +63,7 @@ export function normalize(raw: unknown): Settings {
     defaultEol: pick(r.defaultEol, ["LF", "CRLF", "CR"], DEFAULTS.defaultEol),
     restoreSession: bool(r.restoreSession, DEFAULTS.restoreSession),
     editorconfig: bool(r.editorconfig, DEFAULTS.editorconfig),
+    gitMarkers: bool(r.gitMarkers, DEFAULTS.gitMarkers),
     autoUpdate: bool(r.autoUpdate, DEFAULTS.autoUpdate),
   };
 }

@@ -8,6 +8,7 @@ mod sandbox;
 use nimble_core::encoding::TextEncoding;
 use nimble_core::eol::Eol;
 use nimble_core::fileio::{self, OpenedFile, WriteResult};
+use nimble_core::git::{GitCache, GitStatus, Marks as GitMarks};
 use nimble_core::mdassets::DocGate;
 use nimble_core::search::{self, ReplaceReport, SearchOptions, SearchReport};
 use nimble_core::session::{RestoredSession, SessionMeta, SessionStore};
@@ -15,7 +16,7 @@ use nimble_core::update::{self, UpdateErrorKind};
 use serde::Serialize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -89,6 +90,38 @@ async fn open_file(
 #[tauri::command]
 async fn editorconfig_for(path: String) -> nimble_core::editorconfig::Resolved {
     nimble_core::editorconfig::resolve(Path::new(&path))
+}
+
+// ---- git: branch name and change markers (read only, see nimble_core::git) ---------------------------
+
+/// Looks the file up in its repository: the branch for the status bar, and whether markers can be shown. The `HEAD`
+/// version of the file is kept for `git_marks`. Reads the repository files only, and never starts a program.
+#[tauri::command]
+async fn git_refresh(
+    cache: State<'_, Arc<GitCache>>,
+    path: String,
+    encoding: String,
+) -> CmdResult<GitStatus> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.refresh(Path::new(&path), &encoding)).await
+}
+
+/// The markers for the text in the editor against the `HEAD` version that `git_refresh` found.
+#[tauri::command]
+async fn git_marks(
+    cache: State<'_, Arc<GitCache>>,
+    path: String,
+    text: String,
+) -> CmdResult<GitMarks> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.marks(Path::new(&path), &text)).await
+}
+
+/// A tab was closed (or git markers were switched off): forget the file's `HEAD` version.
+#[tauri::command]
+async fn git_forget(cache: State<'_, Arc<GitCache>>, path: String) -> CmdResult<()> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.forget(Path::new(&path))).await
 }
 
 /// Remembers a file the editor opened or saved, so the Markdown view may load its images and links.
@@ -268,7 +301,6 @@ use nimble_core::largefile::{
     LinesChunk, OpenInfo, SearchPos,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 struct LargeHandle {
     file: Arc<LargeFile>,
@@ -1169,6 +1201,7 @@ pub fn run() {
         .manage(Pending::default())
         .manage(PendingUpdate::default())
         .manage(CompareCache::default())
+        .manage(Arc::new(GitCache::default()))
         .manage(LargeFiles::default())
         .manage(MenuExtras::default())
         .manage(DisabledMenuItems::default())
@@ -1218,6 +1251,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_file,
             editorconfig_for,
+            git_refresh,
+            git_marks,
+            git_forget,
             open_file_as,
             save_file,
             file_mtimes,

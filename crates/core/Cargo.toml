@@ -27,6 +27,9 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 url = "2"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 ec4rs = "1.2"
+# Reads the branch and the HEAD version of a file (git.rs), and nothing else. Only `sha1` is enabled: no network transport,
+# credential helper, attributes or filters, status, diff or merge, so no feature that starts a program is compiled in.
+gix = { version = "0.91", default-features = false, features = ["sha1"] }
 
 # Only for opening a configuration file without waiting for a writer when something swapped in a pipe (editorconfig.rs).
 # Already a dependency of the app through other crates.
@@ -35,3 +38,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Has its own `main`: a copy of the program under the name `git.exe` (and so on) is the fake that must never be started.
+[[test]]
+name = "git_no_spawn_windows"
+harness = false

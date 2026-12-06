@@ -34,6 +34,7 @@ Notepad++ simplicity, a clean Apple-inspired design, and a small native app buil
 - **Open and save.** Open from the menu, by drag and drop, with "Open with…" or as the default app for common file types. Modified marker on tabs, atomic saves (a crash never truncates your file), and a prompt to reload when a file changes on disk.
 - **Encodings and line endings.** Detects UTF-8 (with/without BOM), UTF-16 LE/BE and about 35 legacy code pages (Windows-125x, ISO-8859, Shift-JIS, GBK, Big5, EUC-KR, KOI8…). Shown in the status bar; click to convert, or to reopen the file with another encoding. LF / CRLF / CR likewise. Characters that the target encoding cannot represent are reported, never silently lost.
 - **EditorConfig.** `.editorconfig` files are followed: indentation when a file opens, trimming of trailing whitespace and the final newline when it saves, and line ending and encoding for new files. An existing file is never converted behind your back: when the config asks for another line ending or encoding, a button in the status bar offers the conversion. The status bar shows when a config applies, and a switch in Settings turns it off. The files are only read, never written, and a broken one is ignored with a message. See [docs/editorconfig.md](docs/editorconfig.md).
+- **Git changes.** Inside a Git repository the status bar shows the branch, and the margin marks the lines you added, changed or removed since the last commit, updated while you type. It only reads the repository: Nimble Newt never starts Git or any program from a repository, writes nothing and uses no network. Off for files over 2 MB, for files that are not in the last commit, and with a switch in Settings. See [docs/git.md](docs/git.md).
 - **Syntax highlighting** for 96 languages, loaded on demand: chosen from the file name, shebang or (for untitled tabs) the content, and switchable from the status bar. Define **your own languages** (keywords, comments, strings) in Settings.
 - **Search and replace.** In-file find/replace with regex, case and whole-word options and live match counts. **Find in Files**: regex, glob filters, `.gitignore` aware, binary files skipped, clickable results, and a **Replace All preview** with per-file opt-out before anything is written.
 - **Editing.** Multiple cursors (Ctrl/Cmd+click, Ctrl/Cmd+D, Ctrl/Cmd+Alt+Up/Down), column selection (Alt+drag or Alt+Shift+arrows) and **column editing** with number sequences, duplicate / move / delete / join / sort / dedupe lines, toggle comments, auto-indent, bracket matching and closing, code folding, visible whitespace, word wrap, zoom, and **word completion** from the document.
@@ -47,8 +48,8 @@ Notepad++ simplicity, a clean Apple-inspired design, and a small native app buil
 - **Tools.** Format and minify JSON / XML, Base64 / URL / HTML / hex encoding, MD5 / SHA checksums for text or files, timestamp conversion and UUIDs, from a tools panel.
 - **Extensions.** Small sandboxed add-ons that contribute commands and text tools, with explicit permissions and no file or network access ([docs/extensions.md](docs/extensions.md)). Three are built in: Word Count, Markdown Helpers and Text Cleaner.
 - **Command palette** (Ctrl/Cmd+Shift+P) with every action, and **quick open** for recent files.
-- **Settings.** Theme (system / light / dark), interface language (26, chosen automatically from the system or set by hand), font size, tabs or spaces, default encoding and line ending, word wrap, whitespace, session restore, EditorConfig, automatic updates.
-- **Status bar.** Line/column, selection, indentation, language, encoding and line endings, and an EditorConfig label while a config applies; everything is clickable.
+- **Settings.** Theme (system / light / dark), interface language (26, chosen automatically from the system or set by hand), font size, tabs or spaces, default encoding and line ending, word wrap, whitespace, session restore, EditorConfig, Git changes, automatic updates.
+- **Status bar.** Line/column, selection, the Git branch, indentation, language, encoding and line endings, and an EditorConfig label while a config applies; everything but the branch is clickable.
 - **Automatic updates** from GitHub Releases, with signature verification (see [Updates](#updates)).
 - **Accessible by default.** Keyboard navigation everywhere, visible focus, `prefers-reduced-motion`, `prefers-contrast` and `prefers-reduced-transparency` respected, syntax colours that meet WCAG AA contrast.
 
@@ -140,10 +141,10 @@ npm run typecheck && npm run lint && npm test
 
 ```
 crates/core/    Rust library, no GUI: encoding detection/conversion (encoding_rs, chardetng), line endings,
-                atomic file IO, EditorConfig (ec4rs), session store, folder search/replace (ignore, regex, globset), update logic
+                atomic file IO, EditorConfig (ec4rs), Git branch and changes (gix, read only), session store, folder search/replace (ignore, regex, globset), update logic
 src-tauri/      Tauri 2 shell: commands, native menu, file associations, single instance, updater plugin
 src/            TypeScript frontend (Vite): CodeMirror 6 editor, UI, commands, locales
-docs/           design system, update setup, code signing, EditorConfig
+docs/           design system, update setup, code signing, EditorConfig, Git changes
 ```
 
 **Why no UI framework?** The UI is a handful of long-lived pieces (tab bar, status bar, a few dialogs) around a single CodeMirror view that owns the hard part. Plain TypeScript with a small `h()` helper keeps the bundle small, startup fast and the code easy to follow; a framework would add weight without removing meaningful complexity. Languages are lazy-loaded, so a start only pays for the grammar of the file you are looking at.
