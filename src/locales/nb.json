@@ -628,5 +628,5 @@
  "toast.gitRefused": "Git-markering er av for {name}: repoet ligger på en annen datamaskin (nettverksstasjon eller nettverksfilsystem).",
  "toast.gitTimeout": "Git svarte ikke i tide for {name}, så endringer markeres ikke. Det prøves på nytt senere.",
  "toast.gitLinkedTree": "Git-markering er av for {name}: den vises ikke for koblede arbeidstrær og undermoduler.",
- "toast.gitUnsupportedConfig": "Git-markering er av for {name}: den vises ikke for oppsettet i dette repoet (delte objekter, flyttet arbeidstre eller lenker i .git)."
+ "toast.gitUnsupportedConfig": "Git-markering er av for {name}: den vises ikke for oppsettet i dette repoet (delte objekter, flyttet arbeidstre, referanser i reftable-format eller lenker i .git)."
 }
