@@ -698,7 +698,8 @@ impl ExtensionStore {
 
     /// The same store with other storage write limits (writes per [`STORAGE_WRITE_WINDOW`], bytes per
     /// [`STORAGE_BUDGET_WINDOW`]); for tests that write a lot on purpose.
-    pub fn with_write_limits(mut self, max_writes: usize, max_bytes: u64) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_write_limits(mut self, max_writes: usize, max_bytes: u64) -> Self {
         self.max_writes = max_writes;
         self.max_bytes = max_bytes;
         self

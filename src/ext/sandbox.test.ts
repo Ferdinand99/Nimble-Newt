@@ -261,6 +261,34 @@ describe("Sandbox", () => {
       expect(handle).toHaveBeenCalledTimes(2);
     });
 
+    it("refuses document and clipboard writes while a dialog of the extension is open, but not reads", async () => {
+      let answer: (v: unknown) => void = () => {};
+      const handle = vi.fn((method: string) => (method === "ui.prompt" ? new Promise<unknown>((r) => (answer = r)) : Promise.resolve("v")));
+      const { sb, posted, fromFrame } = await boot(["ui", "editor.read", "editor.write", "clipboard.write"], handle);
+      await fromFrame({ event: "ready" });
+      void sb.run("go");
+      await fromFrame({ id: 5, method: "ui.prompt", params: { title: "one" } });
+      for (const [i, [method, params]] of (
+        [
+          ["editor.replaceSelection", { text: "x" }],
+          ["editor.insertText", { text: "x" }],
+          ["editor.replaceAll", { text: "x" }],
+          ["clipboard.writeText", { text: "x" }],
+        ] as [string, Record<string, unknown>][]
+      ).entries()) {
+        await fromFrame({ id: 10 + i, method, params });
+        expect(posted).toHaveBeenLastCalledWith({ id: 10 + i, error: expect.stringContaining("while a dialog") }, "*");
+      }
+      expect(handle).toHaveBeenCalledTimes(1);
+      await fromFrame({ id: 20, method: "editor.getText", params: {} });
+      expect(posted).toHaveBeenLastCalledWith({ id: 20, result: "v" }, "*");
+      // Once the dialog is closed the command may write again.
+      answer("typed");
+      await vi.advanceTimersByTimeAsync(0);
+      await fromFrame({ id: 21, method: "editor.replaceAll", params: { text: "y" } });
+      expect(posted).toHaveBeenLastCalledWith({ id: 21, result: "v" }, "*");
+    });
+
     it("caps the toasts of one command run and starts counting again with the next run", async () => {
       const handle = vi.fn(async () => null);
       const { sb, posted, fromFrame, onDead } = await boot(["ui"], handle);

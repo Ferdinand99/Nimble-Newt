@@ -103,7 +103,8 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
     started through the app, is running. v1 has no event handlers, so there is no other legitimate moment. Not
     gated: `storage.*` (limited as above, nothing the user sees) and `commands.register`.
   - Residual: the host cannot attribute a call to a particular command, so while a command runs, the extension's own
-    timers are served too. Narrowed by one open dialog per extension and at most 10 toasts per command run.
+    timers are served too. Narrowed by one open dialog per extension, at most 10 toasts per command run, and no document or clipboard
+    writes while a dialog of the extension is open (the command clocks stand still while a dialog waits).
   - Checked in the host and the backend, with tests in Rust and vitest. See [extensions.md](extensions.md). The limits
     guard against a runaway or noisy extension; CPU and memory use remain out of scope. (The timeout part was fixed
     earlier, see above.)

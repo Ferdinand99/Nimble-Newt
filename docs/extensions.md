@@ -85,7 +85,7 @@ Extensions are written by third parties and may be hostile or buggy. The protect
 
    Two more limits are enforced by the host, not by the extension's good manners:
    - **Storage writes (NN-05).** Every `storage.set` and `storage.remove` that changes the store rewrites (and syncs) the
-     whole store file, up to 1 MB, so a count alone would still allow tens of megabytes per second. The Rust side
+     whole store file, up to 1 MB, so a count alone would still allow about 3 MB per second. The Rust side
      applies two sliding windows per extension together: at most 30 writes in any 10 seconds, and at most 8 MB
      actually written in any minute (the size of the file written counts, so a full 1 MB store can be rewritten about
      eight times a minute; a small store many more times). The worst case is about 11 GB a day of disk traffic, not a
@@ -100,8 +100,11 @@ Extensions are written by third parties and may be hostile or buggy. The protect
      the document and the clipboard are not touched and not read. v1 has no event handlers, so there is no other
      moment at which the API is legitimately called; if events are added later they will need their own rule. The
      host cannot tell *which* call belongs to the running command (a worker has no call context), so while a command
-     runs, its own timers are served too; two limits narrow that: only one dialog (`ui.prompt` or `ui.pick`) of an
-     extension can be open at a time, and a command run may show at most 10 `ui.message` toasts. `storage.*` and
+     runs, its own timers are served too; three limits narrow that: only one dialog (`ui.prompt` or `ui.pick`) of an
+     extension can be open at a time, a command run may show at most 10 `ui.message` toasts, and while a dialog of the
+     extension is open its document and clipboard writes (`editor.replaceSelection`, `insertText`, `replaceAll`,
+     `clipboard.writeText`) are refused. The last one matters because the command clocks stand still while a dialog
+     waits for the user, so without it the window would last as long as the dialog stays open. `storage.*` and
      `commands.register` are not gated: they change nothing the user sees and storage has the limits above. Note for
      authors: a `setTimeout` that fires after the command has returned can no longer show a toast or edit the text.
 

@@ -7,6 +7,9 @@ import { TimerGroup } from "./timers";
 
 /** Method prefixes that need a running command: they read or change what the user sees and works on. */
 const ACTS_FOR_THE_USER = ["ui.", "editor.", "clipboard."];
+/** Calls that change the document or the clipboard. Refused while a dialog of the extension is open: the command clocks
+ * stand still then, and a command that awaits its own dialog sends nothing else meanwhile. */
+const WRITES = ["editor.replaceSelection", "editor.insertText", "editor.replaceAll", "clipboard.writeText"];
 
 export type ApiHandler = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
@@ -116,6 +119,9 @@ export class Sandbox {
     }
     // While a command runs, a timer of the extension could still stack dialogs or flood toasts: one dialog at a time,
     // and a few toasts per command run.
+    if (this.dialogOpen && WRITES.includes(method)) {
+      return this.reply(id, undefined, "the document and the clipboard cannot be changed while a dialog of this extension is open");
+    }
     const isDialog = method === "ui.prompt" || method === "ui.pick";
     if (isDialog && this.dialogOpen) return this.reply(id, undefined, "another dialog of this extension is already open");
     if (method === "ui.message" && ++this.messages > LIMITS.messagesPerCommand) {
