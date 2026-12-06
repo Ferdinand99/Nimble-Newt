@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.1](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.4.0...v0.4.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **extensions:** limit storage writes and refuse ui calls outside commands (NN-05) ([#65](https://github.com/Ferdinand99/Nimble-Newt/issues/65)) ([4e20657](https://github.com/Ferdinand99/Nimble-Newt/commit/4e20657242431e5052072e2ad1daf51a366bac5d))
+* **security:** hash extension packages, restrict session files, drop test hooks from releases (NN-07) ([#66](https://github.com/Ferdinand99/Nimble-Newt/issues/66)) ([63d8f28](https://github.com/Ferdinand99/Nimble-Newt/commit/63d8f2806b038eeb9cf1be54c284de279a8046d5))
+* **updater:** bind the update version to the signature (NN-06) ([#67](https://github.com/Ferdinand99/Nimble-Newt/issues/67)) ([65afff4](https://github.com/Ferdinand99/Nimble-Newt/commit/65afff41fa6b0b37cfab063ed2c38fb1324299e5))
+
 ## [0.4.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.3.1...v0.4.0) (2026-11-20)
 
 
