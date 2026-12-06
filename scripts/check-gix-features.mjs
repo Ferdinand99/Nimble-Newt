@@ -9,7 +9,6 @@
 // A change that is meant (a new gix version with a new internal crate, say) updates the lists below after the new code
 // was read: see docs/git.md, "Why no program can be started".
 
-import { readFileSync } from "node:fs";
 import { isMain } from "./is-main.mjs";
 
 /** The `gix` crates in the tree, and the features that are switched on in each. */
@@ -84,11 +83,16 @@ export function check(text) {
 }
 
 if (isMain(import.meta.url)) {
-  const problems = check(readFileSync(0, "utf8"));
+  // Read the pipe as a stream: readFileSync(0) can fail on a pipe, and exiting by process.exit while output is pending
+  // crashed Node on one runner.
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  const problems = check(Buffer.concat(chunks).toString("utf8"));
   for (const p of problems) console.error(`ERROR: ${p}`);
   if (problems.length) {
     console.error("The Git reader must not get code that starts programs (docs/git.md). Read what the new crate or feature does, then update scripts/check-gix-features.mjs.");
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    console.log("gix crates and features are as reviewed.");
   }
-  console.log("gix crates and features are as reviewed.");
 }
