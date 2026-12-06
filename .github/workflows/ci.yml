@@ -173,7 +173,7 @@ jobs:
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
         run: |
-          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: nothing_is_started
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22

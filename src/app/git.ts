@@ -27,7 +27,17 @@ const tracks = new WeakMap<Doc, Track>();
 const warned = new WeakSet<Doc>();
 /** The key of the message for a state that switches the markers off although the user turned them on. */
 const messageKey = (state: GitFileState): string =>
-  state === "repoTooLarge" ? "toast.gitRepoTooLarge" : state === "untrusted" ? "toast.gitUntrusted" : state === "refused" ? "toast.gitRefused" : "toast.gitTooLarge";
+  state === "repoTooLarge"
+    ? "toast.gitRepoTooLarge"
+    : state === "untrusted"
+      ? "toast.gitUntrusted"
+      : state === "refused"
+        ? "toast.gitRefused"
+        : state === "linkedTree"
+          ? "toast.gitLinkedTree"
+          : state === "unsupportedConfig"
+            ? "toast.gitUnsupportedConfig"
+            : "toast.gitTooLarge";
 
 /** What the status bar shows for a tab: the repository's answer, and what that means for the margin right now. */
 export function gitInfo(doc: Doc | null): { status: GitStatus; state: GitFileState } | null {
@@ -43,6 +53,8 @@ export function initGit(ws: Workspace): () => void {
   /** Files whose repository did not answer in time (or at all): not asked about again before `until`, and each failure waits longer. */
   const gaveUp = new Map<string, { until: number; failures: number }>();
   const timeoutWarned = new WeakSet<Doc>();
+  /** Calls that were given up on and have not come back: another is not started before they do (each holds a thread in the backend). */
+  const stuck = new Map<string, Promise<unknown>>();
   let inflight = false;
   let again = false;
   const known = new Set<string>();
@@ -127,9 +139,16 @@ export function initGit(ws: Workspace): () => void {
     refreshing.set(doc, { path, encoding });
     let status: GitStatus = BROKEN;
     const waiting = gaveUp.get(path);
-    if (!waiting || Date.now() >= waiting.until) {
-      const answer = await withTimeout<GitStatus>(api.gitRefresh(path, encoding), GIT_TIMEOUT_MS);
+    if (waiting && Date.now() >= waiting.until && stuck.has(path)) {
+      // The last call has still not come back: wait another period instead of starting a second one.
+      gaveUp.set(path, { failures: waiting.failures, until: Date.now() + GIT_RETRY_MS[Math.min(waiting.failures - 1, GIT_RETRY_MS.length - 1)] });
+    } else if (!waiting || Date.now() >= waiting.until) {
+      const call = api.gitRefresh(path, encoding);
+      const answer = await withTimeout<GitStatus>(call, GIT_TIMEOUT_MS);
       if (answer === null) {
+        stuck.set(path, call);
+        const free = () => void stuck.delete(path);
+        call.then(free, free);
         const failures = (waiting?.failures ?? 0) + 1;
         gaveUp.set(path, { failures, until: Date.now() + GIT_RETRY_MS[Math.min(failures - 1, GIT_RETRY_MS.length - 1)] });
         if (!timeoutWarned.has(doc)) {

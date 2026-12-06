@@ -34,7 +34,7 @@ describe("git helpers", () => {
     expect(branchLabel({ ...status({}), branch: "m" + bad(0x202e) + "ain" } as GitStatus & { branch: string })[1]).toEqual({ branch: "main" });
   });
   it("asks for a message when the repository was not used because of its owner or where it points", () => {
-    expect(needsMessage("untrusted") && needsMessage("refused")).toBe(true);
+    expect(needsMessage("untrusted") && needsMessage("refused") && needsMessage("linkedTree") && needsMessage("unsupportedConfig")).toBe(true);
     expect(needsMessage("broken") || needsMessage("noRepo") || needsMessage("tracked")).toBe(false);
     expect(hasMarkers("refused")).toBe(false);
     expect(showsBranch(status({ state: "refused", branch: null }))).toBe(false);

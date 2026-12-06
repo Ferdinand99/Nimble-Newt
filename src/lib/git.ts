@@ -16,7 +16,7 @@ export const GIT_RECHECK_MS = 2000;
 export const hasMarkers = (s: GitFileState): boolean => s === "tracked";
 
 /** The states that need a message although the file may be fine: nothing is shown, and the user should know why. */
-export const needsMessage = (s: GitFileState): boolean => s === "untrusted" || s === "refused";
+export const needsMessage = (s: GitFileState): boolean => s === "untrusted" || s === "refused" || s === "linkedTree" || s === "unsupportedConfig";
 
 /** Resolves with the answer, with `null` when it takes longer than `ms`, or with `undefined` when it fails: a stuck backend never stalls the editor. */
 export function withTimeout<T>(p: Promise<T>, ms: number): Promise<T | null | undefined> {

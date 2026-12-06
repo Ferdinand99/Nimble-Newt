@@ -111,8 +111,15 @@ describe("Git markers in the workspace", () => {
     expect(ws.view.state.doc.toString().startsWith("in b ")).toBe(true);
   });
 
-  it("gives up on a repository that does not answer, says so once, and tries again later, each time after longer", async () => {
-    gitRefresh.mockImplementationOnce(() => new Promise<GitStatus>(() => {}));
+  /** A `gitRefresh` call that does not come back until `release` is called. */
+  const stickyRefresh = () => {
+    let release!: (s: GitStatus) => void;
+    gitRefresh.mockImplementationOnce(() => new Promise<GitStatus>((r) => (release = r)));
+    return (s: GitStatus = tracked) => release(s);
+  };
+
+  it("gives up on a repository that does not answer, says so once, and tries again later when the call is over", async () => {
+    const release = stickyRefresh();
     await ws.openPaths(["/r/a.txt"]);
     await flush(GIT_TIMEOUT_MS + 1);
     expect(gitInfo(ws.active)?.state).toBe("broken");
@@ -125,7 +132,13 @@ describe("Git markers in the workspace", () => {
     await flush(GIT_DEBOUNCE_MS + 1);
     expect(gitRefresh).toHaveBeenCalledTimes(1);
     expect(gitMarks).not.toHaveBeenCalled();
-    // After it, the next look asks again, and a good answer brings the markers.
+    // When the wait is over but the first call has still not come back, no second call is started.
+    await flush(GIT_RETRY_MS[0]);
+    window.dispatchEvent(new Event("focus"));
+    await flush(GIT_DEBOUNCE_MS + 1);
+    expect(gitRefresh).toHaveBeenCalledTimes(1);
+    // Once it is over, the next look asks again, and a good answer brings the markers.
+    release();
     await flush(GIT_RETRY_MS[0]);
     window.dispatchEvent(new Event("focus"));
     await flush(GIT_DEBOUNCE_MS + 1);
@@ -135,13 +148,16 @@ describe("Git markers in the workspace", () => {
   });
 
   it("waits longer after every time the repository does not answer", async () => {
-    for (let i = 0; i < 3; i++) gitRefresh.mockImplementationOnce(() => new Promise<GitStatus>(() => {}));
+    const releases = [stickyRefresh()];
     await ws.openPaths(["/r/a.txt"]);
     await flush(GIT_TIMEOUT_MS + 1);
+    releases[0]();
     await flush(GIT_RETRY_MS[0]);
+    releases.push(stickyRefresh());
     window.dispatchEvent(new Event("focus"));
     await flush(GIT_TIMEOUT_MS + 1);
     expect(gitRefresh).toHaveBeenCalledTimes(2);
+    releases[1]();
     // The second wait is longer than the first.
     await flush(GIT_RETRY_MS[0]);
     window.dispatchEvent(new Event("focus"));
@@ -153,19 +169,25 @@ describe("Git markers in the workspace", () => {
     expect(gitRefresh).toHaveBeenCalledTimes(3);
   });
 
-  it("tells the user once when a repository is not used because of whose it is or where it points", async () => {
-    statuses["/r/a.txt"] = { state: "untrusted", branch: null, detached: false, unborn: false };
-    statuses["/r/b.txt"] = { state: "refused", branch: null, detached: false, unborn: false };
-    await ws.openPaths(["/r/a.txt", "/r/b.txt"]);
+  it("tells the user once when a repository is not used because of whose it is, where it is or how it is laid out", async () => {
+    const none = { branch: null, detached: false, unborn: false };
+    statuses["/r/a.txt"] = { state: "untrusted", ...none };
+    statuses["/r/b.txt"] = { state: "refused", ...none };
+    statuses["/r/c.txt"] = { state: "linkedTree", ...none };
+    statuses["/r/d.txt"] = { state: "unsupportedConfig", ...none };
+    for (const f of ["c", "d"]) files[`/r/${f}.txt`] = "x\n";
+    await ws.openPaths(["/r/a.txt", "/r/b.txt", "/r/c.txt", "/r/d.txt"]);
     await flush();
-    await ws.activate(ws.docs[0].id);
-    await flush(GIT_RECHECK_MS + 1);
-    await ws.activate(ws.docs[1].id);
-    await flush(GIT_RECHECK_MS + 1);
-    await ws.activate(ws.docs[0].id);
-    await flush();
+    for (let round = 0; round < 2; round++) {
+      for (const d of ws.docs) {
+        await ws.activate(d.id);
+        await flush(GIT_RECHECK_MS + 1);
+      }
+    }
     expect(toasts.filter((m) => m.includes("a.txt") && m.includes("another user"))).toHaveLength(1);
-    expect(toasts.filter((m) => m.includes("b.txt") && m.includes("outside"))).toHaveLength(1);
+    expect(toasts.filter((m) => m.includes("b.txt") && m.includes("another computer"))).toHaveLength(1);
+    expect(toasts.filter((m) => m.includes("c.txt") && m.includes("linked work trees and submodules"))).toHaveLength(1);
+    expect(toasts.filter((m) => m.includes("d.txt") && m.includes("configuration"))).toHaveLength(1);
     expect(gitMarks).not.toHaveBeenCalled();
   });
 

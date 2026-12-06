@@ -26,8 +26,14 @@ printf '\n[dependencies.gix-probe]\npackage = "gix"\nversion = "0.91"\ndefault-f
 
 check() { (cd "$tmp/w" && cargo tree "$@" -e features --prefix none --format '{p}' | node "$root/scripts/check-gix-features.mjs"); }
 
-if check -p nimble-newt -p nimble-core --target all >/dev/null 2>&1; then
+if out="$(check -p nimble-newt -p nimble-core --target all 2>&1)"; then
   echo "FAIL: a gix feature switched on from src-tauri was not noticed" >&2
+  exit 1
+fi
+# It must fail for the right reason: the feature that was switched on, not a tree that could not be worked out.
+if ! grep -q 'gix has the feature "attributes" switched on' <<<"$out"; then
+  echo "FAIL: the check failed, but not because of the feature that was switched on:" >&2
+  echo "$out" >&2
   exit 1
 fi
 if ! check -p nimble-core >/dev/null 2>&1; then

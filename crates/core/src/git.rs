@@ -45,6 +45,8 @@ const MAX_COMMIT_BYTES: u64 = 1024 * 1024;
 const ALLOC_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 /// The longest chain of changes (deltas) an object in a pack may be stored as (Git itself stops at 4095; `gc` uses 50).
 const MAX_DELTAS: u32 = 512;
+/// The most changes (deltas) that all the objects one lookup reads may add up to.
+const MAX_LOOKUP_DELTAS: u32 = 1024;
 /// The longest branch name that is shown.
 const MAX_BRANCH_CHARS: usize = 200;
 /// How many files keep their `HEAD` version in memory.
@@ -62,9 +64,13 @@ pub enum FileState {
     Untrusted,
     /// A repository was found but cannot be read (a broken `.git`, an object format that is not supported).
     Broken,
-    /// A repository was found, but it reaches outside this computer (`objects/info/alternates`, a network path in a
-    /// `.git` file, `commondir` or `core.worktree`): it is not opened.
+    /// A repository was found, but it is on another computer (a network drive or file system): it is not opened.
     Refused,
+    /// A linked work tree, a submodule, or a `.git` that is a link: only a plain repository is supported.
+    LinkedTree,
+    /// A repository with shared objects (`alternates`), a moved work tree (`core.worktree`), a `commondir`, or links
+    /// inside `.git`: only a plain repository is supported.
+    UnsupportedConfig,
     /// The file is in `HEAD`: markers are shown.
     Tracked,
     /// The file is not in `HEAD` (new, ignored, or the repository has no commits yet).
@@ -175,6 +181,22 @@ struct ResultCache {
     entries: Mutex<Vec<(PathBuf, TextEncoding, git_guard::Stamp, GitStatus)>>,
     /// How many times the repository was really opened (for the tests).
     lookups: AtomicUsize,
+    /// The repositories that are being read right now: a second lookup in one waits for nothing and gives up at once, so
+    /// a read that never ends holds one thread and not one more for every file and every retry.
+    busy: Mutex<std::collections::HashSet<PathBuf>>,
+}
+
+/// A repository that is being read; it is free again when this is dropped.
+struct Busy<'a> {
+    cache: &'a ResultCache,
+    dir: PathBuf,
+}
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.cache.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.remove(&self.dir);
+    }
 }
 
 impl ResultCache {
@@ -195,20 +217,40 @@ impl ResultCache {
         }
     }
 
+    /// Takes the repository in `dir` for reading, or `None` when a lookup in it is not finished.
+    fn begin(&self, dir: &Path) -> Option<Busy<'_>> {
+        let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
+        busy.insert(dir.to_path_buf()).then(|| Busy {
+            cache: self,
+            dir: dir.to_path_buf(),
+        })
+    }
+
     fn forget(&self, file: &Path) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|(f, _, _, _)| f != file);
     }
 }
 
-/// Opens the repository whose `.git` is in `work_dir`. It is opened directly, not found by searching upwards, and its
-/// files were looked at first (`git_guard::check`), so what was checked is what is opened. The user's ownership of it
-/// was checked there too, so the trust is not worked out again.
-fn open_repo(work_dir: &Path) -> Opened {
-    let options = open_options(gix::open::Options::default_for_level(gix::sec::Trust::Full));
-    match gix::ThreadSafeRepository::open_opts(work_dir, options) {
-        Ok(r) => Opened::Repo(Box::new(r.to_thread_local())),
-        Err(_) => Opened::Broken,
+/// Opens the `.git` folder that `git_guard::check` looked at, and no other folder: `open_path_as_is` takes the path as
+/// the git folder, with no search upwards and no turning to the work tree when it is not liked (`gix` does that
+/// otherwise, and would read a folder that was never checked as a repository). Whatever else it turns out to be (not
+/// the folder that was checked, or one that shares things with another) is `Broken`.
+fn open_repo(git_dir: &Path) -> Opened {
+    let options = open_options(gix::open::Options::default_for_level(gix::sec::Trust::Full))
+        .open_path_as_is(true);
+    let Ok(opened) = gix::ThreadSafeRepository::open_opts(git_dir, options) else {
+        return Opened::Broken;
+    };
+    let repo = opened.to_thread_local();
+    let same = |a: &Path, b: &Path| match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    };
+    if same(repo.git_dir(), git_dir) && same(repo.common_dir(), git_dir) {
+        Opened::Repo(Box::new(repo))
+    } else {
+        Opened::Broken
     }
 }
 
@@ -243,7 +285,7 @@ fn found(status: GitStatus) -> Found {
 
 /// Checks the size of an object before it is read. This is the size of the object itself: what a pack needs to build it
 /// (the objects it is a change of) is limited by `ALLOC_LIMIT_BYTES`.
-fn object_size(repo: &gix::Repository, id: gix::ObjectId) -> Option<u64> {
+fn object_size(repo: &gix::Repository, id: gix::ObjectId, budget: &mut u32) -> Option<u64> {
     // A loose object that is a pipe or a huge file is not touched.
     if !git_guard::loose_object_ok(&repo.common_dir().join("objects"), &id.to_hex().to_string()) {
         return None;
@@ -251,6 +293,11 @@ fn object_size(repo: &gix::Repository, id: gix::ObjectId) -> Option<u64> {
     let header = repo.find_header(id).ok()?;
     // A chain of thousands of small changes stays under the memory limit and still takes minutes to apply.
     if header.num_deltas().is_some_and(|n| n > MAX_DELTAS) {
+        return None;
+    }
+    // And the whole lookup (the commit, the trees, the file) has a budget of its own.
+    *budget = budget.saturating_add(header.num_deltas().unwrap_or(0));
+    if *budget > MAX_LOOKUP_DELTAS {
         return None;
     }
     Some(header.size())
@@ -262,14 +309,15 @@ fn find_in_head(
     commit_id: gix::ObjectId,
     rela: &[&std::ffi::OsStr],
     ignore_case: bool,
+    budget: &mut u32,
 ) -> Result<Option<(gix::ObjectId, gix::objs::tree::EntryMode)>, ()> {
-    if object_size(repo, commit_id).ok_or(())? > MAX_COMMIT_BYTES {
+    if object_size(repo, commit_id, budget).ok_or(())? > MAX_COMMIT_BYTES {
         return Err(());
     }
     let commit = repo.find_commit(commit_id).map_err(|_| ())?;
     let mut tree_id = commit.tree_id().map_err(|_| ())?.detach();
     for (i, name) in rela.iter().enumerate() {
-        if object_size(repo, tree_id).ok_or(())? > MAX_TREE_BYTES {
+        if object_size(repo, tree_id, budget).ok_or(())? > MAX_TREE_BYTES {
             return Err(());
         }
         let tree = repo.find_tree(tree_id).map_err(|_| ())?;
@@ -390,6 +438,8 @@ fn lookup(
         Ok(Some(c)) => c,
         Ok(None) => return found(GitStatus::none(FileState::NoRepo)),
         Err(Reject::Refused) => return found(GitStatus::none(FileState::Refused)),
+        Err(Reject::Layout) => return found(GitStatus::none(FileState::LinkedTree)),
+        Err(Reject::Config) => return found(GitStatus::none(FileState::UnsupportedConfig)),
         Err(Reject::Untrusted) => return found(GitStatus::none(FileState::Untrusted)),
         Err(Reject::Broken) => return found(GitStatus::none(FileState::Broken)),
     };
@@ -405,8 +455,18 @@ fn lookup(
             _ => return found(status),
         }
     }
+    let Some(_busy) = results.begin(&checked.work_dir) else {
+        return found(GitStatus::none(FileState::Broken)); // the last look has not finished
+    };
     results.lookups.fetch_add(1, Ordering::Relaxed);
-    let found_now = lookup_in_repo(&file, &checked.work_dir, enc, cached, ignore_case);
+    let found_now = lookup_in_repo(
+        &file,
+        &checked.work_dir,
+        &checked.git_dir,
+        enc,
+        cached,
+        ignore_case,
+    );
     // Only what follows from the commit is kept: a repository that could not be read, or is too big, may be fine the next
     // time without any of the files above changing (an object was fetched, a pack was made).
     if matches!(
@@ -421,11 +481,12 @@ fn lookup(
 fn lookup_in_repo(
     file: &Path,
     work_dir: &Path,
+    git_dir: &Path,
     enc: TextEncoding,
     cached: Option<&CacheEntry>,
     ignore_case: bool,
 ) -> Found {
-    let repo = match open_repo(work_dir) {
+    let repo = match open_repo(git_dir) {
         Opened::Repo(r) => r,
         Opened::Broken => return found(GitStatus::none(FileState::Broken)),
     };
@@ -465,7 +526,8 @@ fn lookup_in_repo(
     let Some(rela) = components_below(&workdir, file) else {
         return found(status);
     };
-    let (blob, mode) = match find_in_head(&repo, commit_id, &rela, ignore_case) {
+    let mut budget = 0u32;
+    let (blob, mode) = match find_in_head(&repo, commit_id, &rela, ignore_case, &mut budget) {
         Ok(Some(x)) => x,
         Ok(None) => return found(status),
         Err(()) => {
@@ -487,7 +549,7 @@ fn lookup_in_repo(
             };
         }
     }
-    let Some(size) = object_size(&repo, blob) else {
+    let Some(size) = object_size(&repo, blob, &mut budget) else {
         status.state = FileState::Broken; // for example a partial clone without the object
         return found(status);
     };
@@ -1025,94 +1087,6 @@ mod tests {
     }
 
     #[test]
-    fn a_linked_worktree_uses_its_own_head() {
-        let (_r, work) = repo_with_commit();
-        let wt = work.parent().unwrap().join("wt");
-        git(
-            &work,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "feature/x",
-                wt.to_str().unwrap(),
-            ],
-        );
-        std::fs::write(wt.join("a.txt"), "one\nTWO\nthree\n").unwrap();
-        let cache = GitCache::default();
-        let s = cache.refresh(&wt.join("a.txt"), "UTF-8");
-        assert_eq!(s.state, FileState::Tracked);
-        assert_eq!(s.branch.as_deref(), Some("feature/x"));
-        assert_eq!(
-            kinds(&cache.marks(&wt.join("a.txt"), "one\nTWO\nthree\n")),
-            vec![(MarkKind::Changed, 2, 1)]
-        );
-        // The main work tree still has its own branch.
-        assert_eq!(
-            cache
-                .refresh(&work.join("a.txt"), "UTF-8")
-                .branch
-                .as_deref(),
-            Some("main")
-        );
-        // A work tree whose HEAD is detached.
-        let wt2 = work.parent().unwrap().join("wt2");
-        git(
-            &work,
-            &["worktree", "add", "-q", "--detach", wt2.to_str().unwrap()],
-        );
-        let s = cache.refresh(&wt2.join("a.txt"), "UTF-8");
-        assert!(s.detached && s.state.has_markers());
-    }
-
-    #[test]
-    fn a_file_in_a_submodule_belongs_to_the_submodule() {
-        let (_r, work) = repo_with_commit();
-        let sub_src = work.parent().unwrap().join("subsrc");
-        std::fs::create_dir(&sub_src).unwrap();
-        git(&sub_src, &["init", "-q", "-b", "inner"]);
-        std::fs::write(sub_src.join("s.txt"), "s1\ns2\n").unwrap();
-        commit_all(&sub_src, "sub");
-        git(
-            &work,
-            &[
-                "-c",
-                "protocol.file.allow=always",
-                "submodule",
-                "add",
-                "-q",
-                sub_src.to_str().unwrap(),
-                "sub",
-            ],
-        );
-        commit_all(&work, "add sub");
-        let cache = GitCache::default();
-        let f = work.join("sub").join("s.txt");
-        let s = cache.refresh(&f, "UTF-8");
-        assert_eq!(s.state, FileState::Tracked);
-        assert_eq!(s.branch.as_deref(), Some("inner"));
-        assert_eq!(
-            kinds(&cache.marks(&f, "s1\nchanged\n")),
-            vec![(MarkKind::Changed, 2, 1)]
-        );
-        // The super project's own files are not affected.
-        assert_eq!(
-            cache
-                .refresh(&work.join("a.txt"), "UTF-8")
-                .branch
-                .as_deref(),
-            Some("main")
-        );
-        // A submodule that has not been initialised is an empty folder: the file is not there to open, and the path of
-        // the submodule itself is a commit entry in HEAD, not a file.
-        assert_eq!(
-            cache.refresh(&work.join("sub"), "UTF-8").state,
-            FileState::Unsupported
-        );
-    }
-
-    #[test]
     fn a_broken_dot_git_never_panics() {
         // An empty folder named .git.
         let d = tempfile::tempdir().unwrap();
@@ -1298,7 +1272,7 @@ mod tests {
     fn a_huge_pack_total_switches_the_repository_off() {
         let (_r, work) = repo_with_commit();
         git(&work, &["gc", "-q"]);
-        let repo = match open_repo(&work) {
+        let repo = match open_repo(&work.join(".git")) {
             Opened::Repo(r) => r,
             _ => panic!("not opened"),
         };
@@ -1415,7 +1389,7 @@ mod hostile {
             "[gitoxide \"objects\"]\n\tallocLimit = 99999999999\n[core]\n\tuseReplaceRefs = true\n",
         );
         std::fs::write(&config, text).unwrap();
-        let Opened::Repo(repo) = open_repo(&work) else {
+        let Opened::Repo(repo) = open_repo(&work.join(".git")) else {
             panic!("the repository was not opened");
         };
         let c = repo.config_snapshot();
@@ -1482,7 +1456,6 @@ mod hostile {
             ".git/refs/heads/main",
             ".git/config",
             ".git/packed-refs",
-            ".git/index",
             ".git/commondir",
         ] {
             let (_r, work) = repo_with_commit();
@@ -1526,137 +1499,6 @@ mod hostile {
             std::fs::write(dir.join(format!("junk-{i}")), b"").unwrap();
         }
         assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
-    }
-
-    #[test]
-    fn objects_borrowed_from_another_repository_are_refused() {
-        let (_r, work) = repo_with_commit();
-        let other = work.parent().unwrap().join("other");
-        std::fs::create_dir(&other).unwrap();
-        git(&other, &["init", "-q", "-b", "main"]);
-        let alternates = work.join(".git/objects/info/alternates");
-        std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
-        std::fs::write(
-            &alternates,
-            format!("{}\n", other.join(".git/objects").display()),
-        )
-        .unwrap();
-        let s = status_within(&work.join("a.txt"));
-        assert_eq!(s, GitStatus::none(FileState::Refused));
-        // Even an alternates file that says nothing useful is not followed, but an empty one is no redirect.
-        std::fs::write(&alternates, "").unwrap();
-        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
-        std::fs::write(&alternates, "\n").unwrap();
-        assert_eq!(
-            status_within(&work.join("a.txt")),
-            GitStatus::none(FileState::Refused)
-        );
-    }
-
-    #[test]
-    fn redirects_to_other_computers_are_refused_before_anything_is_opened() {
-        for target in [
-            "//attacker.example/share/x.git",
-            r"\\attacker.example\share\x.git",
-            r"\\attacker.example@SSL\DavWWWRoot\x.git",
-            r"\\?\UNC\attacker.example\share\x.git",
-        ] {
-            // A `.git` file that points there.
-            let d = tempfile::tempdir().unwrap();
-            std::fs::write(d.path().join(".git"), format!("gitdir: {target}\n")).unwrap();
-            std::fs::write(d.path().join("f.txt"), "x\n").unwrap();
-            assert_eq!(
-                status_within(&d.path().join("f.txt")),
-                GitStatus::none(FileState::Refused),
-                "gitdir {target}"
-            );
-            // `commondir` and `core.worktree` of a repository that is otherwise fine.
-            let (_r, work) = repo_with_commit();
-            std::fs::write(work.join(".git/commondir"), format!("{target}\n")).unwrap();
-            assert_eq!(
-                status_within(&work.join("a.txt")),
-                GitStatus::none(FileState::Refused),
-                "commondir {target}"
-            );
-            // `core.worktree` of a repository that is otherwise fine, in every way `git config` reads it. `gix` is
-            // never reached: it would look at the folder the value names while it opens the repository.
-            let quoted = target.replace('\\', "\\\\");
-            let (a, b) = quoted.split_at(2);
-            let mut spellings = vec![
-                ("own line", format!("[core]\n\tworktree = \"{quoted}\"\n")),
-                ("header line", format!("[core] worktree = \"{quoted}\"\n")),
-                (
-                    "continued",
-                    format!("[core]\n\tworktree = \"{a}\\\n{b}\"\n"),
-                ),
-                (
-                    "two quotes",
-                    format!("[core]\n\tworktree = \"{a}\"\"{b}\"\n"),
-                ),
-                (
-                    "later section",
-                    format!("[core]\n\tbare = false\n[core]\n\tworktree = \"{quoted}\"\n"),
-                ),
-            ];
-            if !target.contains('\\') {
-                spellings.push((
-                    "partly quoted",
-                    format!("[core]\n\tworktree = \"{a}\"{b}\n"),
-                ));
-                spellings.push(("unquoted", format!("[core]\n\tworktree = {target}\n")));
-            }
-            for (name, spelling) in spellings {
-                let (_r, work) = repo_with_commit();
-                let config = work.join(".git/config");
-                let mut text = std::fs::read_to_string(&config).unwrap();
-                text.push_str(&spelling);
-                std::fs::write(&config, text).unwrap();
-                let (s, lookups) = refresh_counting(&work.join("a.txt"));
-                assert_eq!(
-                    s,
-                    GitStatus::none(FileState::Refused),
-                    "core.worktree {name} {target}"
-                );
-                assert_eq!(lookups, 0, "gix was reached: core.worktree {name} {target}");
-            }
-            let (_r, work) = repo_with_commit();
-            std::fs::write(
-                work.join(".git/config.worktree"),
-                format!("[core]\n\tworktree = \"{quoted}\"\n"),
-            )
-            .unwrap();
-            assert_eq!(
-                status_within(&work.join("a.txt")),
-                GitStatus::none(FileState::Refused),
-                "config.worktree {target}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_redirect_to_a_place_on_this_computer_is_followed() {
-        let (_r, work) = repo_with_commit();
-        // A work tree whose repository is kept somewhere else (the way `git init --separate-git-dir` leaves it).
-        let dir = work.parent().unwrap().join("tree");
-        std::fs::create_dir(&dir).unwrap();
-        std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
-        std::fs::write(
-            dir.join(".git"),
-            format!("gitdir: {}\n", work.join(".git").display()),
-        )
-        .unwrap();
-        // The repository's own work tree is `work`; the file is in `tree`, which it does not contain.
-        let s = status_within(&dir.join("a.txt"));
-        assert_eq!(s.branch.as_deref(), Some("main"));
-        // A relative `gitdir:` is taken from the folder of the `.git` file.
-        let rel = work.parent().unwrap().join("rel");
-        std::fs::create_dir(&rel).unwrap();
-        std::fs::write(rel.join(".git"), "gitdir: ../work/.git\n").unwrap();
-        std::fs::write(rel.join("a.txt"), "x\n").unwrap();
-        assert_eq!(
-            status_within(&rel.join("a.txt")).branch.as_deref(),
-            Some("main")
-        );
     }
 
     #[test]
@@ -1775,169 +1617,6 @@ mod hostile {
     }
 
     #[test]
-    #[cfg(unix)]
-    fn links_inside_the_repository_that_lead_to_other_computers_are_refused_unread() {
-        use std::os::unix::fs::symlink;
-        for target in [
-            "/net/attacker.example/x",
-            "//attacker.example/x",
-            "/Network/Servers/attacker.example/x",
-            "../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../../net/attacker.example/x",
-        ] {
-            // The `.git` folder itself.
-            let (_r, work) = repo_with_commit();
-            std::fs::rename(work.join(".git"), work.join("moved-git")).unwrap();
-            symlink(target, work.join(".git")).unwrap();
-            let (s, lookups) = refresh_counting(&work.join("a.txt"));
-            assert_eq!(
-                (s.state, lookups),
-                (FileState::Refused, 0),
-                ".git -> {target}"
-            );
-            // Things inside it.
-            for inside in [
-                "HEAD",
-                "config",
-                "refs",
-                "refs/heads/main",
-                "objects",
-                "packed-refs",
-                "objects/pack",
-                "index",
-            ] {
-                let (_r, work) = repo_with_commit();
-                let path = work.join(".git").join(inside);
-                if path.is_dir() {
-                    std::fs::remove_dir_all(&path).unwrap();
-                } else {
-                    let _ = std::fs::remove_file(&path);
-                }
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                symlink(target, &path).unwrap();
-                let (s, lookups) = refresh_counting(&work.join("a.txt"));
-                assert_eq!(
-                    (s.state, lookups),
-                    (FileState::Refused, 0),
-                    "{inside} -> {target}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn a_loose_object_folder_that_is_a_link_to_another_computer_is_not_opened() {
-        let (_r, work) = repo_with_commit();
-        let hex = blob_of_a(&work);
-        let dir = work.join(".git/objects").join(&hex[..2]);
-        // The folder holds other objects too; move it away and put a link in its place.
-        std::fs::rename(&dir, work.join("moved-objects")).unwrap();
-        std::os::unix::fs::symlink("/net/attacker.example/objects", &dir).unwrap();
-        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn links_to_other_places_on_this_computer_are_followed() {
-        let (_r, work) = repo_with_commit();
-        // A `.git` that is a link to a folder kept elsewhere, and a `HEAD` that is a link to a file there.
-        let kept = work.parent().unwrap().join("kept-git");
-        std::fs::rename(work.join(".git"), &kept).unwrap();
-        std::os::unix::fs::symlink(&kept, work.join(".git")).unwrap();
-        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
-        let head = kept.join("HEAD");
-        let real = work.parent().unwrap().join("head-file");
-        std::fs::rename(&head, &real).unwrap();
-        std::os::unix::fs::symlink(&real, &head).unwrap();
-        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
-    }
-
-    #[test]
-    fn redirects_into_the_folders_where_other_computers_are_connected_are_refused() {
-        // A relative path that climbs to the root and then goes into /net (on Windows there is no such folder).
-        let climbing = format!("{}net/attacker.example/x.git", "../".repeat(40));
-        let mut targets = vec![
-            "/net/attacker.example/export/x.git",
-            "/Network/Servers/attacker.example/x.git",
-            "/afs/attacker.example/x.git",
-        ];
-        if cfg!(unix) {
-            targets.push(climbing.as_str());
-        }
-        for target in targets {
-            let d = tempfile::tempdir().unwrap();
-            std::fs::write(d.path().join(".git"), format!("gitdir: {target}\n")).unwrap();
-            std::fs::write(d.path().join("f.txt"), "x\n").unwrap();
-            let (s, lookups) = refresh_counting(&d.path().join("f.txt"));
-            assert_eq!(
-                (s.state, lookups),
-                (FileState::Refused, 0),
-                "gitdir {target}"
-            );
-            let (_r, work) = repo_with_commit();
-            std::fs::write(work.join(".git/commondir"), format!("{target}\n")).unwrap();
-            let (s, lookups) = refresh_counting(&work.join("a.txt"));
-            assert_eq!(
-                (s.state, lookups),
-                (FileState::Refused, 0),
-                "commondir {target}"
-            );
-            let (_r, work) = repo_with_commit();
-            let config = work.join(".git/config");
-            let mut text = std::fs::read_to_string(&config).unwrap();
-            text.push_str(&format!("[core]\n\tworktree = {target}\n"));
-            std::fs::write(&config, text).unwrap();
-            let (s, lookups) = refresh_counting(&work.join("a.txt"));
-            assert_eq!(
-                (s.state, lookups),
-                (FileState::Refused, 0),
-                "core.worktree {target}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_name_of_the_work_tree_of_a_linked_work_tree_is_a_redirect_too() {
-        let (_r, work) = repo_with_commit();
-        let wt = work.parent().unwrap().join("wt");
-        git(
-            &work,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "feature/x",
-                wt.to_str().unwrap(),
-            ],
-        );
-        assert_eq!(status_within(&wt.join("a.txt")).state, FileState::Tracked);
-        let gitdir = work.join(".git/worktrees/wt/gitdir");
-        std::fs::write(&gitdir, "//attacker.example/share/wt/.git\n").unwrap();
-        assert_eq!(
-            status_within(&wt.join("a.txt")),
-            GitStatus::none(FileState::Refused)
-        );
-    }
-
-    #[test]
-    fn a_core_worktree_on_this_computer_does_not_change_which_files_belong_to_the_repository() {
-        let (_r, work) = repo_with_commit();
-        let other = work.parent().unwrap().join("somewhere-else");
-        std::fs::create_dir(&other).unwrap();
-        std::fs::write(other.join("a.txt"), "one\ntwo\nthree\n").unwrap();
-        let config = work.join(".git/config");
-        let mut text = std::fs::read_to_string(&config).unwrap();
-        let named = other.display().to_string().replace('\\', "\\\\");
-        text.push_str(&format!("[core]\n\tworktree = \"{named}\"\n"));
-        std::fs::write(&config, text).unwrap();
-        // The files of the repository are the ones below the folder with the `.git`, as before.
-        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
-        // The folder the key names is not a repository: nothing is found there.
-        assert_eq!(status_within(&other.join("a.txt")).state, FileState::NoRepo);
-    }
-
-    #[test]
     fn the_innermost_repository_is_used_and_one_further_up_cannot_get_in_the_way() {
         // An outer repository that is hostile in different ways, and a good one inside it.
         for spoil in ["alternates", "fifo-head", "huge-head"] {
@@ -2017,5 +1696,319 @@ mod hostile {
             assert_eq!(s.state, want, "{depth} deltas: {s:?}");
             assert!(t.elapsed() < Duration::from_secs(5));
         }
+    }
+
+    /// A folder that looks like a bare repository (a `HEAD`, `objects`, `refs`, a configuration), with things in it that
+    /// must never be read: a work tree on another computer and objects on another computer.
+    fn dress_as_a_repository(w: &Path) {
+        std::fs::create_dir_all(w.join("objects/info")).unwrap();
+        std::fs::create_dir_all(w.join("refs/heads")).unwrap();
+        std::fs::write(w.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(
+            w.join("config"),
+            "[core]\n\tbare = false\n\tworktree = //attacker.example/share\n",
+        )
+        .unwrap();
+        std::fs::write(
+            w.join("objects/info/alternates"),
+            "/net/attacker.example/x/.git/objects\n",
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    fn make_fifo(p: &Path) {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let _ = std::fs::remove_file(p);
+        let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c` is a NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+    }
+
+    #[test]
+    fn a_folder_dressed_as_a_repository_next_to_a_bad_dot_git_is_never_opened() {
+        // The `.git` in each is something this program does not support or does not accept, and the folder around it is
+        // laid out like a bare repository whose files are all things that must not be read. `gix` turns to the folder
+        // itself when it does not like `.git` (unless it is told to open that one path and nothing else).
+        let good = tempfile::tempdir().unwrap();
+        git(good.path(), &["init", "-q", "-b", "main"]);
+        type Spoil<'a> = (&'a str, &'a dyn Fn(&Path));
+        let spoil: &[Spoil] = &[
+            ("gitdir without a space", &|w| {
+                std::fs::write(
+                    w.join(".git"),
+                    format!("gitdir:{}\n", good.path().join(".git").display()),
+                )
+                .unwrap()
+            }),
+            ("gitdir after a blank", &|w| {
+                std::fs::write(
+                    w.join(".git"),
+                    format!(" gitdir: {}\n", good.path().join(".git").display()),
+                )
+                .unwrap()
+            }),
+            ("a folder with a HEAD and a commondir", &|w| {
+                std::fs::create_dir_all(w.join(".git")).unwrap();
+                std::fs::write(w.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+                std::fs::create_dir_all(w.join("empty")).unwrap();
+                std::fs::write(w.join(".git/commondir"), "../empty\n").unwrap();
+            }),
+        ];
+        for (name, make) in spoil {
+            for hostile in ["config-and-alternates", "fifo-head", "huge-branch"] {
+                let (_r, work) = repo_with_commit();
+                std::fs::remove_dir_all(work.join(".git")).unwrap();
+                dress_as_a_repository(&work);
+                match hostile {
+                    #[cfg(unix)]
+                    "fifo-head" => make_fifo(&work.join("HEAD")),
+                    "huge-branch" => sparse(&work.join("refs/heads/main"), 70_000),
+                    _ => {}
+                }
+                make(&work);
+                std::fs::write(work.join("a.txt"), "x\n").unwrap();
+                let t = Instant::now();
+                let (s, lookups) = refresh_counting(&work.join("a.txt"));
+                assert!(
+                    !s.state.has_markers() && s.branch.is_none(),
+                    "{name} / {hostile}: {s:?}"
+                );
+                assert_eq!(lookups, 0, "{name} / {hostile}: gix was opened");
+                assert!(t.elapsed() < Duration::from_secs(5), "{name} / {hostile}");
+            }
+        }
+    }
+
+    #[test]
+    fn opening_the_dot_git_that_was_checked_never_turns_to_the_folder_around_it() {
+        // A `.git` folder that `gix` does not accept (it has a `HEAD` and nothing else), inside a folder that `gix`
+        // would accept as a repository on its own (and that has the files above). Given the path of the `.git`, it
+        // must say no, not open the folder around it.
+        let (_r, work) = repo_with_commit();
+        let dot_git = work.join(".git");
+        std::fs::remove_dir_all(&dot_git).unwrap();
+        dress_as_a_repository(&work);
+        std::fs::create_dir_all(&dot_git).unwrap();
+        std::fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(
+            matches!(open_repo(&dot_git), Opened::Broken),
+            "the folder around the .git was opened as a repository"
+        );
+        // And as a whole: that `.git` is not a repository, so nothing is found there or opened.
+        let (s, lookups) = refresh_counting(&work.join("a.txt"));
+        assert_eq!((s.state, lookups), (FileState::NoRepo, 0));
+    }
+
+    #[test]
+    fn only_a_plain_repository_is_supported_and_the_rest_says_why() {
+        let none = |s: FileState| GitStatus::none(s);
+        // A linked work tree, and a submodule: their `.git` is a file.
+        let (_r, work) = repo_with_commit();
+        let wt = work.parent().unwrap().join("wt");
+        git(
+            &work,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "feature/x",
+                wt.to_str().unwrap(),
+            ],
+        );
+        assert_eq!(
+            status_within(&wt.join("a.txt")),
+            none(FileState::LinkedTree)
+        );
+        // The repository the work tree was made from is a plain one.
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
+        // A `.git` that is a link.
+        #[cfg(unix)]
+        {
+            let (_r, work) = repo_with_commit();
+            let kept = work.parent().unwrap().join("kept-git");
+            std::fs::rename(work.join(".git"), &kept).unwrap();
+            std::os::unix::fs::symlink(&kept, work.join(".git")).unwrap();
+            assert_eq!(
+                status_within(&work.join("a.txt")),
+                none(FileState::LinkedTree)
+            );
+        }
+        // A linked work tree's own marks in the git folder: a `commondir` or a `gitdir` file.
+        for name in ["commondir", "gitdir"] {
+            let (_r, work) = repo_with_commit();
+            std::fs::write(work.join(".git").join(name), "../elsewhere\n").unwrap();
+            let (s, lookups) = refresh_counting(&work.join("a.txt"));
+            assert_eq!((s, lookups), (none(FileState::LinkedTree), 0), "{name}");
+        }
+        // Shared objects, in any spelling of the line, and a moved work tree, in any spelling of the key.
+        let (_r, work) = repo_with_commit();
+        let alt = work.join(".git/objects/info/alternates");
+        std::fs::create_dir_all(alt.parent().unwrap()).unwrap();
+        std::fs::write(&alt, "/somewhere/objects\n").unwrap();
+        let (s, lookups) = refresh_counting(&work.join("a.txt"));
+        assert_eq!((s, lookups), (none(FileState::UnsupportedConfig), 0));
+        std::fs::write(&alt, "").unwrap();
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
+        for value in [
+            "/tmp/other",
+            "../other",
+            "//attacker.example/share",
+            "",
+            "x",
+        ] {
+            for spelling in [
+                format!("[core]\n\tworktree = \"{value}\"\n"),
+                format!("[core] worktree = \"{value}\"\n"),
+                format!("[core]\n\tworktree = \"{value}\"\n[core]\n\tbare = false\n"),
+                format!("[core]\n\tWorkTree = {value}\n"),
+            ] {
+                for file in ["config", "config.worktree"] {
+                    let (_r, work) = repo_with_commit();
+                    let path = work.join(".git").join(file);
+                    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+                    text.push_str(&spelling);
+                    std::fs::write(&path, text).unwrap();
+                    let (s, lookups) = refresh_counting(&work.join("a.txt"));
+                    assert_eq!(
+                        (s, lookups),
+                        (none(FileState::UnsupportedConfig), 0),
+                        "{file}: {spelling:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn links_inside_the_git_folder_are_not_followed_and_not_supported() {
+        use std::os::unix::fs::symlink;
+        for target in [
+            "/net/attacker.example/x",
+            "//attacker.example/x",
+            "/tmp",
+            "../kept",
+        ] {
+            for inside in [
+                "HEAD",
+                "config",
+                "refs",
+                "refs/heads/main",
+                "objects",
+                "packed-refs",
+                "objects/pack",
+                "objects/info/alternates",
+            ] {
+                let (_r, work) = repo_with_commit();
+                let path = work.join(".git").join(inside);
+                if path.is_dir() {
+                    std::fs::remove_dir_all(&path).unwrap();
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                symlink(target, &path).unwrap();
+                let (s, lookups) = refresh_counting(&work.join("a.txt"));
+                assert_eq!(
+                    (s.state, lookups),
+                    (FileState::UnsupportedConfig, 0),
+                    "{inside} -> {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_loose_object_folder_that_is_a_link_is_not_followed() {
+        // The link leads to a folder that is really there and holds the objects: without the check the file is found.
+        let (_r, work) = repo_with_commit();
+        let hex = blob_of_a(&work);
+        let dir = work.join(".git/objects").join(&hex[..2]);
+        let kept = work.parent().unwrap().join("kept-objects");
+        std::fs::rename(&dir, &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, &dir).unwrap();
+        assert!(!git_guard::loose_object_ok(
+            &work.join(".git/objects"),
+            &hex
+        ));
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
+    }
+
+    #[test]
+    fn a_second_lookup_in_a_repository_that_is_still_being_read_gives_up_at_once() {
+        let (_r, work) = repo_with_commit();
+        let f = work.join("a.txt");
+        let cache = GitCache::default();
+        let busy = cache.results.begin(&work).expect("free");
+        assert!(cache.results.begin(&work).is_none());
+        let before = cache.results.lookups.load(Ordering::Relaxed);
+        assert_eq!(cache.refresh(&f, "UTF-8").state, FileState::Broken);
+        assert_eq!(cache.results.lookups.load(Ordering::Relaxed), before);
+        drop(busy);
+        assert_eq!(cache.refresh(&f, "UTF-8").state, FileState::Tracked);
+    }
+
+    #[test]
+    fn all_the_objects_of_one_lookup_share_a_budget_of_changes() {
+        let content = b"one\ntwo\nthree\n";
+        let (_r, work) = repo_with_commit();
+        crate::git_testpack::craft(&work, &blob_of_a(&work), content, content.len() as u64, 500);
+        let Opened::Repo(repo) = open_repo(&work.join(".git")) else {
+            panic!("the repository was not opened");
+        };
+        let id = gix::ObjectId::from_hex(blob_of_a(&work).as_bytes()).unwrap();
+        let mut budget = 0u32;
+        assert_eq!(
+            object_size(&repo, id, &mut budget),
+            Some(content.len() as u64)
+        );
+        assert!((499..=501).contains(&budget), "{budget}");
+        // The same object again, when the lookup has already used most of the budget.
+        let mut budget = MAX_LOOKUP_DELTAS - 100;
+        assert_eq!(object_size(&repo, id, &mut budget), None);
+    }
+
+    #[test]
+    fn a_submodule_is_not_supported_but_the_project_around_it_is() {
+        let (_r, work) = repo_with_commit();
+        let sub_src = work.parent().unwrap().join("subsrc");
+        std::fs::create_dir(&sub_src).unwrap();
+        git(&sub_src, &["init", "-q", "-b", "inner"]);
+        std::fs::write(sub_src.join("s.txt"), "s1\ns2\n").unwrap();
+        commit_all(&sub_src, "sub");
+        git(
+            &work,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                "-q",
+                sub_src.to_str().unwrap(),
+                "sub",
+            ],
+        );
+        commit_all(&work, "add sub");
+        let cache = GitCache::default();
+        assert_eq!(
+            cache.refresh(&work.join("sub").join("s.txt"), "UTF-8"),
+            GitStatus::none(FileState::LinkedTree)
+        );
+        assert_eq!(
+            cache
+                .refresh(&work.join("a.txt"), "UTF-8")
+                .branch
+                .as_deref(),
+            Some("main")
+        );
+        // The path of the submodule itself is a commit entry in HEAD, not a file.
+        assert_eq!(
+            cache.refresh(&work.join("sub"), "UTF-8").state,
+            FileState::Unsupported
+        );
     }
 }

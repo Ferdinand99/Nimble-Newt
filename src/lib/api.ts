@@ -142,7 +142,7 @@ export interface InstalledExtension {
 }
 
 /** What is known about a file and its Git repository (see `crates/core/src/git.rs`). */
-export type GitFileState = "noRepo" | "untrusted" | "broken" | "refused" | "tracked" | "untracked" | "unsupported" | "tooLarge" | "repoTooLarge";
+export type GitFileState = "noRepo" | "untrusted" | "broken" | "refused" | "linkedTree" | "unsupportedConfig" | "tracked" | "untracked" | "unsupported" | "tooLarge" | "repoTooLarge";
 export interface GitStatus {
   state: GitFileState;
   /** The branch `HEAD` points to; when detached, the first characters of the commit. */

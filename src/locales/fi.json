@@ -625,6 +625,8 @@
  "toast.gitTooLarge": "Git change markers are off for {name}: the file is too large (over 2 MB).",
  "toast.gitRepoTooLarge": "Git change markers are off for {name}: the repository is too large.",
  "toast.gitUntrusted": "Git change markers are off for {name}: the repository belongs to another user, or its drive cannot tell who owns it.",
- "toast.gitRefused": "Git change markers are off for {name}: the repository reaches outside this computer (shared objects or a network path).",
- "toast.gitTimeout": "Git did not answer in time for {name}, so its changes are not marked. It is tried again later."
+ "toast.gitRefused": "Git change markers are off for {name}: the repository is on another computer (a network drive or file system).",
+ "toast.gitTimeout": "Git did not answer in time for {name}, so its changes are not marked. It is tried again later.",
+ "toast.gitLinkedTree": "Git change markers are off for {name}: they are not shown for linked work trees and submodules.",
+ "toast.gitUnsupportedConfig": "Git change markers are off for {name}: they are not shown for this repository's configuration (shared objects, a moved work tree or links inside .git)."
 }
