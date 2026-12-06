@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { check, signedVersion } from "./check-update-signed-version.mjs";
@@ -64,6 +64,23 @@ describe("command line", () => {
     }
   };
   const ok = (v) => ({ version: v, platforms: { p: { signature: withVersion(v) } } });
+
+  it("still runs when the checkout is reached through a link", () => {
+    // process.argv[1] is the link, import.meta.url the real file: a plain comparison of the two finds no match, the
+    // script then does nothing and exits 0, and a bad release would pass the publish gate.
+    const dir = mkdtempSync(join(tmpdir(), "nn-sig-link-"));
+    try {
+      const link = join(dir, "scripts");
+      symlinkSync(dirname(script), link, process.platform === "win32" ? "junction" : "dir");
+      const file = join(dir, "latest.json");
+      writeFileSync(file, JSON.stringify({ version: "9.0.0", platforms: { p: { signature: withVersion("0.3.0") } } }));
+      const r = spawnSync(process.execPath, [join(link, "check-update-signed-version.mjs"), file], { encoding: "utf8" });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("names version 0.3.0");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   it("exits 0 for a good manifest and 1 for a bad one, so the publish step really gates", () => {
     expect(run(ok("0.4.1")).status).toBe(0);

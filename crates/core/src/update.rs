@@ -42,9 +42,14 @@ fn parse_version(s: &str) -> Result<Version, UpdateErrorKind> {
     Version::parse(s.trim().trim_start_matches('v')).map_err(|_| UpdateErrorKind::BadManifest)
 }
 
-/// True when `candidate` is strictly newer than `current` (pre-releases sort before releases).
+/// True when `candidate` is strictly newer than `current` by SemVer precedence: pre-releases sort before releases,
+/// and build metadata (`0.4.1+x`) is ignored, so it never makes a version newer than the same version without it.
+/// (`Version`'s own ordering uses build metadata as a tie-breaker, which is not SemVer precedence.)
 pub fn is_newer(current: &str, candidate: &str) -> Result<bool, UpdateErrorKind> {
-    Ok(parse_version(candidate)? > parse_version(current)?)
+    Ok(
+        parse_version(candidate)?.cmp_precedence(&parse_version(current)?)
+            == std::cmp::Ordering::Greater,
+    )
 }
 
 /// Defence in depth for the start of an install: the update that was found must still be strictly newer than the
@@ -209,6 +214,11 @@ mod tests {
         assert!(require_newer("0.4.1", "v0.5.0").is_ok());
         assert!(require_newer("1.0.0-beta.1", "1.0.0").is_ok());
         assert!(require_newer("0.4.1", "0.4.1").is_err()); // a reinstall
+        assert!(require_newer("0.4.1", "0.4.1+build.1").is_err()); // the same version with build metadata
+        assert!(require_newer("0.4.1+build.1", "0.4.1").is_err());
+        assert!(require_newer("0.4.1+a", "0.4.1+b").is_err());
+        assert!(require_newer("0.4.1", "0.4.2+build.1").is_ok());
+        assert!(!is_newer("0.4.1", "0.4.1+x").unwrap());
         assert!(require_newer("0.4.1", "0.4.0").is_err()); // a downgrade
         assert!(require_newer("1.0.0", "1.0.0-rc.1").is_err());
         assert!(require_newer("0.4.1", "").is_err());

@@ -8004,7 +8004,7 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 ==============================================================================
-npm packages (63 packages)
+npm packages (62 packages)
 ==============================================================================
 
 --- (MPL-2.0 OR Apache-2.0) ---
@@ -9364,7 +9364,6 @@ THE SOFTWARE.
 
 Used by:
   @tauri-apps/plugin-dialog 2.9.0
-  @tauri-apps/plugin-updater 2.14.1
 
 SPDXVersion: SPDX-2.1
 DataLicense: CC0-1.0
