@@ -234,11 +234,20 @@ clocks, the worker bootstrap answers the heartbeat, removes the network APIs and
   replaced by a link since the install; this includes a hand-edited `manifest.json` that adds permissions.
 - **A missing record is refused, not rebuilt.** Extensions installed before 0.4.1 have no record; the first time the
   app lists or installs extensions it gives each of them a record of what is on disk (trust on first use), once, and
-  sets `installRecords` in `state.json`. After that, an extension without a record, or with a damaged one, is refused:
-  deleting `.install.json` does not make a tampered folder trusted again. An extension folder copied into the
+  creates the flag file `.install-records` in the extensions folder. The flag is a file of its own, not a field of
+  `state.json`, so a damaged or missing `state.json`, or one rewritten by an older version (which drops fields it does
+  not know), never starts the migration again. If a folder cannot be read at that moment because of an I/O error (a
+  file that another program holds open, for example) the flag is not created and the next start tries again for the
+  extensions that still have no record; a folder that cannot be hashed for a lasting reason (a link in it, nested
+  too deeply, too large) gets no record and stays refused. After the flag exists, an extension without a record, or
+  with a damaged one, is refused: deleting `.install.json` does not make a tampered folder trusted again. An extension folder copied into the
   extensions folder by hand after that is refused as well. The user fixes any refused extension by installing it
   again from its package. Packages may not contain a file or folder named `.storage.json` or `.install.json` in any
-  letter case (the app keeps those itself; Windows and macOS file systems ignore case). Limit: the record and the
+  letter case (the app keeps those itself; Windows and macOS file systems ignore case; only ASCII letters are
+  folded, so a few non-ASCII letters that some file systems fold onto those names are not caught, which at worst lets
+  an extension break its own storage file). Starting an extension finds `manifest.json` and the `main` script by their
+  exact name, or else by the only name that differs in ASCII letter case, because install looks them up through the
+  file system. Limit: the record and the
   flag live in the extensions folder, so something that can write the whole extensions folder (not just one
   extension's folder) can still rewrite both; this guards against corruption and against edits inside one extension.
 - **Updates in v1 are manual** (install the newer package over the old one; the version must be higher). Consent is asked

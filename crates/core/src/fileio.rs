@@ -271,14 +271,42 @@ fn restrict_options(options: &mut std::fs::OpenOptions, private: bool) {
 }
 
 fn write_in_place(target: &Path, bytes: &[u8], private: bool) -> Result<()> {
+    write_in_place_with(target, bytes, private, set_private_mode)
+}
+
+/// Sets mode 0600 on an open file (a no-op where there are no modes).
+fn set_private_mode(f: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = f;
+        Ok(())
+    }
+}
+
+/// Narrowing the mode is best effort here too: the file was already created with mode 0600 where the file system
+/// honours that, and a file system that refuses `chmod` (some network or FUSE mounts) must not make a save fail.
+fn write_in_place_with(
+    target: &Path,
+    bytes: &[u8],
+    private: bool,
+    chmod: impl Fn(&std::fs::File) -> std::io::Result<()>,
+) -> Result<()> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     restrict_options(&mut options, private);
     let mut f = options.open(target)?;
-    #[cfg(unix)]
     if private {
-        use std::os::unix::fs::PermissionsExt;
-        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        if let Err(e) = chmod(&f) {
+            eprintln!(
+                "nimble-newt: could not restrict access to {}: {e}; continuing",
+                target.display()
+            );
+        }
     }
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -560,6 +588,21 @@ mod tests {
         assert_eq!(mode(&plain), 0o644);
         // No temporary file is left behind.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn a_refused_chmod_does_not_fail_the_fallback_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "old").unwrap();
+        let refuse = |_: &std::fs::File| -> std::io::Result<()> {
+            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+        };
+        write_in_place_with(&p, b"new", true, refuse).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new");
+        // The chmod is not even tried for a plain write.
+        write_in_place_with(&p, b"plain", false, |_| panic!("not private")).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"plain");
     }
 
     #[cfg(unix)]

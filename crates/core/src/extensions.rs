@@ -38,6 +38,10 @@ const MANIFEST_FILE: &str = "manifest.json";
 const STORAGE_FILE: &str = ".storage.json";
 /// Written next to the extension's files at install time: the hash of the package that was installed.
 const INSTALL_FILE: &str = ".install.json";
+/// Present in the extensions folder once the one-time migration of extensions from before 0.4.1 is done. A file of
+/// its own, not a field of `state.json`: a damaged or rewritten `state.json` (0.4.0 rewrites it, and drops fields it
+/// does not know) must never make the migration run again, because a migration trusts whatever is on disk.
+const MIGRATED_FILE: &str = ".install-records";
 const STATE_FILE: &str = "state.json";
 
 fn bad<T>(msg: impl Into<String>) -> Result<T> {
@@ -132,6 +136,23 @@ pub struct Inspected {
     pub manifest: Manifest,
     /// Hex SHA-256 over the relative path and the content of every file of the package (see [`package_hash`]).
     pub package_hash: String,
+}
+
+/// A file of the package by its relative name: the exact name, or else the only name that differs in ASCII letter
+/// case. Install looks files up through the file system (case-insensitive on Windows and macOS), so a package with
+/// `Main.js` for `"main": "main.js"` installs there; starting it must find the same file. Only ASCII case is folded;
+/// file systems that fold more (some non-ASCII letters) are not covered, and nothing worse than "not found" follows.
+fn find_file<'a>(files: &'a [(String, Vec<u8>)], name: &str) -> Option<&'a Vec<u8>> {
+    if let Some((_, b)) = files.iter().find(|(rel, _)| rel == name) {
+        return Some(b);
+    }
+    let mut same = files
+        .iter()
+        .filter(|(rel, _)| rel.eq_ignore_ascii_case(name));
+    match (same.next(), same.next()) {
+        (Some((_, b)), None) => Some(b),
+        _ => None,
+    }
 }
 
 /// An installed extension as the app starts it: the script and the permissions of the manifest, both taken from the
@@ -794,9 +815,6 @@ pub fn pack_zip(dir: &Path, out: &Path) -> Result<()> {
 struct State {
     #[serde(default)]
     disabled: BTreeSet<String>,
-    /// Set once the extensions installed by versions before 0.4.1 have been given an install record.
-    #[serde(default, rename = "installRecords")]
-    install_records: bool,
 }
 
 /// Sliding-window record of the recent storage writes of each extension. Shared by every clone of the store.
@@ -1013,7 +1031,7 @@ impl ExtensionStore {
             }
             Err(e) => return Err(e.into()),
         }
-        let file = |name: &str| files.iter().find(|(rel, _)| rel == name).map(|(_, b)| b);
+        let file = |name: &str| find_file(&files, name);
         let manifest_bytes =
             file(MANIFEST_FILE).ok_or_else(|| Error::Msg("manifest.json is missing".into()))?;
         if manifest_bytes.len() > MAX_MANIFEST_BYTES {
@@ -1039,39 +1057,59 @@ impl ExtensionStore {
     }
 
     /// One-time migration: gives every extension that was installed before install records existed a record of
-    /// what is on disk now (trust on first use), then sets a flag in `state.json`. After that a missing record is
-    /// an error, so deleting the record of an extension does not make its files trusted again. An extension whose
-    /// folder cannot be hashed (a link in it, for example) gets no record and stays refused.
+    /// what is on disk now (trust on first use), then creates the flag file [`MIGRATED_FILE`]. After that a missing
+    /// record is an error, so deleting the record of an extension does not make its files trusted again, and no
+    /// damaged or rewritten `state.json` can start the migration again. An extension whose folder cannot be hashed
+    /// for a lasting reason (a link in it, too deep, too large) gets no record and stays refused. When a folder
+    /// cannot be read because of an I/O error (a file another program holds open, for example) the flag is not
+    /// set: the next start tries again, for the extensions that still have no record.
     pub fn ensure_install_records(&self) -> Result<()> {
-        let mut st = self.read_state();
-        if st.install_records {
+        self.migrate_install_records(package_hash)
+    }
+
+    fn migrate_install_records(&self, hash_of: impl Fn(&Path) -> Result<String>) -> Result<()> {
+        let flag = self.root.join(MIGRATED_FILE);
+        if std::fs::symlink_metadata(&flag).is_ok() {
             return Ok(());
         }
-        if let Ok(rd) = std::fs::read_dir(&self.root) {
-            for entry in rd.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with('.') || name == STATE_FILE {
-                    continue;
-                }
-                let path = entry.path();
-                if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-                    continue;
-                }
-                let record = path.join(INSTALL_FILE);
-                if std::fs::symlink_metadata(&record).is_ok() {
-                    continue;
-                }
-                if let Ok(hash) = package_hash(&path) {
-                    let _ = serde_json::to_vec(&InstallRecord {
-                        package_sha256: hash,
-                    })
-                    .map_err(Error::from)
-                    .and_then(|b| fileio::write_bytes_atomic(&record, &b));
+        let mut complete = true;
+        match std::fs::read_dir(&self.root) {
+            Ok(rd) => {
+                for entry in rd.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with('.') || name == STATE_FILE {
+                        continue;
+                    }
+                    let path = entry.path();
+                    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                        continue;
+                    }
+                    let record = path.join(INSTALL_FILE);
+                    if std::fs::symlink_metadata(&record).is_ok() {
+                        continue;
+                    }
+                    match hash_of(&path) {
+                        Ok(hash) => {
+                            let written = serde_json::to_vec(&InstallRecord {
+                                package_sha256: hash,
+                            })
+                            .map_err(Error::from)
+                            .and_then(|b| fileio::write_bytes_atomic(&record, &b));
+                            complete &= written.is_ok();
+                        }
+                        Err(Error::Io(_)) => complete = false,
+                        Err(_) => {}
+                    }
                 }
             }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => complete = false,
         }
-        st.install_records = true;
-        self.write_state(&st)
+        if !complete {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.root)?;
+        fileio::write_bytes_atomic(&flag, b"1\n")
     }
 
     fn stage(&self, src: &Path) -> Result<TempDir> {
@@ -1744,11 +1782,11 @@ mod tests {
             .contains("register"));
         assert!(s.get("com.example.hello").unwrap().is_some());
         assert!(s.get("com.example.none").unwrap().is_none());
-        // No staging leftovers (state.json is the app's own file).
+        // No staging leftovers (state.json and the migration flag are the app's own files).
         let names: Vec<_> = fs::read_dir(s.root())
             .unwrap()
             .map(|e| e.unwrap().file_name())
-            .filter(|n| n != "state.json")
+            .filter(|n| n != "state.json" && n != ".install-records")
             .collect();
         assert_eq!(names.len(), 1);
     }
@@ -2152,7 +2190,10 @@ mod tests {
         );
         let names = fs::read_dir(s.root())
             .unwrap()
-            .filter(|e| e.as_ref().unwrap().file_name() != "state.json")
+            .filter(|e| {
+                let n = e.as_ref().unwrap().file_name();
+                n != "state.json" && n != ".install-records"
+            })
             .count();
         assert_eq!(names, 1, "no staging or backup folders left");
     }
@@ -2810,7 +2851,7 @@ mod tests {
     /// Simulates an extension installed by a version that kept no records: its folder, no record, no migration flag.
     fn as_installed_before_0_4_1(s: &ExtensionStore, id: &str) {
         fs::remove_file(s.root().join(id).join(".install.json")).unwrap();
-        fs::remove_file(s.root().join("state.json")).ok();
+        fs::remove_file(s.root().join(".install-records")).ok();
     }
 
     #[test]
@@ -2823,8 +2864,7 @@ mod tests {
         // The first look (here the listing at start-up) records what is on disk and sets the flag.
         assert_eq!(s.list().0.len(), 1);
         assert!(dir.join(".install.json").is_file());
-        let state = fs::read_to_string(s.root().join("state.json")).unwrap();
-        assert!(state.contains("\"installRecords\": true"), "{state}");
+        assert!(s.root().join(".install-records").is_file());
         assert!(s.read_main(id).is_ok());
         // From then on a change is caught.
         fs::write(dir.join("main.js"), "evil()").unwrap();
@@ -2856,6 +2896,128 @@ mod tests {
         let d = make_dir(t.path(), id, "1.0.0");
         s.install_from_dir(&d, APP, true, None).unwrap();
         assert!(s.read_main(id).is_ok());
+    }
+
+    #[test]
+    fn a_damaged_or_missing_state_file_never_starts_the_migration_again() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        let dir = s.root().join(id);
+        s.list();
+        assert!(s.root().join(".install-records").is_file());
+        // The record of a tampered folder is deleted, and state.json is damaged, or gone, or rewritten the way
+        // 0.4.0 does (it keeps only the fields it knows).
+        let mut m = manifest_json();
+        m["permissions"] = json!(["editor.read", "editor.write", "clipboard.write", "ui"]);
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        fs::remove_file(dir.join(".install.json")).unwrap();
+        for state in [
+            Some("not json {"),
+            Some(""),
+            Some(r#"{"disabled":[]}"#),
+            None,
+        ] {
+            match state {
+                Some(text) => fs::write(s.root().join("state.json"), text).unwrap(),
+                None => {
+                    fs::remove_file(s.root().join("state.json")).ok();
+                }
+            }
+            s.list();
+            assert!(!dir.join(".install.json").exists(), "{state:?}");
+            assert!(
+                s.load(id)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("no install record"),
+                "{state:?}"
+            );
+        }
+        // Enabling and disabling (which rewrite state.json) does not touch the flag either.
+        s.set_enabled(id, false).unwrap();
+        s.list();
+        assert!(s.root().join(".install-records").is_file());
+        assert!(!dir.join(".install.json").exists());
+    }
+
+    #[test]
+    fn a_transient_read_error_leaves_the_migration_for_the_next_start() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let other = make_dir(t.path(), "com.example.other", "1.0.0");
+        s.install_from_dir(&other, APP, false, None).unwrap();
+        let (a, b) = ("com.example.hello", "com.example.other");
+        as_installed_before_0_4_1(&s, a);
+        fs::remove_file(s.root().join(b).join(".install.json")).unwrap();
+        // The first start: one folder cannot be read for the moment (another program holds a file).
+        let calls = std::cell::RefCell::new(Vec::new());
+        s.migrate_install_records(|p: &Path| {
+            calls
+                .borrow_mut()
+                .push(p.file_name().unwrap().to_string_lossy().into_owned());
+            if p.ends_with(a) {
+                Err(Error::Io(std::io::Error::from(
+                    std::io::ErrorKind::PermissionDenied,
+                )))
+            } else {
+                package_hash(p)
+            }
+        })
+        .unwrap();
+        assert!(!s.root().join(".install-records").exists(), "not final yet");
+        assert!(s.root().join(b).join(".install.json").is_file());
+        assert!(!s.root().join(a).join(".install.json").exists());
+        // The next start retries only what has no record yet, and finishes.
+        calls.borrow_mut().clear();
+        s.migrate_install_records(|p: &Path| {
+            calls
+                .borrow_mut()
+                .push(p.file_name().unwrap().to_string_lossy().into_owned());
+            package_hash(p)
+        })
+        .unwrap();
+        assert_eq!(*calls.borrow(), vec![a.to_string()]);
+        assert!(s.root().join(a).join(".install.json").is_file());
+        assert!(s.root().join(".install-records").is_file());
+        assert!(s.read_main(a).is_ok());
+        // A lasting reason (the folder cannot be hashed at all) does finish the migration, with no record.
+    }
+
+    #[test]
+    fn load_finds_the_manifest_and_script_whatever_their_letter_case() {
+        // Windows and macOS file systems install `Main.js` for `"main": "main.js"`; starting must find it too.
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        let dir = s.root().join(id);
+        fs::rename(dir.join("main.js"), dir.join("Main.js")).unwrap();
+        fs::rename(dir.join("manifest.json"), dir.join("Manifest.json")).unwrap();
+        rerecord(&dir);
+        let l = s.load(id).unwrap();
+        assert!(l.script.contains("sayHi"));
+        assert_eq!(l.permissions, vec![Permission::EditorRead, Permission::Ui]);
+        // Two files that differ only in case are ambiguous, not guessed.
+        fs::write(dir.join("MAIN.JS"), "other").unwrap();
+        let same_name = fs::read_dir(&dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case("main.js")
+            })
+            .count();
+        if same_name < 2 {
+            return; // a case-insensitive file system: there cannot be two such files
+        }
+        rerecord(&dir);
+        assert!(s.load(id).unwrap_err().to_string().contains("not found"));
+        // An exact match wins over a case-insensitive one.
+        fs::write(dir.join("main.js"), "exact").unwrap();
+        rerecord(&dir);
+        assert_eq!(s.load(id).unwrap().script, "exact");
     }
 
     #[test]

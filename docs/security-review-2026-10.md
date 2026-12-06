@@ -118,7 +118,8 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
     must match it; the hash is recorded in `.install.json` and checked again before an extension starts, which also
     catches a manifest edited by hand to add permissions. The files are read once and the script and permissions used
     are taken from that read. A missing record is refused (the extensions of older versions are recorded once, by a
-    one-time migration, so deleting the record of a tampered folder does not help); packages may not carry the
+    one-time migration with its own flag file that no damaged `state.json` can reset, and that is only set when every
+    folder was read; so deleting the record of a tampered folder does not help); packages may not carry the
     app's own file names in any letter case. There is no trustworthy source of an expected hash for a package
     picked from disk, so this checks for change, not for a malicious author, and a process that can write the whole
     extensions folder can rewrite the record and the migration flag. See [extensions.md](extensions.md).
