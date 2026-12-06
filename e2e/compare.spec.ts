@@ -112,6 +112,9 @@ const bufferText = (page: Page) => page.locator("#editor .cm-line").allTextConte
 
 async function runFromPalette(page: Page, query: string): Promise<boolean> {
   const m = await mod(page);
+  // Keys go to the editor, and the app ignores the same command twice within 80 ms.
+  await page.locator(".cm-content").click();
+  await page.waitForTimeout(150);
   await page.keyboard.press(`${m}+Shift+P`);
   const input = page.locator(".palette-input");
   await expect(input).toBeVisible();
