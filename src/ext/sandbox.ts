@@ -5,6 +5,12 @@ import { sandboxDocument } from "./document";
 import { checkEvent, checkReply, checkRequest, LIMITS, RateLimiter, type Permission } from "./protocol";
 import { TimerGroup } from "./timers";
 
+/** Method prefixes that need a running command: they read or change what the user sees and works on. */
+const ACTS_FOR_THE_USER = ["ui.", "editor.", "clipboard."];
+/** Calls that change the document or the clipboard. Refused while a dialog of the extension is open: the command clocks
+ * stand still then, and a command that awaits its own dialog sends nothing else meanwhile. */
+const WRITES = ["editor.replaceSelection", "editor.insertText", "editor.replaceAll", "clipboard.writeText"];
+
 export type ApiHandler = (method: string, params: Record<string, unknown>) => Promise<unknown>;
 
 /**
@@ -20,6 +26,10 @@ export class Sandbox {
   private nextId = 1;
   private limiter = new RateLimiter();
   private registered = new Set<string>();
+  /** A `ui.prompt` or `ui.pick` of this extension is on screen. */
+  private dialogOpen = false;
+  /** `ui.message` calls since the last command run started. */
+  private messages = 0;
   private ready: Promise<void> | null = null;
   private failStart: ((e: Error, reason: string) => void) | null = null;
   private onMessage = (ev: MessageEvent) => void this.receive(ev);
@@ -100,6 +110,24 @@ export class Sandbox {
     const id = data.id as number;
     const checked = checkRequest(data, this.granted);
     if (!checked.ok) return this.reply(id, undefined, checked.error);
+    const method = checked.req.method;
+    // Everything that touches the editor, the clipboard or the screen belongs to a command the user started. A timer
+    // or a stray promise of the extension must not act on its own while no command of this extension is running.
+    // (Storage and `commands.register` are not gated: they change nothing the user sees, and storage has its own limits.)
+    if (ACTS_FOR_THE_USER.some((p) => method.startsWith(p)) && this.pending.size === 0) {
+      return this.reply(id, undefined, `${method.split(".")[0]} calls are only allowed while a command of this extension is running`);
+    }
+    // While a command runs, a timer of the extension could still stack dialogs or flood toasts: one dialog at a time,
+    // and a few toasts per command run.
+    if (this.dialogOpen && WRITES.includes(method)) {
+      return this.reply(id, undefined, "the document and the clipboard cannot be changed while a dialog of this extension is open");
+    }
+    const isDialog = method === "ui.prompt" || method === "ui.pick";
+    if (isDialog && this.dialogOpen) return this.reply(id, undefined, "another dialog of this extension is already open");
+    if (method === "ui.message" && ++this.messages > LIMITS.messagesPerCommand) {
+      return this.reply(id, undefined, `at most ${LIMITS.messagesPerCommand} messages per command`);
+    }
+    if (isDialog) this.dialogOpen = true;
     try {
       if (checked.req.method === "commands.register") {
         this.registered.add(String(checked.req.params.id));
@@ -108,6 +136,8 @@ export class Sandbox {
       this.reply(id, await this.handle(checked.req.method, checked.req.params));
     } catch (e) {
       this.reply(id, undefined, e instanceof Error ? e.message : String(e));
+    } finally {
+      if (isDialog) this.dialogOpen = false;
     }
   }
 
@@ -171,6 +201,7 @@ export class Sandbox {
     if (!w) return Promise.reject(new Error("The extension is not running."));
     return new Promise<void>((resolve, reject) => {
       const id = this.nextId++;
+      this.messages = 0;
       // Both clocks stop while a dialog opened by the extension is on screen (see `hold`).
       const cancel = this.timers.add(LIMITS.commandTimeoutMs + LIMITS.commandBackstopMs, () => this.expire(id));
       this.pending.set(id, { resolve: () => resolve(), reject, cancel });
@@ -211,6 +242,7 @@ export class Sandbox {
     }
     this.pending.clear();
     this.registered.clear();
+    this.dialogOpen = false;
     if (reason !== "stopped") this.onDead(reason);
   }
 }

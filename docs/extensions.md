@@ -83,6 +83,31 @@ Extensions are written by third parties and may be hostile or buggy. The protect
      `setTimeout`) or that uses a lot of memory. That is CPU and memory use, out of scope here; the user can disable the
      extension.
 
+   Two more limits are enforced by the host, not by the extension's good manners:
+   - **Storage writes (NN-05).** Every `storage.set` and `storage.remove` that changes the store rewrites (and syncs) the
+     whole store file, up to 1 MB, so a count alone would still allow about 3 MB per second. The Rust side
+     applies two sliding windows per extension together: at most 30 writes in any 10 seconds, and at most 8 MB
+     actually written in any minute (the size of the file written counts, so a full 1 MB store can be rewritten about
+     eight times a minute; a small store many more times). The worst case is about 11 GB a day of disk traffic, not a
+     quota for normal use. Reads are not limited. A refused write fails with an error the extension can catch ("too
+     many storage writes ..." or "storage write budget used up ..."); the extension is not stopped. Only writes that
+     really happen are counted: a value refused for its size, a bad key or a `remove` of a key that is not there uses
+     no budget. The log is kept in the backend per extension id, so restarting the extension does not reset it.
+   - **Acting on the user's behalf only inside a command (NN-05).** All of `ui.*`, `editor.*` (reads and writes) and
+     `clipboard.writeText` are answered only while a command of that extension, started through the app, is running.
+     A call from a timer or a leftover promise *between commands* gets the error "ui calls are only allowed while a
+     command of this extension is running" (or `editor`, `clipboard`), and nothing happens: no text appears on screen,
+     the document and the clipboard are not touched and not read. v1 has no event handlers, so there is no other
+     moment at which the API is legitimately called; if events are added later they will need their own rule. The
+     host cannot tell *which* call belongs to the running command (a worker has no call context), so while a command
+     runs, its own timers are served too; three limits narrow that: only one dialog (`ui.prompt` or `ui.pick`) of an
+     extension can be open at a time, a command run may show at most 10 `ui.message` toasts, and while a dialog of the
+     extension is open its document and clipboard writes (`editor.replaceSelection`, `insertText`, `replaceAll`,
+     `clipboard.writeText`) are refused. The last one matters because the command clocks stand still while a dialog
+     waits for the user, so without it the window would last as long as the dialog stays open. `storage.*` and
+     `commands.register` are not gated: they change nothing the user sees and storage has the limits above. Note for
+     authors: a `setTimeout` that fires after the command has returned can no longer show a toast or edit the text.
+
    A misbehaving extension is terminated (its iframe is destroyed) and disabled until the user turns it back on.
 5. **User consent.** Installing shows the requested permissions in plain language; the user can disable or remove an
    extension at any time (Extensions… in the command palette).
@@ -141,11 +166,11 @@ ids are local (`sayHi`) and become `ext:<id>:<command>` in the app; titles are 1
 
 | Permission | Allows |
 |---|---|
-| `editor.read` | read the text, the selection, the language and the file name of the active tab |
-| `editor.write` | replace the selection or the whole text, insert text (one undoable change each) |
-| `ui` | show a message (toast), ask for a line of text or a choice with a host-drawn dialog |
-| `clipboard.write` | put text on the clipboard |
-| `storage` | a small key-value store of its own (64 KB per key, 1 MB total) |
+| `editor.read` | read the text, the selection, the language and the file name of the active tab (only while one of its commands runs) |
+| `editor.write` | replace the selection or the whole text, insert text (one undoable change each; only while one of its commands runs) |
+| `ui` | show a message (toast), ask for a line of text or a choice with a host-drawn dialog (only while one of its commands runs) |
+| `clipboard.write` | put text on the clipboard (only while one of its commands runs) |
+| `storage` | a small key-value store of its own (64 KB per key, 1 MB total; at most 30 writes per 10 seconds and 8 MB written per minute) |
 
 There is deliberately no permission for files, network, processes, other extensions or app settings. Adding one later
 needs a design of its own.
