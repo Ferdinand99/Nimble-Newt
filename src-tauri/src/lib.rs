@@ -1048,13 +1048,8 @@ async fn install_update(
         .unwrap()
         .clone()
         .ok_or_else(|| failure("no update has been checked"))?;
-    // `check_update` only keeps a newer version; look again before anything is downloaded, so a pending update
-    // can never be a downgrade or a reinstall of the running version.
-    if !update::is_newer(&update.current_version, &update.version).unwrap_or(false) {
-        return Err(failure(
-            "the update is not newer than this version, so it was not installed",
-        ));
-    }
+    // `check_update` only keeps a newer version; look again before anything is downloaded (defence in depth).
+    update::require_newer(&update.current_version, &update.version).map_err(failure)?;
     let progress = on_event.clone();
     update
         .download_and_install(

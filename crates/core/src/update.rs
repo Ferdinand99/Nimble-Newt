@@ -47,6 +47,18 @@ pub fn is_newer(current: &str, candidate: &str) -> Result<bool, UpdateErrorKind>
     Ok(parse_version(candidate)? > parse_version(current)?)
 }
 
+/// Defence in depth for the start of an install: the update that was found must still be strictly newer than the
+/// running version. `check_update` only keeps such an update and the `Update` object does not change afterwards, so
+/// this should never refuse; it makes sure that a later change in how pending updates are kept cannot turn into a
+/// downgrade or a reinstall.
+pub fn require_newer(current: &str, candidate: &str) -> Result<(), &'static str> {
+    match is_newer(current, candidate) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the update is not newer than this version, so it was not installed"),
+        Err(_) => Err("the update's version could not be read, so it was not installed"),
+    }
+}
+
 /// Decides what to tell the user given the running version and the raw `latest.json`.
 pub fn decide(current: &str, manifest_json: &str) -> Result<UpdateDecision, UpdateErrorKind> {
     let m: Manifest =
@@ -189,6 +201,19 @@ mod tests {
             UpdateErrorKind::BadManifest
         );
         assert_eq!(classify_error("disk full"), UpdateErrorKind::Other);
+    }
+
+    #[test]
+    fn only_a_strictly_newer_version_may_be_installed() {
+        assert!(require_newer("0.4.0", "0.4.1").is_ok());
+        assert!(require_newer("0.4.1", "v0.5.0").is_ok());
+        assert!(require_newer("1.0.0-beta.1", "1.0.0").is_ok());
+        assert!(require_newer("0.4.1", "0.4.1").is_err()); // a reinstall
+        assert!(require_newer("0.4.1", "0.4.0").is_err()); // a downgrade
+        assert!(require_newer("1.0.0", "1.0.0-rc.1").is_err());
+        assert!(require_newer("0.4.1", "").is_err());
+        assert!(require_newer("0.4.1", "not a version").is_err());
+        assert!(require_newer("broken", "0.5.0").is_err());
     }
 
     #[test]

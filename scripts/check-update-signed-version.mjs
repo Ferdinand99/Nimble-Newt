@@ -10,7 +10,7 @@
 // This reads the trusted comment only. It does not verify the signature: the app does that with its public key.
 
 import { readFileSync } from "node:fs";
-import { pathToFileURL } from "node:url";
+import { isMain } from "./is-main.mjs";
 
 /** The `version:` field of the trusted comment of a signature as it is stored in latest.json (base64 of the .sig file), or null. */
 export function signedVersion(signatureBase64) {
@@ -45,7 +45,8 @@ export function check(latest) {
   return problems;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// isMain resolves links first, so a checkout reached through a symlink still runs the check instead of exiting 0.
+if (isMain(import.meta.url)) {
   const path = process.argv[2];
   if (!path) {
     console.error("usage: check-update-signed-version.mjs latest.json");

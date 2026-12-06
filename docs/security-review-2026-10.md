@@ -114,9 +114,11 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
     the trusted comment of each signature (covered by minisign's global signature), and the app now sets
     `plugins.updater.requireSignedVersion`: the updater plugin refuses an update whose signed version differs from
     the announced one, or is missing. The app also refuses a version that is not strictly newer than the running one,
-    before and at the start of the install. The release workflow checks the signatures of `latest.json` before
-    publishing. Covered: forged or replayed `latest.json`, installs of a release other than the one announced.
-    Not covered: a stolen signing key, and builds older than 0.4.1, which do not enforce the check. Unit tests
+    before and at the start of the install (defence in depth). The release workflow checks the signatures of
+    `latest.json` before publishing. Covered: a forged `latest.json` cannot make the app install a release other than
+    the one announced, so no downgrade by pairing a newer version number with an older release. Not covered:
+    freezing clients by serving an old genuine `latest.json` (updates are withheld, not forged), a stolen signing
+    key, and builds older than 0.4.1, which do not enforce the check. Unit tests
     keep the setting on, and the real `latest.json` of 0.4.0 passes the release check. See [updates.md](updates.md).
   - *Signing key in the build action, open.* The signing key reaches the build action as a repository secret. The
     recommendation is to run the signing job in a GitHub environment named `release` with required reviewers and

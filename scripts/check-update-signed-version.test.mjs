@@ -1,3 +1,8 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { check, signedVersion } from "./check-update-signed-version.mjs";
 
@@ -43,5 +48,27 @@ describe("check", () => {
     expect(check({ platforms: { a: { signature: withVersion("0.4.1") } } })).toHaveLength(1);
     expect(check(null)).toHaveLength(1);
     expect(check({ version: "0.4.1", platforms: { a: null } })).toHaveLength(1);
+  });
+});
+
+describe("command line", () => {
+  const script = fileURLToPath(new URL("./check-update-signed-version.mjs", import.meta.url));
+  const run = (latest) => {
+    const dir = mkdtempSync(join(tmpdir(), "nn-sig-"));
+    try {
+      const file = join(dir, "latest.json");
+      writeFileSync(file, JSON.stringify(latest));
+      return spawnSync(process.execPath, [script, file], { encoding: "utf8" });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const ok = (v) => ({ version: v, platforms: { p: { signature: withVersion(v) } } });
+
+  it("exits 0 for a good manifest and 1 for a bad one, so the publish step really gates", () => {
+    expect(run(ok("0.4.1")).status).toBe(0);
+    const bad = run({ version: "9.0.0", platforms: { p: { signature: withVersion("0.3.0") } } });
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain("names version 0.3.0");
   });
 });
