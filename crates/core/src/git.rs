@@ -818,7 +818,9 @@ pub(crate) mod testutil {
 
     pub fn git(dir: &Path, args: &[&str]) -> String {
         let empty = dir.join("..").join("empty-gitconfig");
-        let _ = std::fs::write(&empty, "");
+        // No automatic maintenance (newer Git runs it in the background after a commit), so a repository does not
+        // change while a test looks at it.
+        let _ = std::fs::write(&empty, "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n");
         let out = Command::new("git")
             .args(args)
             .current_dir(dir)
@@ -2408,9 +2410,23 @@ mod traced {
             return;
         };
         let file = real_path(Path::new(&file)).unwrap();
-        let checked = git_guard::check(file.parent().unwrap())
-            .expect("the guard accepts the repository")
-            .expect("a repository");
+        let checked = match git_guard::check(file.parent().unwrap()) {
+            Ok(Some(c)) => c,
+            other => {
+                // What the repository holds, to tell why.
+                let mut stack = vec![file.parent().unwrap().join(".git")];
+                while let Some(d) = stack.pop() {
+                    for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+                        let kind = e.file_type().ok();
+                        println!("{} {kind:?}", e.path().display());
+                        if kind.is_some_and(|k| k.is_dir()) {
+                            stack.push(e.path());
+                        }
+                    }
+                }
+                panic!("the guard did not accept the repository: {:?}", other.err());
+            }
+        };
         let mut list = format!("git {}\n", checked.git_dir.display());
         for p in &checked.looked_at {
             list.push_str(&format!("look {}\n", p.display()));
@@ -2459,7 +2475,7 @@ mod traced {
 
     /// Runs one lookup of `file` under `strace` and returns the state it found and every path inside the `.git` folder
     /// that the lookup touched although the guard had not looked at it.
-    fn unchecked_paths(file: &Path) -> Option<(String, Vec<String>)> {
+    fn unchecked_paths(what: &str, file: &Path) -> Option<(String, Vec<String>)> {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("checked");
         let trace = dir.path().join("trace");
@@ -2488,7 +2504,7 @@ mod traced {
         };
         assert!(
             run.status.success(),
-            "the traced lookup failed: {}{}",
+            "{what}: the traced lookup failed: {}{}",
             String::from_utf8_lossy(&run.stdout),
             String::from_utf8_lossy(&run.stderr)
         );
@@ -2591,7 +2607,7 @@ mod traced {
             std::fs::write(work.join("a.txt"), "one\ntwo\nthree\n").unwrap();
             commit_all(&work, "first");
             make(&work);
-            let Some((state, bad)) = unchecked_paths(&work.join("a.txt")) else {
+            let Some((state, bad)) = unchecked_paths(what, &work.join("a.txt")) else {
                 return;
             };
             any = true;
@@ -2613,7 +2629,7 @@ mod traced {
         let base = git(&work, &["hash-object", "-w", base_file.to_str().unwrap()]);
         let blob = git(&work, &["rev-parse", "HEAD:a.txt"]);
         crate::git_testpack::craft_ref_delta(&work, &blob, b"one\ntwo\nthree\n", &base, 27);
-        let Some((state, bad)) = unchecked_paths(&work.join("a.txt")) else {
+        let Some((state, bad)) = unchecked_paths("a loose delta base", &work.join("a.txt")) else {
             return;
         };
         assert_eq!(state, "Tracked");
