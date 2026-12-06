@@ -468,7 +468,11 @@ fn lookup(
         return found(GitStatus::none(FileState::NoRepo));
     };
     // The repository is found and its files are looked at before `gix` opens any of them.
-    let checked = match git_guard::check(dir) {
+    // A `git gc` or `repack` running alongside can change the folders while they are listed: one more look.
+    let checked = match git_guard::check(dir).or_else(|e| match e {
+        Reject::Broken | Reject::Config => git_guard::check(dir),
+        other => Err(other),
+    }) {
         Ok(Some(c)) => c,
         Ok(None) => return found(GitStatus::none(FileState::NoRepo)),
         Err(Reject::Refused) => return found(GitStatus::none(FileState::Refused)),
@@ -2296,8 +2300,26 @@ mod hostile {
     /// A repository in which the blob of `a.txt` is a change of another blob that is a loose object, named by its id
     /// (a `REF_DELTA` whose base is not in the pack). Returns the id of the base.
     fn repo_with_a_loose_delta_base() -> (tempfile::TempDir, PathBuf, String) {
+        repo_with_a_loose_delta_base_of("base content for the delta\n")
+    }
+
+    /// The same, with a base whose folder name has a letter in it (`1a`, `e5`), found by trying texts.
+    fn repo_with_a_loose_delta_base_in_a_lettered_folder() -> (tempfile::TempDir, PathBuf, String) {
+        use sha1::{Digest, Sha1};
+        let text = (0..)
+            .map(|i| format!("base content {i}\n"))
+            .find(|t| {
+                let id = Sha1::digest(format!("blob {}\0{t}", t.len()).as_bytes());
+                format!("{:02x}", id[0])
+                    .bytes()
+                    .any(|b| b.is_ascii_alphabetic())
+            })
+            .unwrap();
+        repo_with_a_loose_delta_base_of(&text)
+    }
+
+    fn repo_with_a_loose_delta_base_of(text: &str) -> (tempfile::TempDir, PathBuf, String) {
         let (r, work) = repo_with_commit();
-        let text = "base content for the delta\n";
         let base_file = work.parent().unwrap().join("base.txt");
         std::fs::write(&base_file, text).unwrap();
         let base = git(&work, &["hash-object", "-w", base_file.to_str().unwrap()]);
@@ -2349,6 +2371,62 @@ mod hostile {
             let (s, lookups) = refresh_counting(&work.join("a.txt"));
             assert_eq!((s.state, lookups), (FileState::Broken, 0));
         }
+    }
+
+    #[test]
+    fn a_delta_base_in_a_loose_object_folder_named_in_upper_case_is_not_supported() {
+        // `gix` reads the base as `objects/1a/...`. Where the file system ignores case (macOS, Windows), that is the
+        // folder `1A` too, so a folder named in upper case must not be passed over. Git never makes one.
+        let upper = |work: &Path, base: &str| {
+            let objects = work.join(".git/objects");
+            let moved = objects.join("moving");
+            std::fs::rename(objects.join(&base[..2]), &moved).unwrap();
+            let folder = objects.join(base[..2].to_ascii_uppercase());
+            std::fs::rename(&moved, &folder).unwrap();
+            folder.join(&base[2..])
+        };
+        let (_r, work, base) = repo_with_a_loose_delta_base_in_a_lettered_folder();
+        upper(&work, &base);
+        let (s, lookups) = refresh_counting(&work.join("a.txt"));
+        assert_eq!((s.state, lookups), (FileState::UnsupportedConfig, 0));
+        // The base in that folder is a link to a copy of it: on macOS `gix` would follow it.
+        #[cfg(unix)]
+        {
+            let (_r, work, base) = repo_with_a_loose_delta_base_in_a_lettered_folder();
+            let file = upper(&work, &base);
+            let kept = work.parent().unwrap().join("kept-base");
+            std::fs::rename(&file, &kept).unwrap();
+            std::os::unix::fs::symlink(&kept, &file).unwrap();
+            let (s, lookups) = refresh_counting(&work.join("a.txt"));
+            assert_eq!((s.state, lookups), (FileState::UnsupportedConfig, 0));
+        }
+    }
+
+    #[test]
+    fn a_repository_that_changes_while_it_is_checked_is_checked_once_more() {
+        // Something that is only there for a moment (here a folder in the pack folder, as a `git repack` alongside can
+        // leave while it works) makes the first check fail; the second one, a moment later, passes.
+        let (_r, work) = repo_with_commit();
+        git(&work, &["gc", "-q"]);
+        let pack_dir = real_path(&work.join(".git/objects/pack")).unwrap();
+        let passing = pack_dir.join("incoming");
+        let mut calls = 0;
+        git_guard::WHILE_LISTING.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move |p: &Path| {
+                // The pack folder is seen twice in each check: as an entry of `objects`, and when it is listed.
+                if p == pack_dir {
+                    calls += 1;
+                    match calls {
+                        1 => std::fs::create_dir(&passing).unwrap(),
+                        3 => std::fs::remove_dir(&passing).unwrap(),
+                        _ => {}
+                    }
+                }
+            }))
+        });
+        let s = GitCache::default().refresh(&work.join("a.txt"), "UTF-8");
+        git_guard::WHILE_LISTING.with(|h| *h.borrow_mut() = None);
+        assert_eq!(s.state, FileState::Tracked);
     }
 
     #[test]
@@ -2442,28 +2520,80 @@ mod traced {
     }
 
     /// The path a line of `strace -y` output names, joined to the folder of its file handle when it is relative.
+    /// A string as `strace` prints it, from just after its opening quote to `end`: `\\`, `\"`, `\n` and the like, and
+    /// bytes that are not printable as `\` and up to three octal digits. Returns the bytes and the rest after `end`.
+    fn unescape(text: &str, end: u8) -> Option<(Vec<u8>, &str)> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b if b == end => return Some((out, &text[i + 1..])),
+                b'\\' => {
+                    let next = *bytes.get(i + 1)?;
+                    let digits = bytes[i + 1..]
+                        .iter()
+                        .take(3)
+                        .take_while(|b| (b'0'..=b'7').contains(b))
+                        .count();
+                    if digits > 0 {
+                        let octal = std::str::from_utf8(&bytes[i + 1..i + 1 + digits]).ok()?;
+                        out.push(u8::from_str_radix(octal, 8).ok()?);
+                        i += 1 + digits;
+                        continue;
+                    }
+                    out.push(match next {
+                        b'n' => b'\n',
+                        b't' => b'\t',
+                        b'r' => b'\r',
+                        b'v' => 0x0B,
+                        b'f' => 0x0C,
+                        other => other,
+                    });
+                    i += 2;
+                }
+                b => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        None
+    }
+
+    fn path_from(bytes: Vec<u8>) -> PathBuf {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(bytes))
+    }
+
+    /// The path a line of `strace -y` output names, joined to the folder of its file handle when it is relative.
     fn path_of(line: &str) -> Option<PathBuf> {
         let args = &line[line.find('(')? + 1..];
         let quote = args.find('"')?;
-        let mut path = String::new();
-        let mut chars = args[quote + 1..].chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '"' => break,
-                '\\' => path.push(chars.next()?),
-                c => path.push(c),
-            }
-        }
-        if path.is_empty() {
+        let (bytes, _) = unescape(&args[quote + 1..], b'"')?;
+        if bytes.is_empty() {
             return None; // the file handle itself (`AT_EMPTY_PATH`)
         }
-        if path.starts_with('/') {
-            return Some(PathBuf::from(path));
+        let path = path_from(bytes);
+        if path.is_absolute() {
+            return Some(path);
         }
         // `3</some/folder>, "name"`: relative to the folder of the handle.
         let before = &args[..quote];
-        let dir = &before[before.find('<')? + 1..before.rfind('>')?];
-        Some(Path::new(dir).join(path))
+        let start = before.find('<')? + 1;
+        let (dir, _) = unescape(&before[start..], b'>')?;
+        Some(path_from(dir).join(path))
+    }
+
+    /// Where the file handle a call returned really is (`= 3</real/path>`), when it returned one.
+    fn opened_target(line: &str) -> Option<PathBuf> {
+        let result = &line[line.rfind(") = ")? + 4..];
+        let start = result.find('<')?;
+        if !result[..start].bytes().all(|b| b.is_ascii_digit()) || start == 0 {
+            return None;
+        }
+        let (bytes, _) = unescape(&result[start + 1..], b'>')?;
+        Some(path_from(bytes))
     }
 
     fn ancestors_of(paths: &[PathBuf]) -> HashSet<PathBuf> {
@@ -2524,24 +2654,20 @@ mod traced {
         }
         let on_the_way = ancestors_of(&looked_at);
         let looked_at: HashSet<_> = looked_at.into_iter().collect();
-        let loose_folder = |p: &Path| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()))
-        };
         let allowed = |p: &Path| {
-            let parent = p.parent();
             looked_at.contains(p)
                 || on_the_way.contains(p)
-                || parent.is_some_and(|d| listed.contains(d))
-                // A loose object in a folder of `objects` that was not there when it was listed.
-                || parent.is_some_and(|d| loose_folder(d) && d.parent().is_some_and(|o| listed.contains(o)))
+                || p.parent().is_some_and(|d| listed.contains(d))
         };
         let text = std::fs::read_to_string(&trace).unwrap();
         let begin = text.find(BEGIN).expect("the trace has the start mark");
         let end = text.find(END).expect("the trace has the end mark");
         let mut bad = Vec::new();
         for line in text[begin..end].lines().skip(1) {
+            if leads_elsewhere(line, &git_dir) {
+                bad.push(line.to_owned());
+                continue;
+            }
             let Some(p) = path_of(line) else { continue };
             if looks_remote(&p) || (p.starts_with(&git_dir) && !allowed(&p)) {
                 bad.push(line.to_owned());
@@ -2556,6 +2682,17 @@ mod traced {
 
     fn looks_remote(p: &Path) -> bool {
         git_guard::looks_remote(&p.to_string_lossy())
+    }
+
+    /// Whether a call opened a file that really is on another computer, or that is named inside `git_dir` but really is
+    /// outside it (`= 3</real/path>` shows where the handle is: a link on the way shows up only there).
+    fn leads_elsewhere(line: &str, git_dir: &Path) -> bool {
+        let Some(target) = opened_target(line) else {
+            return false;
+        };
+        looks_remote(&target)
+            || (path_of(line).is_some_and(|p| p.starts_with(git_dir))
+                && !target.starts_with(git_dir))
     }
 
     #[test]
@@ -2660,5 +2797,51 @@ mod traced {
             ),
             Some(PathBuf::from("/x\"y"))
         );
+        // Bytes that are not printable come as octal escapes (`ü` is `\303\274`).
+        assert_eq!(
+            path_of(r#"12 openat(AT_FDCWD, "/a/\303\274", O_RDONLY) = 3</a/\303\274>"#),
+            Some(PathBuf::from("/a/ü"))
+        );
+        // Where an opened file really is: a link on the way is seen only there.
+        assert_eq!(
+            opened_target(
+                r#"12 openat(AT_FDCWD</src>, "/a/.git/objects/1a/b", O_RDONLY) = 3</net/host/b>"#
+            ),
+            Some(PathBuf::from("/net/host/b"))
+        );
+        assert_eq!(
+            opened_target(r#"12 statx(AT_FDCWD, "/a", 0, STATX_ALL, {}) = 0"#),
+            None
+        );
+        assert_eq!(
+            opened_target(r#"12 openat(AT_FDCWD, "/a", O_RDONLY) = -1 ENOENT (No such file)"#),
+            None
+        );
+    }
+
+    #[test]
+    fn a_file_opened_inside_the_repository_that_is_really_elsewhere_is_seen() {
+        let g = Path::new("/a/.git");
+        let line = |path: &str, target: &str| {
+            format!("12 openat(AT_FDCWD, \"{path}\", O_RDONLY) = 3<{target}>")
+        };
+        assert!(leads_elsewhere(
+            &line("/a/.git/objects/1a/b", "/net/host/b"),
+            g
+        ));
+        assert!(leads_elsewhere(
+            &line("/a/.git/objects/1a/b", "/tmp/kept/b"),
+            g
+        ));
+        assert!(leads_elsewhere(&line("/home/x/y", "/net/host/y"), g));
+        assert!(!leads_elsewhere(
+            &line("/a/.git/objects/1a/b", "/a/.git/objects/1a/b"),
+            g
+        ));
+        assert!(!leads_elsewhere(&line("/home/x/y", "/home/z/y"), g));
+        assert!(!leads_elsewhere(
+            r#"12 statx(AT_FDCWD, "/a/.git/x", 0, STATX_ALL, {}) = 0"#,
+            g
+        ));
     }
 }

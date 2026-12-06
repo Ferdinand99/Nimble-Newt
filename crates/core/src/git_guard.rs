@@ -13,8 +13,9 @@
 //!   (any value), references kept in another format (`extensions.refStorage`, such as `reftable`), a `tags`, `heads`
 //!   or `remotes` entry directly in `.git` (see [`NOT_REFERENCE_FOLDERS`]), a `multi-pack-index` that names anything
 //!   but packs of its own folder, or a symbolic link anywhere below the folder of the repository on the way to a file
-//!   that `gix` touches (including every entry of `objects` and of its loose-object folders, and `index`), is not
-//!   supported (`Reject::Config`). Links are looked at with `symlink_metadata` (or the type of a folder entry), so no
+//!   that `gix` touches (including every entry of `objects` and of its loose-object folders, and `index`), or a
+//!   loose-object folder named in upper case (`gix` reads `objects/1a`; a file system that ignores case gives it
+//!   `objects/1A`), is not supported (`Reject::Config`). Links are looked at with `symlink_metadata` (or the type of a folder entry), so no
 //!   link is ever followed and no `..` has to be understood;
 //! * the files that are read (`HEAD`, the references it leads to, `config`, `config.worktree`, `packed-refs`, the pack
 //!   folder and its `multi-pack-index`, loose objects) must be regular files of a sensible size, opened without
@@ -306,6 +307,28 @@ fn plain_meta(root: &Path, path: &Path) -> Result<Option<Metadata>, Reject> {
     Ok(last)
 }
 
+/// Tests only: something to call while the guard lists folders.
+#[cfg(test)]
+pub(crate) type ListingHook = Box<dyn FnMut(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// Tests only: called with each folder the guard is about to list and with each entry it listed, before it looks at
+    /// it, to change the repository at that moment as a `git gc` running alongside can.
+    pub(crate) static WHILE_LISTING: std::cell::RefCell<Option<ListingHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// See [`WHILE_LISTING`]; nothing outside the tests.
+fn while_listing(_path: &Path) {
+    #[cfg(test)]
+    WHILE_LISTING.with(|hook| {
+        if let Some(f) = hook.borrow_mut().as_mut() {
+            f(_path);
+        }
+    });
+}
+
 /// What the checks have seen so far.
 struct Guard {
     /// The folder with the `.git`.
@@ -518,24 +541,40 @@ impl Guard {
                 Ok(())
             }
         };
+        while_listing(objects);
         let entries = std::fs::read_dir(objects).map_err(|_| Reject::Broken)?;
         for entry in entries {
             let entry = entry.map_err(|_| Reject::Broken)?;
+            while_listing(&entry.path());
             one_more()?;
-            let kind = entry.file_type().map_err(|_| Reject::Broken)?;
+            let Some(kind) = kind_of(&entry)? else {
+                continue; // gone since it was listed
+            };
             if kind.is_symlink() {
                 return Err(Reject::Config);
             }
-            if !is_loose_object_folder(&entry.file_name()) {
-                continue;
+            match loose_object_folder(&entry.file_name()) {
+                None => continue,
+                // `gix` reads `objects/ab/...`; where the file system ignores case that is this folder too. Git never
+                // names one in upper case.
+                Some(false) => return Err(Reject::Config),
+                Some(true) => {}
             }
             if !kind.is_dir() {
                 return Err(Reject::Broken);
             }
-            for inner in std::fs::read_dir(entry.path()).map_err(|_| Reject::Broken)? {
+            let inner_entries = match std::fs::read_dir(entry.path()) {
+                Ok(e) => e,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue, // gone since it was listed
+                Err(_) => return Err(Reject::Broken),
+            };
+            for inner in inner_entries {
                 let inner = inner.map_err(|_| Reject::Broken)?;
+                while_listing(&inner.path());
                 one_more()?;
-                let kind = inner.file_type().map_err(|_| Reject::Broken)?;
+                let Some(kind) = kind_of(&inner)? else {
+                    continue;
+                };
                 if kind.is_symlink() {
                     return Err(Reject::Config);
                 }
@@ -557,6 +596,7 @@ impl Guard {
             Some(_) => return Err(Reject::Broken),
             None => return Ok(()),
         }
+        while_listing(pack_dir);
         let entries = std::fs::read_dir(pack_dir).map_err(|_| Reject::Broken)?;
         let mut names = std::collections::HashSet::new();
         for (n, entry) in entries.enumerate() {
@@ -564,9 +604,12 @@ impl Guard {
                 return Err(Reject::Broken);
             }
             let entry = entry.map_err(|_| Reject::Broken)?;
+            while_listing(&entry.path());
             match self.meta(&entry.path())? {
                 Some(m) if m.is_file() => {}
-                _ => return Err(Reject::Broken),
+                // Gone since it was listed (a `git gc` or `repack` alongside): it cannot be read either.
+                None => continue,
+                Some(_) => return Err(Reject::Broken),
             }
             names.insert(entry.file_name());
         }
@@ -619,10 +662,22 @@ fn is_pack_index_name(name: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// A loose-object folder of `objects`: two lower-case hexadecimal digits.
-fn is_loose_object_folder(name: &std::ffi::OsStr) -> bool {
-    name.to_str()
-        .is_some_and(|n| n.len() == 2 && n.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+/// Whether an entry of `objects` is named like a loose-object folder (two hexadecimal digits): `Some(true)` for the
+/// lower-case name Git writes and `gix` reads, `Some(false)` for one with an upper-case letter (which a file system
+/// that ignores case would give `gix` as the same folder), `None` for anything else.
+fn loose_object_folder(name: &std::ffi::OsStr) -> Option<bool> {
+    let n = name.to_str()?;
+    (n.len() == 2 && n.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| !n.bytes().any(|b| b.is_ascii_uppercase()))
+}
+
+/// The type of a listed entry, without following a link; `None` when it is gone since it was listed.
+fn kind_of(entry: &std::fs::DirEntry) -> Result<Option<std::fs::FileType>, Reject> {
+    match entry.file_type() {
+        Ok(kind) => Ok(Some(kind)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(Reject::Broken),
+    }
 }
 
 /// The name a reference file holds (`ref: refs/heads/main`), `None` for anything else (an id). A name that would
@@ -978,6 +1033,77 @@ mod tests {
             guard().check_loose_objects(&objects, 100),
             Err(Reject::Broken)
         );
+    }
+
+    #[test]
+    fn a_loose_object_folder_in_upper_case_is_not_supported() {
+        // `gix` reads `objects/ab/...`; where the file system ignores case, that is also the folder `AB`.
+        for name in ["AB", "aB", "Ab", "0F"] {
+            let d = tempfile::tempdir().unwrap();
+            let objects = d.path().join("objects");
+            std::fs::create_dir_all(objects.join(name)).unwrap();
+            std::fs::write(objects.join(name).join("x".repeat(38)), b"x").unwrap();
+            assert_eq!(
+                guard().check_loose_objects(&objects, 100),
+                Err(Reject::Config),
+                "{name}"
+            );
+        }
+        // Names that are not two hexadecimal digits are none of Git's (and none `gix` reads).
+        let d = tempfile::tempdir().unwrap();
+        let objects = d.path().join("objects");
+        for name in ["zz", "ABC", "info"] {
+            std::fs::create_dir_all(objects.join(name)).unwrap();
+        }
+        assert_eq!(guard().check_loose_objects(&objects, 100), Ok(()));
+    }
+
+    /// Runs `check` on `work` with `hook` called while the guard lists folders.
+    fn check_while(
+        work: &Path,
+        hook: impl FnMut(&Path) + 'static,
+    ) -> Result<Option<Checked>, Reject> {
+        WHILE_LISTING.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
+        let result = check(work);
+        WHILE_LISTING.with(|h| *h.borrow_mut() = None);
+        result
+    }
+
+    #[test]
+    fn entries_that_go_away_while_they_are_listed_are_passed_over() {
+        use crate::git::testutil::{commit_all, git, repo_with_commit};
+        // A `git gc` or `repack` alongside removes packs and loose objects (and their folders) between the listing and
+        // the look at each entry: what is gone cannot be read either.
+        for gone in ["a pack file", "a loose object", "a loose-object folder"] {
+            let (_r, work) = repo_with_commit();
+            git(&work, &["gc", "-q"]);
+            std::fs::write(work.join("b.txt"), "b\n").unwrap();
+            commit_all(&work, "loose");
+            let mut done = false;
+            let result = check_while(&work, move |p| {
+                let in_pack = p.parent().is_some_and(|d| d.ends_with("pack"));
+                let loose_file = p
+                    .parent()
+                    .is_some_and(|d| d.file_name().is_some_and(|n| n.len() == 2));
+                let loose_folder = p.file_name().is_some_and(|n| n.len() == 2);
+                let hit = match gone {
+                    "a pack file" => in_pack && p.extension().is_some_and(|x| x == "pack"),
+                    "a loose object" => loose_file,
+                    _ => loose_folder,
+                };
+                if hit && !done {
+                    done = true;
+                    let _ = std::fs::remove_dir_all(p).or_else(|_| {
+                        let mut perm = std::fs::metadata(p)?.permissions();
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        perm.set_readonly(false);
+                        std::fs::set_permissions(p, perm)?;
+                        std::fs::remove_file(p)
+                    });
+                }
+            });
+            assert!(matches!(result, Ok(Some(_))), "{gone}: {:?}", result.err());
+        }
     }
 
     #[test]
