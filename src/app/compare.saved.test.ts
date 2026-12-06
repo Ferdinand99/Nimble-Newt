@@ -3,6 +3,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const toasts: string[] = [];
+const sessionSave = vi.fn(async (_meta: unknown) => {});
 let disk: Record<string, { text: string; mtimeMs: number; lossy?: boolean; eol?: string } | null> = {};
 /** Paths that cannot be looked at (access denied), and paths that can be looked at but not read. */
 let statusErrors: Record<string, string> = {};
@@ -28,7 +29,7 @@ vi.mock("../lib/api", async (importOriginal) => {
   return {
     ...real,
     api: {
-      sessionSave: vi.fn(async () => {}),
+      sessionSave: (meta: unknown) => sessionSave(meta),
       bufferWrite: vi.fn(async () => {}),
       bufferDelete: vi.fn(async () => {}),
       docWrite: vi.fn(async () => {}),
@@ -149,6 +150,40 @@ describe("Compare with Saved Version", () => {
     expect(openFileAs).toHaveBeenCalledWith(PATH, "UTF-8", expect.anything());
     // The tab would write another encoding than the file has: said above the comparison.
     expect(document.querySelector(".compare-notice")?.textContent).toContain("The file on disk is UTF-8, the tab is set to Windows-1252");
+  });
+
+  it("a tab that was converted and not saved still reads the file with the encoding it has, after a restart", async () => {
+    disk[PATH] = { text: "x\n", mtimeMs: 1 };
+    const tab = { id: "t", path: PATH, title: "a.txt", encoding: "Windows-1252", diskEncoding: "UTF-8", eol: "LF" as const, language: null, dirty: true, selectionAnchor: 0, selectionHead: 0, scrollTop: 0, scrollLeft: 0, savedMtimeMs: 1, bookmarks: [], buffer: "x changed\n" };
+    await workspace.restore([tab], "t");
+    expect(workspace.active!.encoding).toBe("Windows-1252");
+    expect(workspace.active!.diskEncoding).toBe("UTF-8");
+    openFileAs.mockClear();
+    await compareWithSaved();
+    expect(openFileAs).toHaveBeenCalledWith(PATH, "UTF-8", expect.anything());
+    // And the session keeps both.
+    await workspace.flush();
+    const saved = (sessionSave.mock.calls.at(-1)![0] as { tabs: { encoding: string; diskEncoding: string }[] }).tabs[0];
+    expect([saved.encoding, saved.diskEncoding]).toEqual(["Windows-1252", "UTF-8"]);
+  });
+
+  it("an older session without the disk encoding falls back to the tab's encoding", async () => {
+    disk[PATH] = { text: "x\n", mtimeMs: 1 };
+    const tab = { id: "t", path: PATH, title: "a.txt", encoding: "UTF-8", eol: "LF" as const, language: null, dirty: true, selectionAnchor: 0, selectionHead: 0, scrollTop: 0, scrollLeft: 0, savedMtimeMs: 1, bookmarks: [], buffer: "y\n" };
+    await workspace.restore([tab], "t");
+    expect(workspace.active!.diskEncoding).toBe("UTF-8");
+  });
+
+  it("no note about the encoding when the bytes would be the same: plain ASCII as UTF-8 or ISO-8859-1", async () => {
+    await openTab("plain ascii\n");
+    workspace.setEncoding(workspace.active!, "ISO-8859-1");
+    await compareWithSaved();
+    expect(document.querySelector(".compare-notice")).toBeNull();
+    closeCompare();
+    // With a character above 127 the bytes differ, and the note is there.
+    disk[PATH] = { text: "caf\u00e9\n", mtimeMs: 1 };
+    await compareWithSaved();
+    expect(document.querySelector(".compare-notice")?.textContent).toContain("The file on disk is UTF-8, the tab is set to ISO-8859-1");
   });
 
   it("a line ending that the tab would write differently is said above the comparison", async () => {

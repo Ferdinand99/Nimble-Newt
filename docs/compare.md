@@ -22,7 +22,7 @@ A tab whose text comes from a file. For a tab without a name there is no saved v
 
 ### Encoding
 
-The file is read with the encoding it had when the tab last read it (detected when the file was opened, or the one you chose with "Reopen with encoding"), or the tab's encoding when the tab last wrote it. It is not the tab's current encoding: "Convert to" changes that without changing the file, and a tab restored from the last session uses the encoding it had when the app was closed. Line endings are ignored in the comparison: a file with Windows line endings is compared line by line with the same text in the editor.
+The file is read with the encoding it had when the tab last read it (detected when the file was opened, or the one you chose with "Reopen with encoding"), or the tab's encoding when the tab last wrote it. It is not the tab's current encoding: "Convert to" changes that without changing the file, and the session keeps it, so a tab that was converted and not saved still reads the file correctly after a restart. The note about another encoding is left out when the bytes would be the same anyway (plain ASCII text as UTF-8 or ISO-8859-1). Line endings are ignored in the comparison: a file with Windows line endings is compared line by line with the same text in the editor.
 
 ### Starting it twice
 

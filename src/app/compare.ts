@@ -251,6 +251,19 @@ async function compareLarge(titleA: string, titleB: string, ta: string, tb: stri
   }
 }
 
+/**
+ * Whether saving the text in `tab` gives the bytes that are on disk, as far as the encoding goes. Plain ASCII is the same
+ * bytes in UTF-8 and ISO-8859-1, so a tab that was set from one to the other (a config may do it for such a file) is no
+ * difference worth a notice.
+ */
+function writesSameBytes(disk: string, tab: string, text: string): boolean {
+  if (disk === tab) return true;
+  const same = new Set(["UTF-8", "ISO-8859-1"]);
+  if (!same.has(disk) || !same.has(tab)) return false;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 127) return false;
+  return true;
+}
+
 interface SavedVersion {
   text: string;
   notices: string[];
@@ -289,7 +302,7 @@ async function savedVersion(doc: Doc): Promise<SavedVersion | null> {
   if (doc.savedMtime !== null && f.mtimeMs !== doc.savedMtime) notices.push(t("compare.changedOnDisk"));
   if (f.lossy) notices.push(t("compare.lossy", { encoding: doc.diskEncoding }));
   if (/[\r\n]/.test(f.text) && f.eol !== doc.eol) notices.push(t("compare.eolDiffers", { disk: f.eol, tab: doc.eol }));
-  if (doc.encoding !== doc.diskEncoding) notices.push(t("compare.encodingDiffers", { disk: doc.diskEncoding, tab: doc.encoding }));
+  if (!writesSameBytes(doc.diskEncoding, doc.encoding, f.text)) notices.push(t("compare.encodingDiffers", { disk: doc.diskEncoding, tab: doc.encoding }));
   return { text: f.text.replace(/\r\n?/g, "\n"), notices, lossy: f.lossy };
 }
 

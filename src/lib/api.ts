@@ -45,6 +45,8 @@ export interface TabMeta {
   bookmarks?: number[];
   /** Markdown view of the tab ("split" or "read"); missing or null means "edit". */
   mdView?: string | null;
+  /** The encoding the file on disk has, as the tab last read or wrote it; missing in older sessions. */
+  diskEncoding?: Encoding | null;
 }
 export interface SessionMeta {
   tabs: TabMeta[];

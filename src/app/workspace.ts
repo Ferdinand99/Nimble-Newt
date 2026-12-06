@@ -942,6 +942,7 @@ export class Workspace {
           path: d.path,
           title: d.title,
           encoding: d.encoding,
+          diskEncoding: d.diskEncoding,
           eol: d.eol,
           language: d.langManual ? d.langId : null,
           dirty: this.isDirty(d),
@@ -971,6 +972,7 @@ export class Workspace {
         const common = {
           id: m.id, path: m.path, title: m.title,
           encoding: m.encoding ?? settings.value.defaultEncoding,
+          diskEncoding: m.diskEncoding ?? m.encoding ?? settings.value.defaultEncoding,
           eol: m.eol ?? settings.value.defaultEol,
           langId: m.language ?? undefined, langManual: !!m.language,
           anchor: m.selectionAnchor, head: m.selectionHead,
