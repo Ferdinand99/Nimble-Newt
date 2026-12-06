@@ -585,5 +585,10 @@
  "markdown.renderFailed": "A dokumentum nem jeleníthető meg: {error}",
  "markdown.consentTitle": "Megjelenjenek az internetes képek?",
  "markdown.consentMessage": "A(z) „{name}” {n} képet tölt be az internetről. Az őket tároló szerverek látják az IP-címedet és azt, hogy megnyitottad ezt a dokumentumot. A Nimble Newt újraindítás után újra rákérdez.",
- "markdown.saveFirst": "Előbb mentsd a fájlt: a webes hivatkozások és az internetes képek csak mentett fájlokban működnek."
+ "markdown.saveFirst": "Előbb mentsd a fájlt: a webes hivatkozások és az internetes képek csak mentett fájlokban működnek.",
+ "settings.editorconfig": "Use EditorConfig",
+ "settings.editorconfigHint": "Follows .editorconfig files: indentation, line endings and encoding when a file opens, trailing whitespace and final newline when it saves. The files themselves are never changed.",
+ "status.editorconfig": "EditorConfig",
+ "status.editorconfigTitle": "An .editorconfig file sets the indentation, line endings, encoding or saving rules of this file. Click to open the settings.",
+ "toast.editorconfigIgnored": "EditorConfig: {detail}"
 }

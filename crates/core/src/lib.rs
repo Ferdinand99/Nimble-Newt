@@ -1,6 +1,7 @@
 //! Platform-independent logic for Nimble Newt: everything that can be tested without a webview.
 
 pub mod diff;
+pub mod editorconfig;
 pub mod encoding;
 pub mod eol;
 pub mod extensions;

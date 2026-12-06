@@ -585,5 +585,10 @@
  "markdown.renderFailed": "تعذّر عرض المستند: {error}",
  "markdown.consentTitle": "إظهار الصور البعيدة؟",
  "markdown.consentMessage": "يحمّل «{name}» عدد {n} من الصور من الإنترنت. سترى الخوادم التي تستضيفها عنوان IP الخاص بك وأنك فتحت هذا المستند. سيسأل Nimble Newt مجددًا بعد إعادة التشغيل.",
- "markdown.saveFirst": "احفظ الملف أولًا: روابط الويب والصور البعيدة تعمل في الملفات المحفوظة فقط."
+ "markdown.saveFirst": "احفظ الملف أولًا: روابط الويب والصور البعيدة تعمل في الملفات المحفوظة فقط.",
+ "settings.editorconfig": "Use EditorConfig",
+ "settings.editorconfigHint": "Follows .editorconfig files: indentation, line endings and encoding when a file opens, trailing whitespace and final newline when it saves. The files themselves are never changed.",
+ "status.editorconfig": "EditorConfig",
+ "status.editorconfigTitle": "An .editorconfig file sets the indentation, line endings, encoding or saving rules of this file. Click to open the settings.",
+ "toast.editorconfigIgnored": "EditorConfig: {detail}"
 }

@@ -1,4 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
+import type { EditorConfigInfo } from "./editorconfig";
 
 /** An encoding label such as "UTF-8" or "Shift_JIS"; the full list comes from `api.listEncodings()`. */
 export type Encoding = string;
@@ -23,6 +24,8 @@ export interface OpenedFile {
   lossy: boolean;
   mtimeMs: number;
   size: number;
+  /** Present only when `openFile` was asked to read the `.editorconfig` files. */
+  editorconfig?: EditorConfigInfo;
 }
 export interface WriteResult {
   mtimeMs: number;
@@ -243,7 +246,10 @@ export const api = {
   compareFiles: (a: string, b: string, options: DiffOptions) => invoke<FileComparison>("compare_files", { a, b, options }),
   compareLines: (id: number, side: "a" | "b", start: number, len: number) => invoke<string[]>("compare_lines", { id, side, start, len }),
   compareClose: (id: number) => invoke<void>("compare_close", { id }),
-  openFile: (path: string, defaultEol: Eol) => invoke<OpenedFile>("open_file", { path, defaultEol }),
+  /** With `editorconfig`, the backend also reads the `.editorconfig` files: their line ending and encoding apply, the rest comes back in `editorconfig`. */
+  openFile: (path: string, defaultEol: Eol, editorconfig = false) => invoke<OpenedFile>("open_file", { path, defaultEol, editorconfig }),
+  /** What the `.editorconfig` files say about a file right now (read only; problems come back as warnings). */
+  editorconfigFor: (path: string) => invoke<EditorConfigInfo>("editorconfig_for", { path }),
   openFileAs: (path: string, encoding: Encoding, defaultEol: Eol) => invoke<OpenedFile>("open_file_as", { path, encoding, defaultEol }),
   saveFile: (path: string, text: string, encoding: Encoding, eol: Eol, expectedMtimeMs: number | null, allowLossy = false) => invoke<WriteResult>("save_file", { path, text, encoding, eol, expectedMtimeMs, allowLossy }),
   fileMtimes: (paths: string[]) => invoke<(number | null)[]>("file_mtimes", { paths }),

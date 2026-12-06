@@ -17,6 +17,13 @@ It checks the Edit, Split and Read views, the status bar switch, the shortcuts, 
 session), that a 1 MB document stays responsive in Split, and the safety rules: no script or event handler runs, remote
 images are not requested before "Show images", local images go through the backend, and links never navigate the window.
 
+## EditorConfig
+
+`editorconfig.spec.ts` uses the same real front end and stand-in backend with a `.editorconfig` that sets two-space indentation,
+CRLF line endings, trimming and a final newline. It checks the indentation and line ending the file opens with, the **EditorConfig**
+label in the status bar, that a save writes the trimmed text with a final newline and that the editor shows the same text, and
+that the switch in the settings turns it all off and on again.
+
 ## Run it
 
 In CI it is the job `Sandbox (Playwright, Chromium and WebKit)`; it installs only those two browsers.

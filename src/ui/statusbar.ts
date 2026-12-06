@@ -5,12 +5,14 @@ import { recorder } from "../editor/macroRecorder";
 import { COMMON_ENCODINGS, EOLS } from "../lib/api";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
+import { isActive } from "../lib/editorconfig";
 import { getLanguage, LANGUAGES } from "../lib/languages";
 import { formatShortcut } from "../lib/logic";
 import { isMac } from "../lib/dom";
 import { isMarkdownDoc, MD_VIEWS, type MdView } from "../lib/mdView";
 import { promptNumber } from "./dialog";
 import { pickEncoding } from "./encodingPick";
+import { openSettings } from "./settings";
 import { showMenu, type MenuEntry } from "./menu";
 import { quickPick } from "./palette";
 
@@ -33,6 +35,9 @@ export function initStatusbar(): StatusHandles {
   const lang = item("lang", () => void pickLanguage());
   const enc = item("enc", (b) => encodingMenu(b));
   const eol = item("eol", (b) => eolMenu(b));
+  // Shown while an .editorconfig file sets something for the file in the active tab.
+  const editorconfig = item("editorconfig", () => void openSettings());
+  editorconfig.hidden = true;
   const rec = item("status-rec", () => toggleRecording());
   rec.hidden = true;
   const follow = item("status-update", () => {
@@ -54,7 +59,7 @@ export function initStatusbar(): StatusHandles {
     return b;
   });
   const md = h("div", { class: "segmented status-seg", role: "group", "aria-label": t("markdown.view"), hidden: true }, ...mdButtons);
-  bar.append(pos, sel, rec, follow, h("span", { class: "spacer" }), update, md, indent, lang, enc, eol);
+  bar.append(pos, sel, rec, follow, h("span", { class: "spacer" }), update, md, editorconfig, indent, lang, enc, eol);
 
   const renderMd = () => {
     const d = workspace.active;
@@ -70,7 +75,17 @@ export function initStatusbar(): StatusHandles {
   const render = () => {
     const d = workspace.active;
     renderMd();
-    if (!d) return;
+    if (!d) {
+      editorconfig.hidden = true;
+      return;
+    }
+    // Only for files the editor opened whole: the large-file viewer does not use .editorconfig.
+    const ec = d.large ? null : d.editorconfig;
+    editorconfig.hidden = !isActive(ec);
+    if (ec && !editorconfig.hidden) {
+      editorconfig.textContent = t("status.editorconfig");
+      editorconfig.title = [t("status.editorconfigTitle"), ...ec.files].join("\n");
+    }
     if (d.large?.viewer) {
       const v = d.large.viewer;
       pos.textContent = t("large.pos", { line: v.topLine.toLocaleString(), total: v.totalLines.toLocaleString() });

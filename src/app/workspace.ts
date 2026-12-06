@@ -6,6 +6,7 @@ import { bookmarkedLines, setBookmarkEffect } from "../editor/bookmarks";
 import { compartments, languageExtension, makeState, onEditorUpdate, reconfigureEffects, setCompletionExtension, setMinimapExtension, type ViewOptions } from "../editor/setup";
 import { api, errorMessage, type Encoding, type Eol, type LargeOpened, type OpenedFile, type RestoredTab } from "../lib/api";
 import { debounce, h } from "../lib/dom";
+import { mergeIndent, saveChanges, type EditorConfigInfo } from "../lib/editorconfig";
 import { t } from "../lib/i18n";
 import { guessLanguage } from "../lib/guess";
 import { detectFromShebang, detectLanguage, getLanguage, type LanguageDef } from "../lib/languages";
@@ -50,6 +51,8 @@ export interface Doc {
   large: { opened: LargeOpened; viewer: LargeViewer | null } | null;
   /** How the tab is shown when it is Markdown: editor only, editor and rendered view, or rendered view only. */
   mdView: MdView;
+  /** What the `.editorconfig` files said about the file when it was last read or saved; `null` when not used. */
+  editorconfig: EditorConfigInfo | null;
 }
 
 /** "view": the Markdown view (edit / split / read) of the active tab changed. */
@@ -84,6 +87,8 @@ export class Workspace {
   private followTimer: number | undefined;
   private following = false;
   private lastSelectionPersist = 0;
+  /** Problems with `.editorconfig` files that were already shown, so that opening many files shows each once. */
+  private readonly editorconfigWarned = new Set<string>();
   /** Where focus goes instead of the editor, e.g. the rendered view of a Markdown tab in read view. */
   focusTarget: (() => HTMLElement | null) | null = null;
 
@@ -118,6 +123,7 @@ export class Workspace {
     onEditorUpdate((u) => this.onUpdate(u));
     this.view.scrollDOM.addEventListener("scroll", () => this.persist(), { passive: true });
     settings.onChange((_s, changed) => {
+      if (changed.includes("editorconfig")) void this.refreshEditorConfig();
       if (changed.includes("minimap") && settings.value.minimap) {
         void this.ensureMinimap();
         return;
@@ -222,7 +228,9 @@ export class Workspace {
   private buildDoc(p: Partial<Doc> & { text: string }): Doc {
     const s = settings.value;
     const path = p.path ?? null;
-    const indent = p.indent ?? detectIndent(p.text) ?? { useTabs: !s.insertSpaces, size: s.tabSize };
+    const editorconfig = p.editorconfig ?? null;
+    // What an .editorconfig sets wins over what the text suggests; what it leaves out is still guessed.
+    const indent = p.indent ?? mergeIndent(detectIndent(p.text) ?? { useTabs: !s.insertSpaces, size: s.tabSize }, editorconfig);
     let def = p.langId ? getLanguage(p.langId) : detectLanguage(path);
     if (!p.langId && def.id === "plaintext") {
       const nl = p.text.indexOf("\n");
@@ -255,6 +263,7 @@ export class Workspace {
       follow: false,
       large: null,
       mdView: p.mdView ?? "edit",
+      editorconfig,
     };
     if (doc.bookmarks.length) doc.state = state.update({ effects: setBookmarkEffect(doc.bookmarks) }).state;
     return doc;
@@ -285,9 +294,10 @@ export class Workspace {
           doc.savedDoc = null;
           if (!(await this.openLarge(doc))) continue;
         } else {
-          const f = await api.openFile(path, settings.value.defaultEol);
+          const f = await this.readFile(path);
           if (f.lossy) toast(t("toast.lossyOpen", { name: basename(path) }), "warning");
-          doc = this.buildDoc({ text: f.text, path: f.path, encoding: f.encoding, eol: f.eol, savedMtime: f.mtimeMs });
+          doc = this.buildDoc({ text: f.text, path: f.path, encoding: f.encoding, eol: f.eol, savedMtime: f.mtimeMs, editorconfig: f.editorconfig });
+          this.reportEditorConfig(f.editorconfig);
         }
         // Replace a pristine "Untitled" tab instead of piling up empty tabs.
         const only = this.docs.length === 1 ? this.docs[0] : null;
@@ -310,6 +320,68 @@ export class Workspace {
       if (at) this.goTo(at.line, at.column);
     }
     this.persist();
+  }
+
+  /** Reads a file for a tab; with EditorConfig on, the `.editorconfig` files that apply to it are read too. */
+  private readFile(path: string): Promise<OpenedFile> {
+    return api.openFile(path, settings.value.defaultEol, settings.value.editorconfig);
+  }
+
+  /** Tells the user once when an `.editorconfig` file had to be ignored; the file is never a reason to refuse to open. */
+  private reportEditorConfig(ec: EditorConfigInfo | null | undefined): void {
+    for (const w of ec?.warnings ?? []) {
+      if (this.editorconfigWarned.has(w)) continue;
+      this.editorconfigWarned.add(w);
+      toast(t("toast.editorconfigIgnored", { detail: w }), "warning");
+    }
+  }
+
+  /** The setting was switched on or off: updates what the open tabs know about their `.editorconfig` files. */
+  private async refreshEditorConfig(): Promise<void> {
+    const on = settings.value.editorconfig;
+    for (const doc of [...this.docs]) {
+      if (!doc.path || doc.large) continue;
+      if (!on) {
+        doc.editorconfig = null;
+        continue;
+      }
+      try {
+        const ec = await api.editorconfigFor(doc.path);
+        doc.editorconfig = ec;
+        this.reportEditorConfig(ec);
+        const indent = mergeIndent(doc.indent, ec);
+        if (indent.useTabs !== doc.indent.useTabs || indent.size !== doc.indent.size) {
+          doc.indent = indent;
+          this.applyOptions(doc);
+        }
+      } catch {
+        doc.editorconfig = null;
+      }
+    }
+    this.emit("doc");
+  }
+
+  /**
+   * Before a save: re-reads the `.editorconfig` files (they may have changed since the tab was opened) and puts the
+   * buffer in the shape they ask for, so that the text on screen is the text that is written. An undoable edit.
+   */
+  private async applyEditorConfigRules(doc: Doc): Promise<void> {
+    if (!settings.value.editorconfig || !doc.path) {
+      doc.editorconfig = null;
+      return;
+    }
+    let ec: EditorConfigInfo;
+    try {
+      ec = await api.editorconfigFor(doc.path);
+    } catch {
+      return;
+    }
+    doc.editorconfig = ec;
+    this.reportEditorConfig(ec);
+    const st = this.stateOf(doc);
+    const changes = st ? saveChanges(st.doc, ec) : [];
+    if (changes.length) this.updateState(doc, { changes });
+    this.emit("doc");
   }
 
   async openDialog(): Promise<void> {
@@ -358,8 +430,10 @@ export class Workspace {
     if (!doc.path) return false;
     try {
       if ((await api.fileMeta(doc.path)).large) return await this.openLarge(doc);
-      const f = await api.openFile(doc.path, settings.value.defaultEol);
-      doc.indent = detectIndent(f.text) ?? doc.indent;
+      const f = await this.readFile(doc.path);
+      doc.editorconfig = f.editorconfig ?? null;
+      this.reportEditorConfig(doc.editorconfig);
+      doc.indent = mergeIndent(detectIndent(f.text) ?? doc.indent, doc.editorconfig);
       doc.state = makeState(f.text, this.viewOptions(doc.indent), [], { anchor: doc.anchor, head: doc.head });
       if (doc.bookmarks.length) doc.state = doc.state.update({ effects: setBookmarkEffect(doc.bookmarks) }).state;
       doc.savedDoc = doc.state.doc;
@@ -462,7 +536,7 @@ export class Workspace {
           continue;
         }
         try {
-          this.replaceContents(doc, await api.openFile(doc.path!, settings.value.defaultEol));
+          this.replaceContents(doc, await this.readFile(doc.path!));
           this.scrollToEnd(doc);
         } catch (e) {
           doc.follow = false;
@@ -625,6 +699,8 @@ export class Workspace {
       return true;
     }
     if (!doc.path) return this.saveAs(doc);
+    if (!this.stateOf(doc)) return true;
+    await this.applyEditorConfigRules(doc);
     const st = this.stateOf(doc);
     if (!st) return true;
     const snapshot = st.doc;
@@ -662,7 +738,7 @@ export class Workspace {
     if (choice === "overwrite") return this.save(doc, true);
     if (choice === "reload") {
       try {
-        this.replaceContents(doc, await api.openFile(doc.path!, settings.value.defaultEol));
+        this.replaceContents(doc, await this.readFile(doc.path!));
       } catch (e) {
         toast(errorMessage(e), "error");
       }
@@ -828,6 +904,7 @@ export class Workspace {
     this.updateState(doc, { changes: { from: 0, to: st.doc.length, insert: f.text }, selection: { anchor: Math.min(st.selection.main.head, f.text.length) } });
     doc.encoding = f.encoding;
     doc.eol = f.eol;
+    if (f.editorconfig) doc.editorconfig = f.editorconfig;
     doc.savedDoc = this.stateOf(doc)!.doc;
     doc.savedMtime = f.mtimeMs;
     doc.forceDirty = false;
@@ -890,7 +967,7 @@ export class Workspace {
         });
         if (choice === "reload") {
           try {
-            this.replaceContents(doc, await api.openFile(doc.path!, settings.value.defaultEol));
+            this.replaceContents(doc, await this.readFile(doc.path!));
           } catch (e) {
             toast(errorMessage(e), "error");
           }
@@ -974,14 +1051,17 @@ export class Workspace {
         };
         if (m.buffer !== null) {
           let savedDoc: Text | null = null;
+          let editorconfig: EditorConfigInfo | null = null;
           if (m.path) {
             try {
-              savedDoc = toText((await api.openFile(m.path, "LF")).text);
+              const opened = await api.openFile(m.path, "LF", settings.value.editorconfig);
+              savedDoc = toText(opened.text);
+              editorconfig = opened.editorconfig ?? null;
             } catch {
               savedDoc = null;
             }
           }
-          const doc = this.buildDoc({ ...common, text: m.buffer, savedDoc });
+          const doc = this.buildDoc({ ...common, text: m.buffer, savedDoc, editorconfig });
           doc.forceDirty = m.dirty && (!!m.path && (!savedDoc || doc.state!.doc.eq(savedDoc)));
           doc.missing = !!m.path && !savedDoc;
           doc.written = doc.state!.doc;

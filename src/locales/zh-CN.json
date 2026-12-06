@@ -585,5 +585,10 @@
  "markdown.renderFailed": "无法显示文档：{error}",
  "markdown.consentTitle": "显示远程图片？",
  "markdown.consentMessage": "“{name}”会从互联网加载 {n} 张图片。托管这些图片的服务器将看到你的 IP 地址以及你打开了此文档。重启后 Nimble Newt 会再次询问。",
- "markdown.saveFirst": "请先保存文件：网页链接和远程图片仅在已保存的文件中可用。"
+ "markdown.saveFirst": "请先保存文件：网页链接和远程图片仅在已保存的文件中可用。",
+ "settings.editorconfig": "Use EditorConfig",
+ "settings.editorconfigHint": "Follows .editorconfig files: indentation, line endings and encoding when a file opens, trailing whitespace and final newline when it saves. The files themselves are never changed.",
+ "status.editorconfig": "EditorConfig",
+ "status.editorconfigTitle": "An .editorconfig file sets the indentation, line endings, encoding or saving rules of this file. Click to open the settings.",
+ "toast.editorconfigIgnored": "EditorConfig: {detail}"
 }
