@@ -106,7 +106,7 @@ Saving never writes into the original file:
 On any error (no room, a failed write, a changed file, cancelling the save) the original stays as it was, the temporary
 file is removed, and the edits are kept, so the save can be tried again or the text saved somewhere else. A crash or a
 power cut while saving leaves either the original or the complete new file, and at worst a stray temporary file next to
-it (`.name.<random>.nimble-tmp`, readable by its owner only), never a cut-off file. On Windows a read-only file is
+it (`.name.<random>.nimble-tmp`, readable by the current user only), never a cut-off file. On Windows a read-only file is
 refused with a message that says so (Save As writes it elsewhere). If the file was written but cannot be read again
 afterwards, the save counts as done and the tab opens the file anew.
 
