@@ -76,7 +76,8 @@ export function initSpell(workspace: Workspace): () => void {
   };
 
   const off = workspace.on((kind) => {
-    if (kind === "doc" || kind === "active" || kind === "tabs") sync(workspace.active);
+    // The tab of each side: the one on the side that does not have the focus is checked too.
+    if (kind === "doc" || kind === "active" || kind === "tabs") for (const d of workspace.shownDocs()) sync(d);
   });
   settings.onChange((_s, changed) => {
     if (disposed || !changed.some((k) => k === "spellcheck" || k === "spellcheckCode" || k === "spellLanguage" || k === "locale")) return;
@@ -153,9 +154,10 @@ async function suggestionsFor(lang: string, word: string): Promise<string[]> {
 /** Checks the text again in every editor that is spell checked in this language, and brings an open tab with the user's dictionary up to date. */
 async function refreshAfterChange(lang: string, file: boolean): Promise<void> {
   if (!ws) return;
-  if (spellPlan(ws.active)?.lang === lang) ws.view.dispatch({ effects: recheck.of(null) });
-  const other = ws.secondary;
-  if (other?.state.field(spellField, false)) other.dispatch({ effects: recheck.of(null) });
+  // Every editor that is checking in this language (each side of a split has its own tab).
+  for (const v of ws.sideViews()) {
+    if (v.state.field(spellField, false) && spellPlan(ws.docOfView(v))?.lang === lang) v.dispatch({ effects: recheck.of(null) });
+  }
   // The other tabs are checked again when they are shown (their editors start checking at once).
   if (file) {
     try {
@@ -189,7 +191,8 @@ async function ignoreWord(view: EditorView, plan: SpellPlan, word: string): Prom
 }
 
 export async function openWordMenu(view: EditorView, hit: Misspelling, x: number, y: number): Promise<void> {
-  const plan = spellPlan(ws?.active ?? null);
+  // The plan of the tab the word is in: the right-click may be in the side that does not have the focus yet.
+  const plan = spellPlan(ws?.docOfView(view) ?? ws?.active ?? null);
   if (!plan) return;
   const list = await suggestionsFor(plan.lang, hit.word);
   const entries: MenuEntry[] = list.length

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitMarkLines } from "../editor/gitGutter";
 import type { GitMarks, GitStatus } from "../lib/api";
 import { undo, undoDepth } from "@codemirror/commands";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_RETRY_MS, GIT_TIMEOUT_MS } from "../lib/git";
 
 const tracked: GitStatus = { state: "tracked", branch: "main", detached: false, unborn: false };
@@ -259,6 +261,35 @@ describe("Git markers in the workspace", () => {
     await ws.activate(ws.docs.find((d) => d.title === "b.txt")!.id);
     await flush();
     expect(gitRefresh).toHaveBeenCalledWith("/r/b.txt", "Windows-1252");
+  });
+
+  it("with two tabs side by side, both get their markers, and typing in one asks about that one only", async () => {
+    await ws.openPaths(["/r/a.txt", "/r/b.txt"]);
+    await flush();
+    const a = ws.docs.find((d) => d.title === "a.txt")!;
+    const b = ws.docs.find((d) => d.title === "b.txt")!;
+    await ws.activate(a.id);
+    const second = new EditorView({ state: EditorState.create({ doc: "" }), parent: document.body, dispatchTransactions: (trs, v) => ws.dispatchSecondary(trs, v) });
+    ws.attachSecondary(second);
+    expect(await ws.fillSecondary(b.id)).toBe(true);
+    await flush();
+    expect(gitRefresh.mock.calls.map((c) => c[0])).toContain("/r/b.txt");
+    expect([...gitMarkLines(ws.primary.state)]).toEqual([[2, "changed"]]);
+    expect([...gitMarkLines(second.state)]).toEqual([[2, "changed"]]);
+    expect(second.dom.querySelector(".cm-git-gutter")).not.toBeNull();
+    expect(ws.activeId).toBe(a.id);
+    gitMarks.mockClear();
+    ws.primary.dispatch({ changes: { from: 0, insert: "x" }, userEvent: "input.type" });
+    await flush(GIT_DEBOUNCE_MS + 10);
+    expect(gitMarks.mock.calls.map((c) => c[0])).toEqual(["/r/a.txt"]);
+    // The focus moves: the status bar and the next typing are about the other tab.
+    ws.setFocusSide(1);
+    expect(ws.active).toBe(b);
+    gitMarks.mockClear();
+    second.dispatch({ changes: { from: 0, insert: "y" }, userEvent: "input.type" });
+    await flush(GIT_DEBOUNCE_MS + 10);
+    expect(gitMarks.mock.calls.map((c) => c[0])).toContain("/r/b.txt");
+    second.destroy();
   });
 
   it("is off with the setting: no markers, no calls, and the repository is forgotten; on again, it comes back", async () => {

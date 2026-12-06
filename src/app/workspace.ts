@@ -1,5 +1,5 @@
 import { isolateHistory } from "@codemirror/commands";
-import { EditorSelection, EditorState, Text, type Extension, type TransactionSpec } from "@codemirror/state";
+import { EditorSelection, EditorState, Text, Transaction, type Extension, type TransactionSpec } from "@codemirror/state";
 import { EditorView, type ViewUpdate } from "@codemirror/view";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
@@ -15,6 +15,7 @@ import { basename, detectIndent, nextUntitledName, pushRecent, type Indent } fro
 import { expectedMtime, isConflict } from "../lib/saveConflict";
 import { isLossy, lossyPlan, type LossyChoice } from "../lib/saveLossy";
 import { parseMdView, type MdView } from "../lib/mdView";
+import { cycleTab, otherSide, parseSplit, replacementFor, type Orientation, type Side, type SplitMeta } from "../lib/sides";
 import { parseTabLang } from "../lib/spell";
 import { settings } from "../lib/settings";
 import { confirmSheet, openSheet } from "../ui/dialog";
@@ -63,8 +64,8 @@ export interface Doc {
   spellLang: string | null;
 }
 
-/** "view": the Markdown view (edit / split / read) of the active tab changed. "git": the Git status of a tab (branch, markers) changed. "spell": what is spell checked in a tab changed. */
-export type ChangeKind = "tabs" | "active" | "doc" | "selection" | "settings" | "view" | "git" | "spell";
+/** "view": the Markdown view (edit / split / read) of the active tab changed. "git": the Git status of a tab (branch, markers) changed. "spell": what is spell checked in a tab changed. "split": the split view is about to open (other views of the editor area make room). */
+export type ChangeKind = "tabs" | "active" | "doc" | "selection" | "settings" | "view" | "git" | "spell" | "split";
 type Listener = (kind: ChangeKind) => void;
 
 const newId = () => (crypto.randomUUID?.() ?? `${Date.now()}${Math.random().toString(16).slice(2)}`).replace(/[^a-zA-Z0-9-]/g, "");
@@ -80,13 +81,29 @@ function loadLanguage(def: LanguageDef): Promise<Extension> {
   return p;
 }
 
+/** What the split view code gives the workspace: the shape of the split (for the session) and a way to take it down. */
+export interface SplitHost {
+  layout(): { orientation: Orientation; ratio: number | null };
+  /** Takes the split down. `keepId` is the tab that stays, in the one editor that is left. */
+  close(keepId: string | null): void;
+  /** Opens the split as the session had it. */
+  restore(meta: SplitMeta): Promise<void>;
+}
+
 export class Workspace {
   docs: Doc[] = [];
-  activeId: string | null = null;
-  view!: EditorView;
-  /** The second editor of a split view, when there is one. */
+  /** The editor of the first side: left, or top when the split is stacked. Always there; without a split it is the only one. */
+  primary!: EditorView;
+  /** The editor of the second side (right or bottom), when there is a split. */
   secondary: EditorView | null = null;
-  private mirrorHook: ((u: ViewUpdate) => void) | null = null;
+  /** The tab shown on each side. Without a split the second is `null`; with one, no tab is large and none is shown as Markdown only. */
+  sideDoc: [string | null, string | null] = [null, null];
+  /** The side that has the focus. It decides which tab is "the active tab": the status bar, the commands and the window title follow it. */
+  focusSide: Side = 0;
+  /** Both sides show one tab. The first editor then holds the tab's text and its undo history; the second is a copy that passes its edits on. */
+  mirror = false;
+  splitHost: SplitHost | null = null;
+  private forwarding = false;
   recent: string[] = [];
   private closed: { path: string }[] = [];
   private listeners = new Set<Listener>();
@@ -113,8 +130,58 @@ export class Workspace {
     for (const l of this.listeners) l(kind);
   }
 
+  /** The tab of the side that has the focus. */
+  get activeId(): string | null {
+    return this.sideDoc[this.focusSide];
+  }
+  set activeId(id: string | null) {
+    this.sideDoc[this.focusSide] = id;
+  }
+
   get active(): Doc | null {
     return this.docs.find((d) => d.id === this.activeId) ?? null;
+  }
+
+  get split(): boolean {
+    return this.secondary !== null;
+  }
+
+  /** The editor that holds the text of the active tab. With two views of one tab it is the first one, whichever has the focus. */
+  get view(): EditorView {
+    return this.focusSide === 1 && this.secondary && !this.mirror ? this.secondary : this.primary;
+  }
+
+  /** The editor that has the keyboard focus (the last one that had it while focus is elsewhere, such as the palette). */
+  focusedView(): EditorView {
+    return this.focusSide === 1 && this.secondary ? this.secondary : this.primary;
+  }
+
+  private viewOf(side: Side): EditorView {
+    return side === 1 ? this.secondary! : this.primary;
+  }
+
+  /** The editor that holds the text of `doc` right now, `null` when the tab is not on a side. */
+  private liveView(doc: Doc): EditorView | null {
+    if (this.sideDoc[0] === doc.id) return this.primary;
+    if (this.sideDoc[1] === doc.id && this.secondary) return this.secondary;
+    return null;
+  }
+
+  /** The tab an editor shows. */
+  docOfView(view: EditorView): Doc | null {
+    const side = view === this.primary ? 0 : view === this.secondary ? 1 : null;
+    return side === null ? null : (this.docs.find((d) => d.id === this.sideDoc[side]) ?? null);
+  }
+
+  /** The editors of the sides, for work that must reach all of them. */
+  sideViews(): EditorView[] {
+    return this.secondary ? [this.primary, this.secondary] : [this.primary];
+  }
+
+  /** The tabs that are on a side right now. */
+  shownDocs(): Doc[] {
+    const ids = new Set(this.split ? this.sideDoc : [this.sideDoc[0]]);
+    return this.docs.filter((d) => ids.has(d.id));
   }
 
   viewOptions(indent?: Indent): ViewOptions {
@@ -129,9 +196,10 @@ export class Workspace {
   }
 
   mount(parent: HTMLElement): void {
-    this.view = new EditorView({ parent, state: EditorState.create({ doc: "" }) });
+    this.primary = new EditorView({ parent, state: EditorState.create({ doc: "" }) });
     onEditorUpdate((u) => this.onUpdate(u));
-    this.view.scrollDOM.addEventListener("scroll", () => this.persist(), { passive: true });
+    this.primary.scrollDOM.addEventListener("scroll", () => this.persist(), { passive: true });
+    this.primary.dom.addEventListener("focusin", () => this.setFocusSide(0));
     settings.onChange((_s, changed) => {
       if (changed.includes("editorconfig")) void this.refreshEditorConfig();
       if (changed.includes("minimap") && settings.value.minimap) {
@@ -144,7 +212,7 @@ export class Workspace {
       }
       if (changed.some((k) => k === "wordWrap" || k === "showWhitespace" || k === "wordCompletion" || k === "minimap" || k === "tabSize" || k === "insertSpaces")) {
         this.optionsVersion++;
-        this.applyOptions(this.active);
+        this.applyOptionsShown();
         this.emit("settings");
       }
     });
@@ -155,7 +223,7 @@ export class Workspace {
     const m = await import("../editor/minimap");
     setMinimapExtension(m.minimap());
     this.optionsVersion++;
-    this.applyOptions(this.active);
+    this.applyOptionsShown();
     this.emit("settings");
   }
 
@@ -164,15 +232,15 @@ export class Workspace {
     const m = await import("../editor/wordCompletion");
     setCompletionExtension(m.wordCompletion());
     this.optionsVersion++;
-    this.applyOptions(this.active);
+    this.applyOptionsShown();
   }
 
   // ---- state helpers ------------------------------------------------------
 
-  /** Current editor state of a doc (the live one for the active tab). */
+  /** Current editor state of a doc (the live one for a tab that is on a side). */
   stateOf(doc: Doc): EditorState | null {
     if (doc.large) return null;
-    return doc.id === this.activeId ? this.view.state : doc.state;
+    return this.liveView(doc)?.state ?? doc.state;
   }
 
   textOf(doc: Doc): string {
@@ -190,8 +258,12 @@ export class Workspace {
 
   /** Applies a change to a tab's editor state, whether the tab is shown or not. */
   updateState(doc: Doc, spec: TransactionSpec): void {
-    if (doc.id === this.activeId) this.view.dispatch(spec);
-    else if (doc.state) doc.state = doc.state.update(spec).state;
+    const view = this.liveView(doc);
+    if (view) {
+      view.dispatch(spec);
+      // The copy of a tab that is shown twice gets the text through the first editor; the rest (language, margin markers, ...) goes to it here.
+      if (this.mirror && view === this.primary && this.secondary && spec.effects) this.secondary.dispatch({ effects: spec.effects });
+    } else if (doc.state) doc.state = doc.state.update(spec).state;
   }
 
   private applyOptions(doc: Doc | null): void {
@@ -200,25 +272,245 @@ export class Workspace {
     doc.optionsVersion = this.optionsVersion;
   }
 
-  attachSecondary(view: EditorView, mirror: (u: ViewUpdate) => void): void {
+  /** The settings changed: every tab that is on a side gets them at once (the others when they are shown). */
+  private applyOptionsShown(): void {
+    for (const d of this.shownDocs()) this.applyOptions(d);
+  }
+
+  // ---- the two sides ---------------------------------------------------------
+
+  /** Called by the split view code when the editor of the second side exists. It is empty until `fillSecondary` gives it a tab. */
+  attachSecondary(view: EditorView): void {
     this.secondary = view;
-    this.mirrorHook = mirror;
+    view.dom.addEventListener("focusin", () => this.setFocusSide(1));
+    view.scrollDOM.addEventListener("scroll", () => this.persist(), { passive: true });
   }
-  detachSecondary(): void {
+
+  /** Gives a new second editor its tab: a copy of the first side's tab (`id` is `null` or the same tab), or another tab. `false` when that tab cannot be shown there. */
+  async fillSecondary(id: string | null): Promise<boolean> {
+    const second = this.secondary;
+    const first = this.docs.find((d) => d.id === this.sideDoc[0]);
+    if (!second || !first || first.large) return false;
+    if (id === null || id === first.id) {
+      second.setState(this.primary.state);
+      this.sideDoc[1] = first.id;
+      this.mirror = true;
+      // Both sides are editors now: a Markdown tab goes back to its editor view.
+      if (first.mdView !== "edit") this.setMdView(first, "edit");
+      return true;
+    }
+    this.sideDoc[1] = null;
+    return this.showOnSide(1, id);
+  }
+
+  /**
+   * The editor of the second side is about to go (or already did): the tab of `keepId` stays in the first editor, and what the other
+   * side showed goes back to being an ordinary background tab with all its text. No text is dropped: every tab's state is kept first.
+   */
+  endSplit(keepId: string | null): void {
+    if (!this.secondary) return;
+    if (this.mirror) this.captureLiveSide(0);
+    else {
+      this.releaseSide(0);
+      this.releaseSide(1);
+    }
+    const keep = keepId ? this.docs.find((d) => d.id === keepId) : null;
+    const wasFirst = keep && this.sideDoc[0] === keep.id;
     this.secondary = null;
-    this.mirrorHook = null;
+    this.mirror = false;
+    this.focusSide = 0;
+    this.sideDoc = [keep ? keep.id : null, null];
+    if (keep && !wasFirst && keep.state && !keep.large) {
+      // The tab that stays was on the second side: the first editor takes it over.
+      this.primary.setState(keep.state);
+      this.restoreScroll(0, keep);
+    }
+    this.emit("tabs");
+    this.emit("active");
+    this.updateWindowTitle();
+    this.persist();
   }
-  /** The editor that has keyboard focus: the split pane when it is focused, otherwise the main editor. */
-  focusedView(): EditorView {
-    return this.secondary?.hasFocus ? this.secondary : this.view;
+
+  /** The side whose editor gets the keyboard focus. The tab of that side becomes the active one. */
+  setFocusSide(side: Side): void {
+    if (side === this.focusSide || (side === 1 && !this.secondary)) return;
+    const sameTab = this.mirror;
+    this.focusSide = side;
+    if (sameTab) {
+      this.emit("selection");
+    } else {
+      this.emit("tabs");
+      this.emit("active");
+      this.updateWindowTitle();
+    }
+    this.persist();
+  }
+
+  /** Moves the keyboard focus to the other side (does nothing without a split). */
+  focusOtherSide(): void {
+    if (!this.secondary) return;
+    this.setFocusSide(otherSide(this.focusSide));
+    this.focus();
+  }
+
+  /** The tab goes into the editor of `side`, in place of what it showed (that stays open as a tab). The tab must not be on the other side. */
+  private swapIn(side: Side, next: Doc): void {
+    this.releaseSide(side);
+    const view = this.viewOf(side);
+    if (next.optionsVersion !== this.optionsVersion) {
+      next.state = next.state!.update({ effects: reconfigureEffects(this.viewOptions(next.indent)) }).state;
+      next.optionsVersion = this.optionsVersion;
+    }
+    this.sideDoc[side] = next.id;
+    // Two editors and the Markdown view share the space: a tab that goes on a side is shown as the editor.
+    if (this.split && next.mdView !== "edit") this.setMdView(next, "edit");
+    view.setState(next.state!);
+    this.restoreScroll(side, next);
+    void this.ensureDocLanguage(next);
+  }
+
+  private restoreScroll(side: Side, doc: Doc): void {
+    const view = this.viewOf(side);
+    const restore = () => {
+      if (this.sideDoc[side] !== doc.id) return;
+      view.scrollDOM.scrollTop = doc.scrollTop;
+      view.scrollDOM.scrollLeft = doc.scrollLeft;
+    };
+    restore();
+    requestAnimationFrame(restore);
+  }
+
+  /**
+   * Saves what the editor of `side` knows about its tab (text, undo history, cursor, scroll) into the tab, so the editor can show another one.
+   * When the first side leaves a tab that the second side shows too, the copy becomes the real editor of it: nothing is lost.
+   */
+  private releaseSide(side: Side): void {
+    const doc = this.docs.find((d) => d.id === this.sideDoc[side]);
+    if (this.mirror && this.secondary) {
+      if (side === 0) {
+        this.captureLiveSide(0);
+        const st = this.primary.state;
+        if (doc) doc.state = st;
+        this.secondary.setState(st.update({ selection: this.secondary.state.selection }).state);
+      }
+      this.mirror = false;
+      return;
+    }
+    if (!doc || doc.large) return;
+    doc.state = this.viewOf(side).state;
+    this.captureLiveSide(side);
+  }
+
+  private captureLiveSide(side: Side): void {
+    const d = this.docs.find((x) => x.id === this.sideDoc[side]);
+    if (!d || d.large || (side === 1 && !this.secondary)) return;
+    const view = this.viewOf(side);
+    const m = view.state.selection.main;
+    d.anchor = m.anchor;
+    d.head = m.head;
+    d.scrollTop = view.scrollDOM.scrollTop;
+    d.scrollLeft = view.scrollDOM.scrollLeft;
+  }
+
+  /** Shows the tab on a side (the second editor must exist for side 1). `false` when it cannot be shown there: a large file, or a tab the other side shows. */
+  async showOnSide(side: Side, id: string): Promise<boolean> {
+    const next = this.docs.find((d) => d.id === id);
+    if (!next || (side === 1 && !this.secondary)) return false;
+    if (this.sideDoc[otherSide(side)] === id && this.split) return false;
+    if (!(await this.ensureLoaded(next)) || next.large || !next.state) return false;
+    // Things may have moved while a file was read.
+    if (!this.docs.includes(next) || (this.sideDoc[otherSide(side)] === id && this.split) || (side === 1 && !this.secondary)) return false;
+    if (this.sideDoc[side] !== id) this.swapIn(side, next);
+    this.emit("tabs");
+    if (side === this.focusSide) {
+      this.emit("active");
+      this.updateWindowTitle();
+    }
+    this.persist();
+    return true;
+  }
+
+  /** Puts a tab that is not large on the other side than `side`'s own, without moving the focus. The caller makes sure there is a split. */
+  async moveToSide(id: string, side: Side): Promise<boolean> {
+    const doc = this.docs.find((d) => d.id === id);
+    if (!doc || !this.secondary) return false;
+    const was = this.sideDoc.indexOf(id);
+    if (was === side && !this.mirror) {
+      this.setFocusSide(side);
+      return true;
+    }
+    if (this.mirror) {
+      // One tab on both sides: the other side must show another tab to be "moved".
+      const spare = this.docs.find((d) => d.id !== id && !d.large);
+      if (!spare) return false;
+      const ok = await this.showOnSide(otherSide(side), spare.id);
+      if (ok) this.setFocusSide(side);
+      return ok;
+    }
+    if (was === -1) {
+      // A background tab: it takes the place of what the side shows.
+      const ok = await this.showOnSide(side, id);
+      if (ok) this.setFocusSide(side);
+      return ok;
+    }
+    // On the other side: the two tabs trade places. Both editors' states are saved first, then each editor takes the other's tab.
+    const from = otherSide(side);
+    const traded = this.docs.find((d) => d.id === this.sideDoc[side]);
+    this.releaseSide(0);
+    this.releaseSide(1);
+    this.sideDoc = [null, null];
+    if (traded) this.swapIn(from, traded);
+    this.swapIn(side, doc);
+    this.focusSide = side;
+    this.emit("tabs");
+    this.emit("active");
+    this.updateWindowTitle();
+    this.persist();
+    return true;
+  }
+
+  /** The tabs that sit on a side that is not the focused one: the tab strip marks them and Next Tab skips them. */
+  otherSideDocId(): string | null {
+    return this.split && !this.mirror ? this.sideDoc[otherSide(this.focusSide)] : null;
+  }
+
+  /** The tab layout for the session, `null` without a split. */
+  splitMeta(): SplitMeta | null {
+    const [first, second] = this.sideDoc;
+    if (!this.secondary || !this.splitHost || !first || !second) return null;
+    return { ...this.splitHost.layout(), first, second, focus: this.focusSide };
+  }
+
+  /** For the second editor's `dispatchTransactions`: what is typed in the copy of a tab goes into the real editor first. */
+  dispatchSecondary(trs: readonly Transaction[], view: EditorView): void {
+    if (this.mirror) {
+      for (const tr of trs) {
+        if (tr.docChanged && !tr.annotation(Transaction.remote)) {
+          this.forwarding = true;
+          try {
+            this.primary.dispatch({ changes: tr.changes, userEvent: tr.annotation(Transaction.userEvent) ?? "input" });
+          } finally {
+            this.forwarding = false;
+          }
+        }
+      }
+    }
+    view.update(trs as Transaction[]);
   }
 
   private onUpdate(u: ViewUpdate): void {
-    // Secondary editors (comparison panes) share the extension set but are not the active tab.
-    if (u.view === this.secondary && u.selectionSet) this.emit("selection");
-    if (u.view !== this.view) return;
-    if (u.docChanged) this.mirrorHook?.(u);
-    const doc = this.active;
+    const side = u.view === this.primary ? 0 : u.view === this.secondary ? 1 : null;
+    // Editors of comparison panes share the extension set but are not on a side.
+    if (side === null) return;
+    if (this.mirror && side === 1) {
+      // The copy: its text arrives through the first editor; only its cursor is its own.
+      if (u.selectionSet && this.focusSide === 1) this.emit("selection");
+      return;
+    }
+    if (u.docChanged && this.mirror && !this.forwarding && this.secondary) {
+      this.secondary.dispatch({ changes: u.changes, annotations: Transaction.remote.of(true) });
+    }
+    const doc = this.docs.find((d) => d.id === this.sideDoc[side]);
     if (!doc) return;
     if (u.docChanged) {
       doc.missing = false;
@@ -226,7 +518,7 @@ export class Workspace {
       this.persist();
       if (!doc.path && !doc.langManual) this.guess();
     } else if (u.selectionSet) {
-      this.emit("selection");
+      if (side === this.focusSide) this.emit("selection");
       if (Date.now() - this.lastSelectionPersist > 1000) {
         this.lastSelectionPersist = Date.now();
         this.persist();
@@ -283,11 +575,13 @@ export class Workspace {
     return doc;
   }
 
-  newDoc(text = ""): Doc {
+  /** A new empty tab, shown on the side that has the focus unless `show` is false. */
+  newDoc(text = "", show = true): Doc {
     const doc = this.buildDoc({ text, savedDoc: null });
     this.docs.push(doc);
     this.emit("tabs");
-    void this.activate(doc.id);
+    if (show) void this.activate(doc.id);
+    else this.persist();
     return doc;
   }
 
@@ -318,6 +612,8 @@ export class Workspace {
         const only = this.docs.length === 1 ? this.docs[0] : null;
         if (only && !only.path && !this.isDirty(only)) {
           const wasActive = only.id === this.activeId;
+          // The tab may be on both sides: the split goes with it.
+          if (this.split) this.splitHost?.close(null);
           this.docs = [];
           if (wasActive) this.activeId = null;
           void api.bufferDelete(only.id).catch(() => {});
@@ -484,21 +780,10 @@ export class Workspace {
 
   // ---- activation -----------------------------------------------------------
 
-  private captureView(): void {
-    const doc = this.active;
-    if (!doc || doc.large) return;
-    doc.state = this.view.state;
-    this.captureLive();
-  }
-
+  /** Writes the cursor and scroll position of every tab that is on a side into the tab (for the session). */
   private captureLive(): void {
-    const d = this.active;
-    if (!d || d.large) return;
-    const m = this.view.state.selection.main;
-    d.anchor = m.anchor;
-    d.head = m.head;
-    d.scrollTop = this.view.scrollDOM.scrollTop;
-    d.scrollLeft = this.view.scrollDOM.scrollLeft;
+    this.captureLiveSide(0);
+    if (!this.mirror) this.captureLiveSide(1);
   }
 
   /** Makes sure a lazily restored tab has its editor state (reads the file when needed). */
@@ -529,16 +814,29 @@ export class Workspace {
     return true;
   }
 
+  /** A tab that the other side shows is not shown twice: the focus goes to that side. */
+  private revealOnOtherSide(id: string): boolean {
+    if (!this.split || this.mirror || id !== this.sideDoc[otherSide(this.focusSide)]) return false;
+    this.setFocusSide(otherSide(this.focusSide));
+    return true;
+  }
+
+  /** Shows a tab on the side that has the focus. */
   async activate(id: string): Promise<void> {
     const next = this.docs.find((d) => d.id === id);
     if (!next) return;
-    if (id !== this.activeId) this.captureView();
+    if (this.revealOnOtherSide(id)) return;
     if (!(await this.ensureLoaded(next))) return;
+    if (!this.docs.includes(next) || this.revealOnOtherSide(id)) return;
     // Already the tab that is shown: nothing to do. (Setting the stored state again would put back what the tab looked
     // like when it was last left, and drop what was typed since, with its undo history.)
     if (id === this.activeId && !next.large && next.state) return;
-    this.activeId = id;
+    // A large file has a view of its own that does not fit beside another editor: the split goes, the tab of the focused side stays.
+    if (next.large && this.split) this.splitHost?.close(this.activeId);
+    const side = this.focusSide;
     if (next.large) {
+      this.releaseSide(side);
+      this.activeId = id;
       this.showLarge(next);
       this.emit("tabs");
       this.emit("active");
@@ -547,22 +845,10 @@ export class Workspace {
       return;
     }
     this.hideLarge();
-    if (next.optionsVersion !== this.optionsVersion) {
-      next.state = next.state!.update({ effects: reconfigureEffects(this.viewOptions(next.indent)) }).state;
-      next.optionsVersion = this.optionsVersion;
-    }
-    this.view.setState(next.state!);
-    const restoreScroll = () => {
-      if (this.activeId !== id) return;
-      this.view.scrollDOM.scrollTop = next.scrollTop;
-      this.view.scrollDOM.scrollLeft = next.scrollLeft;
-    };
-    restoreScroll();
-    requestAnimationFrame(restoreScroll);
+    this.swapIn(side, next);
     this.emit("tabs");
     this.emit("active");
     this.updateWindowTitle();
-    void this.ensureDocLanguage(next);
     this.persist();
   }
 
@@ -596,9 +882,10 @@ export class Workspace {
   }
 
   private scrollToEnd(doc: Doc): void {
-    if (doc.id !== this.activeId) return;
-    const end = this.view.state.doc.length;
-    this.view.dispatch({ selection: EditorSelection.cursor(end), effects: EditorView.scrollIntoView(end, { y: "end" }) });
+    const view = this.liveView(doc);
+    if (!view) return;
+    const end = view.state.doc.length;
+    view.dispatch({ selection: EditorSelection.cursor(end), effects: EditorView.scrollIntoView(end, { y: "end" }) });
   }
 
   private async followTick(): Promise<void> {
@@ -638,16 +925,17 @@ export class Workspace {
       const id = detectLanguage(d.path).id;
       if (id === d.langId) continue;
       d.langId = id;
-      if (d.state || d.id === this.activeId) await this.ensureDocLanguage(d);
+      if (d.state || this.liveView(d)) await this.ensureDocLanguage(d);
     }
     this.emit("doc");
   }
 
   private async autoDetect(): Promise<void> {
-    const d = this.active;
-    if (!d || d.path || d.langManual) return;
-    const id = guessLanguage(this.textOf(d));
-    if (id && id !== d.langId) await this.setLanguage(d, id, false);
+    for (const d of this.shownDocs()) {
+      if (d.path || d.langManual) continue;
+      const id = guessLanguage(this.textOf(d));
+      if (id && id !== d.langId) await this.setLanguage(d, id, false);
+    }
   }
 
   // ---- large files -----------------------------------------------------------------
@@ -722,7 +1010,7 @@ export class Workspace {
   focus(): void {
     const other = this.focusTarget?.();
     if (other) other.focus();
-    else this.view.focus();
+    else this.focusedView().focus();
   }
 
   /** Switches a Markdown tab between edit, split and read view (remembered per tab and in the session). */
@@ -733,10 +1021,12 @@ export class Workspace {
     this.persist();
   }
 
+  /** The next or previous tab for the side that has the focus; a tab the other side shows is skipped. */
   nextTab(dir: 1 | -1): void {
     if (this.docs.length < 2) return;
-    const i = this.docs.findIndex((d) => d.id === this.activeId);
-    void this.activate(this.docs[(i + dir + this.docs.length) % this.docs.length].id);
+    const other = this.otherSideDocId();
+    const id = cycleTab(this.docs.map((d) => d.id), this.activeId, dir, new Set(other ? [other] : []));
+    if (id) void this.activate(id);
   }
 
   moveTab(from: number, to: number): void {
@@ -754,19 +1044,21 @@ export class Workspace {
   }
 
   goTo(line: number, column: number): void {
-    const st = this.view.state;
+    const view = this.focusedView();
+    const st = view.state;
     const l = st.doc.line(Math.max(1, Math.min(st.doc.lines, line)));
     const pos = l.from + Math.max(0, Math.min(l.length, column));
-    this.view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: "center" }) });
-    this.view.focus();
+    view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos, { y: "center" }) });
+    view.focus();
   }
 
   selectRange(line: number, column: number, length: number): void {
-    const st = this.view.state;
+    const view = this.focusedView();
+    const st = view.state;
     const l = st.doc.line(Math.max(1, Math.min(st.doc.lines, line)));
     const from = l.from + Math.min(l.length, column);
-    this.view.dispatch({ selection: EditorSelection.range(from, Math.min(st.doc.length, from + length)), effects: EditorView.scrollIntoView(from, { y: "center" }) });
-    this.view.focus();
+    view.dispatch({ selection: EditorSelection.range(from, Math.min(st.doc.length, from + length)), effects: EditorView.scrollIntoView(from, { y: "center" }) });
+    view.focus();
   }
 
   // ---- saving ------------------------------------------------------------------
@@ -920,15 +1212,38 @@ export class Workspace {
       void api.mdForget(doc.path).catch(() => {});
     }
     this.disposeLarge(doc);
+    const shownOn = ([0, 1] as Side[]).filter((s) => this.sideDoc[s] === doc.id && (s === 0 || this.split));
     this.docs.splice(i, 1);
     void api.bufferDelete(doc.id).catch(() => {});
-    if (doc.id === this.activeId) {
-      this.activeId = null;
-      if (this.docs.length === 0) this.newDoc();
-      else void this.activate(this.docs[Math.min(i, this.docs.length - 1)].id);
-    }
+    if (shownOn.length) this.refillAfterClose(i, shownOn);
     this.emit("tabs");
     this.persist();
+  }
+
+  /** The tab that was on a side is gone: another tab takes its place, or the split goes when there is nothing left to put beside the other side. */
+  private refillAfterClose(index: number, shownOn: Side[]): void {
+    const remaining = this.docs.map((d) => d.id);
+    if (this.split) {
+      const gone = shownOn[0];
+      const keep = this.mirror ? null : this.sideDoc[otherSide(gone)];
+      const next = this.mirror ? null : replacementFor(remaining, index, new Set(keep ? [keep] : []));
+      if (next) {
+        // The editor of the closed tab shows the next one; the focus stays where it was.
+        this.sideDoc[gone] = null;
+        void this.showOnSide(gone, next).then((ok) => {
+          if (ok) return;
+          this.splitHost?.close(keep);
+          if (!this.docs.length) this.newDoc();
+        });
+        return;
+      }
+      // Both sides showed the closed tab, or only the other side's tab is left: one editor remains.
+      this.splitHost?.close(keep);
+      if (keep) return;
+    }
+    this.activeId = null;
+    if (remaining.length === 0) this.newDoc();
+    else void this.activate(remaining[Math.min(index, remaining.length - 1)]);
   }
 
   async closeMany(ids: string[]): Promise<boolean> {
@@ -1098,10 +1413,11 @@ export class Workspace {
   /** Writes unsaved buffers and tab metadata. Only changed buffers are rewritten. */
   async persistNow(): Promise<void> {
     if (!settings.value.restoreSession) {
-      await api.sessionSave({ tabs: [], active: null }).catch(() => {});
+      await api.sessionSave({ tabs: [], active: null, split: null }).catch(() => {});
       return;
     }
     this.captureLive();
+    const split = this.splitMeta();
     try {
       for (const d of this.docs) {
         const st = this.stateOf(d);
@@ -1118,6 +1434,7 @@ export class Workspace {
       }
       await api.sessionSave({
         active: this.activeId,
+        split,
         tabs: this.docs.map((d) => ({
           id: d.id,
           path: d.path,
@@ -1148,7 +1465,7 @@ export class Workspace {
   }
 
   /** Rebuilds tabs from the session store. Clean file tabs are read lazily when first shown. */
-  async restore(tabs: RestoredTab[], active: string | null): Promise<void> {
+  async restore(tabs: RestoredTab[], active: string | null, splitMeta: unknown = null): Promise<void> {
     const built = await Promise.all(
       tabs.map(async (m): Promise<Doc | null> => {
         const common = {
@@ -1190,9 +1507,12 @@ export class Workspace {
       }),
     );
     this.docs = built.filter((d): d is Doc => d !== null);
-    const target = this.docs.find((d) => d.id === active) ?? this.docs[0];
+    const split = this.splitHost ? parseSplit(splitMeta, new Set(this.docs.map((d) => d.id))) : null;
+    const target = this.docs.find((d) => d.id === (split ? split.first : active)) ?? this.docs[0];
     this.emit("tabs");
     if (target) await this.activate(target.id);
+    // The two sides of the last session. Anything that cannot be shown as it was (a file that is large now, a tab that is gone) leaves one editor.
+    if (split && target?.id === split.first) await this.splitHost!.restore(split);
   }
 }
 

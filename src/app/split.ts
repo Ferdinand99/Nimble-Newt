@@ -1,115 +1,109 @@
-import { EditorState, Transaction } from "@codemirror/state";
-import { EditorView, type ViewUpdate } from "@codemirror/view";
-import { editorExtensions } from "../editor/setup";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
+import { clampRatio, dropSide, otherSide, type Orientation, type Side, type SplitMeta } from "../lib/sides";
 import "../styles/split.css";
+import { quickPick } from "../ui/palette";
+import { toast } from "../ui/toast";
 import { workspace } from "./workspace";
 
 /**
- * Split view: a second editor showing the active tab, with its own scroll position and cursor.
- * Edits made in either pane go into the same document; the second pane follows the active tab.
+ * Split view: two editors side by side (or stacked), each with its own tab, cursor and scroll position. The one that has the focus
+ * is "the active tab" for the status bar and the commands (see `Workspace.focusSide`). Both sides can also show one tab: the second
+ * editor is then a copy, and what is typed in either goes into the same text with one undo history.
+ *
+ * The large-file viewer and the Markdown reading views have the whole editor area to themselves, so they do not take part: a large
+ * tab cannot be put on a side (showing it closes the split), and a Markdown tab on a side is shown as the editor.
  */
 interface Pane {
   view: EditorView;
   wrap: HTMLElement;
   handle: HTMLElement;
-  orientation: "right" | "below";
+  orientation: Orientation;
+  /** The first side's share of the space, in percent. */
+  ratio: number;
 }
 let pane: Pane | null = null;
-let forwarding = false;
-let boundId: string | null = null;
 
 export const isSplit = (): boolean => pane !== null;
 
-async function extensionsFor() {
-  const d = workspace.active!;
-  const lang = await workspace.languageExtensionFor(d);
-  return editorExtensions(workspace.viewOptions(d.indent), lang);
+const col = (): HTMLElement => document.getElementById("editor")!.parentElement!;
+
+function applyLayout(): void {
+  if (!pane) return;
+  const c = col();
+  const below = pane.orientation === "below";
+  c.classList.toggle("split-below", below);
+  c.style.setProperty("--split", `${pane.ratio}%`);
+  pane.handle.setAttribute("aria-orientation", below ? "horizontal" : "vertical");
+  pane.handle.setAttribute("aria-valuenow", String(Math.round(pane.ratio)));
+  document.getElementById("editor")!.setAttribute("aria-label", t(below ? "split.sideTop" : "split.sideLeft"));
+  pane.wrap.setAttribute("aria-label", t(below ? "split.sideBottom" : "split.sideRight"));
 }
 
-async function stateFor(): Promise<EditorState> {
-  const d = workspace.active!;
-  return EditorState.create({ doc: workspace.view.state.doc, extensions: await extensionsFor(), selection: { anchor: Math.min(d.anchor, workspace.view.state.doc.length) } });
+/** Marks which side has the focus, for the eye (the status bar and the commands already follow it). */
+function markFocus(): void {
+  if (!pane) return;
+  document.getElementById("editor")!.classList.toggle("side-focused", workspace.focusSide === 0);
+  pane.wrap.classList.toggle("side-focused", workspace.focusSide === 1);
 }
 
-/** Called for every change in the main editor: apply it to the second pane too. */
-function mirror(u: ViewUpdate): void {
-  if (!pane || forwarding || !u.docChanged) return;
-  pane.view.dispatch({ changes: u.changes, annotations: Transaction.remote.of(true) });
+function setRatio(r: number): void {
+  if (!pane) return;
+  pane.ratio = clampRatio(r);
+  applyLayout();
+  workspace.persist();
 }
 
-async function rebind(): Promise<void> {
-  if (forwarding) return; // the pane is in the middle of applying its own edit
-  if (!pane || !workspace.active || workspace.active.large) {
-    if (pane && workspace.active?.large) closeSplit();
-    return;
-  }
-  if (boundId === workspace.active.id) {
-    // Same tab: only reconcile when the text diverged (for example after a reload from disk).
-    const main = workspace.view.state.doc;
-    if (!pane.view.state.doc.eq(main)) pane.view.dispatch({ changes: { from: 0, to: pane.view.state.doc.length, insert: main }, annotations: Transaction.remote.of(true) });
-    return;
-  }
-  boundId = workspace.active.id;
-  pane.view.setState(await stateFor());
-}
-
-export async function openSplit(orientation: "right" | "below" = "right"): Promise<void> {
-  if (!workspace.active || workspace.active.large) return;
-  // A second editor and the Markdown view share the space: opening the split goes back to Edit.
-  if (workspace.active.mdView !== "edit") workspace.setMdView(workspace.active, "edit");
+/**
+ * Opens the split with a second editor. `second` is the tab for it: left out (or the first side's tab) for a copy of the first side's tab.
+ * With a split already open it only changes how it is laid out. `false` when the tab cannot be shown there.
+ */
+export async function openSplit(orientation: Orientation = "right", opts: { second?: string | null; ratio?: number | null } = {}): Promise<boolean> {
+  const first = workspace.active;
+  if (!first || first.large) return false;
   if (pane) {
     pane.orientation = orientation;
-    layoutPane();
-    return;
+    applyLayout();
+    workspace.persist();
+    return true;
   }
-  const col = document.getElementById("editor")!.parentElement!;
-  const wrap = h("div", { class: "split-pane", "aria-label": t("split.pane") });
-  const handle = h("div", { class: "split-handle", role: "separator", tabIndex: 0, "aria-label": t("split.resize") });
+  // The comparison view and the editors share the space: one at a time (the comparison closes when it hears of this).
+  workspace.emit("split");
+  const wrap = h("div", { class: "split-pane", role: "group" });
+  const handle = h("div", { class: "split-handle", role: "separator", tabIndex: 0, "aria-label": t("split.resize"), "aria-valuemin": "15", "aria-valuemax": "85" });
   const view = new EditorView({
-    state: await stateFor(),
+    state: EditorState.create({ doc: "" }),
     parent: wrap,
-    // Edits typed here are applied to the real document first, so history, dirty state and the session see them.
-    dispatchTransactions(trs, v) {
-      for (const tr of trs) {
-        if (tr.docChanged && !tr.annotation(Transaction.remote)) {
-          forwarding = true;
-          try {
-            workspace.view.dispatch({ changes: tr.changes, userEvent: tr.annotation(Transaction.userEvent) ?? "input" });
-          } finally {
-            forwarding = false;
-          }
-        }
-      }
-      v.update(trs);
-    },
+    // What is typed in the copy of a tab is applied to the real editor first, so history, dirty state and the session see it.
+    dispatchTransactions: (trs, v) => workspace.dispatchSecondary(trs, v),
   });
-  boundId = workspace.active.id;
-  pane = { view, wrap, handle, orientation };
-  col.classList.add("split");
-  col.append(handle, wrap);
-  wireHandle(col, handle);
-  layoutPane();
-  workspace.attachSecondary(view, mirror);
+  const c = col();
+  pane = { view, wrap, handle, orientation, ratio: clampRatio(opts.ratio ?? 50) };
+  c.classList.add("split");
+  c.append(handle, wrap);
+  document.getElementById("editor")!.setAttribute("role", "group");
+  wireHandle(c, handle);
+  applyLayout();
+  workspace.attachSecondary(view);
+  if (!(await workspace.fillSecondary(opts.second ?? null))) {
+    teardown(workspace.activeId);
+    return false;
+  }
+  markFocus();
+  workspace.persist();
+  return true;
 }
 
-function layoutPane(): void {
-  if (!pane) return;
-  const col = pane.wrap.parentElement!;
-  col.classList.toggle("split-below", pane.orientation === "below");
-  col.style.setProperty("--split", "50%");
-}
-
-function wireHandle(col: HTMLElement, handle: HTMLElement): void {
+function wireHandle(c: HTMLElement, handle: HTMLElement): void {
   handle.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     handle.setPointerCapture(e.pointerId);
     const move = (ev: PointerEvent) => {
-      const r = col.getBoundingClientRect();
-      const below = col.classList.contains("split-below");
-      const f = below ? (ev.clientY - r.top) / r.height : (ev.clientX - r.left) / r.width;
-      col.style.setProperty("--split", `${Math.max(15, Math.min(85, f * 100))}%`);
+      const r = c.getBoundingClientRect();
+      const below = c.classList.contains("split-below");
+      setRatio((below ? (ev.clientY - r.top) / r.height : (ev.clientX - r.left) / r.width) * 100);
     };
     const up = () => {
       handle.removeEventListener("pointermove", move);
@@ -118,29 +112,143 @@ function wireHandle(col: HTMLElement, handle: HTMLElement): void {
     handle.addEventListener("pointermove", move);
     handle.addEventListener("pointerup", up);
   });
+  // The keyboard moves the divider too: arrows by 5 %, Home and End to the ends, Enter back to the middle.
+  handle.addEventListener("keydown", (e) => {
+    if (!pane) return;
+    const below = pane.orientation === "below";
+    const back = below ? "ArrowUp" : "ArrowLeft";
+    const forward = below ? "ArrowDown" : "ArrowRight";
+    const next = e.key === back ? pane.ratio - 5 : e.key === forward ? pane.ratio + 5 : e.key === "Home" ? 0 : e.key === "End" ? 100 : e.key === "Enter" ? 50 : null;
+    if (next === null) return;
+    e.preventDefault();
+    setRatio(next);
+  });
 }
 
+/** Takes the second editor and its elements away, after the workspace has been told which tab stays (see `Workspace.endSplit`). */
+function teardown(keepId: string | null): void {
+  if (!pane) return;
+  const p = pane;
+  workspace.endSplit(keepId);
+  p.view.destroy();
+  p.wrap.remove();
+  p.handle.remove();
+  const c = col();
+  c.classList.remove("split", "split-below");
+  c.style.removeProperty("--split");
+  const first = document.getElementById("editor")!;
+  first.removeAttribute("aria-label");
+  first.removeAttribute("role");
+  first.classList.remove("side-focused");
+  pane = null;
+}
+
+/** Closes the split. The tab of the side that has the focus stays; the other one stays open as a tab. */
 export function closeSplit(): void {
   if (!pane) return;
-  const col = pane.wrap.parentElement!;
-  workspace.detachSecondary();
-  pane.view.destroy();
-  pane.wrap.remove();
-  pane.handle.remove();
-  col.classList.remove("split", "split-below");
-  col.style.removeProperty("--split");
-  pane = null;
-  boundId = null;
+  teardown(workspace.activeId);
   workspace.focus();
 }
 
-export const toggleSplit = (orientation: "right" | "below"): Promise<void> | void => (pane && pane.orientation === orientation ? closeSplit() : openSplit(orientation));
+export const toggleSplit = (orientation: Orientation): Promise<boolean> | void => (pane && pane.orientation === orientation ? closeSplit() : openSplit(orientation));
+
+/** Moves the keyboard focus to the other side. */
+export function focusOtherSide(): void {
+  if (!pane) {
+    toast(t("split.none"), "info");
+    return;
+  }
+  workspace.focusOtherSide();
+}
+
+/**
+ * Puts a tab on a side; the other side keeps its tab. Without a split it opens one, and the tab that was shown goes to the side
+ * that is left. A tab that is only open in the background takes the place of what the side shows.
+ */
+export async function placeTab(id: string, side: Side): Promise<void> {
+  const doc = workspace.docs.find((d) => d.id === id);
+  if (!doc) return;
+  if (!(await workspace.ensureLoaded(doc)) || doc.large) {
+    toast(t("split.largeNotShown"), "info");
+    return;
+  }
+  if (!pane) {
+    const shown = workspace.active;
+    if (!shown || shown.large) {
+      toast(t("split.largeNotShown"), "info");
+      return;
+    }
+    let partner = id;
+    if (shown.id === id) {
+      // The tab that is shown moves to `side`, so something else has to take the other one: the next tab, or a new empty one when it is the only tab.
+      const i = workspace.docs.indexOf(doc);
+      const spare = workspace.docs[i + 1] ?? workspace.docs[i - 1] ?? null;
+      partner = (spare && !spare.large ? spare : workspace.newDoc("", false)).id;
+    }
+    if (!(await openSplit("right", { second: partner })) || !(await workspace.moveToSide(id, side))) return;
+  } else if (!(await workspace.moveToSide(id, side))) {
+    toast(t("split.largeNotShown"), "info");
+    return;
+  }
+  workspace.focus();
+}
+
+/** "Show Two Tabs Side by Side": a tab picked from a list is shown on the other side of the one that has the focus. */
+export async function showTwoTabs(): Promise<void> {
+  const a = workspace.active;
+  if (!a) return;
+  const others = workspace.docs.filter((d) => d.id !== a.id && !d.large);
+  if (!others.length) return void toast(t("compare.needTwo"), "info");
+  const id = await quickPick(others.map((d) => ({ label: d.title, detail: d.path ?? "", value: d.id })), t("split.pickTab"));
+  if (id) await placeTab(id, pane ? otherSide(workspace.focusSide) : 1);
+}
+
+/** "Move to the Other Side": the active tab goes to the other side; without a split that makes one. */
+export async function moveToOtherSide(): Promise<void> {
+  const id = workspace.activeId;
+  if (id) await placeTab(id, pane ? otherSide(workspace.focusSide) : 1);
+}
+
+/**
+ * While a tab is dragged: shows the two halves of the editor area it can be dropped on, lights the one under the pointer, and says
+ * which side that is. `update` is called with the pointer's place as it moves, `end` when it is released.
+ */
+export function tabDrag(): { update(x: number, y: number): Side | null; end(): Side | null } {
+  const c = col();
+  const orientation: Orientation = pane?.orientation ?? "right";
+  const zone = (side: Side) =>
+    h("div", { class: "split-drop-zone" }, t(orientation === "below" ? (side === 0 ? "split.sideTop" : "split.sideBottom") : side === 0 ? "split.sideLeft" : "split.sideRight"));
+  const zones = [zone(0), zone(1)];
+  const overlay = h("div", { class: `split-drop${orientation === "below" ? " split-drop-below" : ""}`, "aria-hidden": "true" }, ...zones);
+  overlay.hidden = true;
+  c.append(overlay);
+  let over: Side | null = null;
+  return {
+    update(x, y) {
+      over = dropSide(x, y, c.getBoundingClientRect(), orientation);
+      overlay.hidden = over === null;
+      zones.forEach((z, i) => z.classList.toggle("on", over === i));
+      return over;
+    },
+    end() {
+      overlay.remove();
+      return over;
+    },
+  };
+}
+
+// ---- the workspace's hooks ----------------------------------------------------------------------------------------
+
+workspace.splitHost = {
+  layout: () => ({ orientation: pane?.orientation ?? "right", ratio: pane ? Math.round(pane.ratio * 10) / 10 : null }),
+  close: (keepId) => teardown(keepId),
+  async restore(meta: SplitMeta) {
+    // A tab that turned out to be large, or one that cannot be shown: the single editor stays.
+    await openSplit(meta.orientation, { second: meta.second, ratio: meta.ratio });
+    if (pane && meta.focus === 1) workspace.setFocusSide(1);
+  },
+};
 
 workspace.on((kind) => {
-  if (pane && (kind === "active" || kind === "doc" || kind === "tabs")) void rebind();
-  if (pane && kind === "settings" && workspace.active) {
-    void extensionsFor().then(() => {
-      /* options are applied when the pane is rebuilt on the next tab switch */
-    });
-  }
+  if (pane && (kind === "active" || kind === "tabs" || kind === "selection")) markFocus();
 });

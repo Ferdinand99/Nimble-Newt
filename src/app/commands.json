@@ -539,6 +539,14 @@
    "id": "view.splitTabs"
   },
   {
+   "id": "view.moveToOtherSide",
+   "accel": "CmdOrCtrl+Alt+M"
+  },
+  {
+   "id": "view.focusOtherSide",
+   "accel": "F6"
+  },
+  {
    "id": "app.extensions"
   },
   {
@@ -711,6 +719,8 @@
     "view.split",
     "view.splitBelow",
     "view.splitTabs",
+    "view.moveToOtherSide",
+    "view.focusOtherSide",
     "view.splitClose",
     "-",
     "view.zoomIn",

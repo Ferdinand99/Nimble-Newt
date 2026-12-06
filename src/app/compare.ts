@@ -10,6 +10,7 @@ import { basename, type Indent } from "../lib/logic";
 import { settings } from "../lib/settings";
 import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
+import { closeSplit } from "./split";
 import { workspace, type Doc } from "./workspace";
 import "../styles/compare.css";
 
@@ -34,10 +35,13 @@ export const nextDifference = (): void => current?.next?.();
 export const previousDifference = (): void => current?.prev?.();
 
 workspace.on((kind) => {
-  if (kind === "active" && current) closeCompare();
+  // A new active tab, or the split view opening: the comparison makes room.
+  if ((kind === "active" || kind === "split") && current) closeCompare();
 });
 
 function mount(titleText: string): { root: HTMLElement; bar: HTMLElement; body: HTMLElement; stats: HTMLElement } {
+  // The comparison takes the whole editor area, so a split view closes first (the tab of the side that has the focus stays).
+  closeSplit();
   const editorHost = document.getElementById("editor")!;
   const col = editorHost.parentElement!;
   const stats = h("span", { class: "compare-stats", "aria-live": "polite" });
@@ -71,8 +75,6 @@ interface SideBySide {
   title: string;
   a: Pane;
   b: Pane;
-  /** No diff markers, no apply buttons: two tabs next to each other. */
-  plain?: boolean;
   /** Things the user must know about the comparison, shown above it. */
   notices?: string[];
   /** Apply buttons move changes only from the left side to the right one (the left side is not a tab). */
@@ -86,9 +88,7 @@ const READ_ONLY: Extension = [EditorState.readOnly.of(true), EditorView.editable
 function sideBySide(spec: SideBySide): void {
   // One comparison at a time: a second one started while the first is still being set up replaces it, never piles up.
   closeCompare();
-  const opts = { plain: spec.plain };
   const m = mount(spec.title);
-  m.root.classList.toggle("plain", !!opts.plain);
   if (spec.notices?.length) m.root.insertBefore(noticeBox(spec.notices), m.body);
   let direction: "a-to-b" | "b-to-a" = "a-to-b";
 
@@ -111,10 +111,8 @@ function sideBySide(spec: SideBySide): void {
     a: pane(spec.a, syncA),
     b: pane(spec.b, syncB),
     parent: m.body,
-    revertControls: opts.plain || spec.noApply ? undefined : direction,
-    highlightChanges: !opts.plain,
-    gutter: !opts.plain,
-    collapseUnchanged: opts.plain ? undefined : { margin: 3, minSize: 6 },
+    revertControls: spec.noApply ? undefined : direction,
+    collapseUnchanged: { margin: 3, minSize: 6 },
     diffConfig: { scanLimit: 500, timeout: 1500 },
   });
 
@@ -132,11 +130,12 @@ function sideBySide(spec: SideBySide): void {
     view.b.focus();
   };
   m.bar.append(
-    ...(opts.plain ? [] : [button(t("compare.previous"), "arrow-up", prev), button(t("compare.next"), "arrow-down", next), ...(spec.oneWay || spec.noApply ? [] : [dirBtn])]),
-    h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: closeCompare }, t(opts.plain ? "split.closeTabs" : "compare.close")),
+    button(t("compare.previous"), "arrow-up", prev),
+    button(t("compare.next"), "arrow-down", next),
+    ...(spec.oneWay || spec.noApply ? [] : [dirBtn]),
+    h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: closeCompare }, t("compare.close")),
   );
-  if (opts.plain) m.stats.textContent = "";
-  else refreshStats();
+  refreshStats();
 
   const destroy = () => {
     syncA.flush();
@@ -149,17 +148,16 @@ function sideBySide(spec: SideBySide): void {
 }
 
 /** Compares two open tabs side by side. Edits in either pane go straight into the tab. */
-export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}): Promise<void> {
+export async function compareTabs(a: Doc, b: Doc): Promise<void> {
   closeCompare();
   if (!(await workspace.ensureLoaded(a)) || !(await workspace.ensureLoaded(b))) return;
   const ta = workspace.textOf(a);
   const tb = workspace.textOf(b);
-  if (!opts.plain && (ta.length > LARGE_CHARS || tb.length > LARGE_CHARS)) return compareLarge(a.title, b.title, ta, tb, a, b);
+  if (ta.length > LARGE_CHARS || tb.length > LARGE_CHARS) return compareLarge(a.title, b.title, ta, tb, a, b);
 
   const [la, lb] = await Promise.all([workspace.languageExtensionFor(a), workspace.languageExtensionFor(b)]);
   sideBySide({
     title: `${a.title}  ↔  ${b.title}`,
-    plain: opts.plain,
     a: { text: ta, language: la, indent: a.indent, onEdit: (text) => workspace.applyText(a, text) },
     b: { text: tb, language: lb, indent: b.indent, onEdit: (text) => workspace.applyText(b, text) },
   });
@@ -361,17 +359,6 @@ export async function compareWithTab(): Promise<void> {
   const id = await quickPick(others.map((d) => ({ label: d.title, detail: d.path ?? "", value: d.id })), t("compare.pickTab"));
   const b = others.find((d) => d.id === id);
   if (b) await compareTabs(a, b);
-}
-
-/** Shows the active tab next to another open tab (no diff markers); edits go straight into the tabs. */
-export async function showTabsSideBySide(): Promise<void> {
-  const a = workspace.active;
-  if (!a) return;
-  const others = workspace.docs.filter((d) => d !== a);
-  if (!others.length) return void toast(t("compare.needTwo"), "info");
-  const id = await quickPick(others.map((d) => ({ label: d.title, detail: d.path ?? "", value: d.id })), t("split.pickTab"));
-  const b = others.find((d) => d.id === id);
-  if (b) await compareTabs(a, b, { plain: true });
 }
 
 /** Compares the active tab with a file chosen on disk (it is opened as a tab). */

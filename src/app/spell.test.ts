@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 // Spell checking in the workspace: which tabs are checked, and what the menu and the commands do with the answers.
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { misspellings, SPELL_DEBOUNCE_MS, SPELL_SCROLL_MS } from "../editor/spellcheck";
 import type { SpellLanguage, SpellReport } from "../lib/api";
@@ -124,6 +126,28 @@ describe("spell checking in the workspace", () => {
     settings.set({ spellcheckCode: false });
     await flush(50);
     expect(words()).toEqual([]);
+  });
+
+  it("checks the tab of each side of a split, whichever side has the focus", async () => {
+    await ws.openPaths(["/n/b.txt", "/n/a.md"]);
+    await flush(SPELL_SCROLL_MS + 50);
+    const b = ws.docs.find((d) => d.title === "b.txt")!;
+    const md = ws.docs.find((d) => d.title === "a.md")!;
+    await ws.activate(b.id);
+    const second = new EditorView({ state: EditorState.create({ doc: "" }), parent: document.body, dispatchTransactions: (trs, v) => ws.dispatchSecondary(trs, v) });
+    Object.defineProperty(second, "visibleRanges", { get: () => [{ from: 0, to: second.state.doc.length }] });
+    ws.attachSecondary(second);
+    expect(await ws.fillSecondary(md.id)).toBe(true);
+    await flush(SPELL_SCROLL_MS + 50);
+    expect(misspellings(ws.primary.state).map((m) => m.word)).toEqual(["teh"]);
+    expect(misspellings(second.state).map((m) => m.word)).toEqual(["teh", "wrold"]);
+    // Each side has the plan of its own tab (Markdown skips the code in it), and the status bar follows the side that has the focus.
+    expect(spell.spellPlan(ws.docOfView(ws.primary))).toEqual({ lang: "en-US", mode: "prose", markdown: false });
+    expect(spell.spellPlan(ws.docOfView(second))).toEqual({ lang: "en-US", mode: "prose", markdown: true });
+    expect(spell.spellPlan(ws.active)).toEqual(spell.spellPlan(b));
+    ws.setFocusSide(1);
+    expect(spell.spellPlan(ws.active)).toEqual(spell.spellPlan(md));
+    second.destroy();
   });
 
   it("is switched off and on by the setting, and by the command", async () => {
