@@ -606,5 +606,22 @@
  "editorconfig.eolPart": "line endings {want} (the file has {have})",
  "editorconfig.charsetPart": "encoding {want} (the file has {have})",
  "toast.editorconfigPending": "EditorConfig asks for {what} in {name}. The file stays as it is until you convert it with the button in the status bar.",
- "toast.editorconfigConverted": "Converted to {what}. Save to write the change to the file."
+ "toast.editorconfigConverted": "Converted to {what}. Save to write the change to the file.",
+ "settings.gitMarkers": "Show Git changes",
+ "settings.gitMarkersHint": "Marks lines that were added, changed or removed since the last commit in the margin, and shows the branch in the status bar. It only reads the repository files: no program is ever started, not even Git. Off for files over 2 MB.",
+ "git.branch": "{branch}",
+ "git.detached": "{id} (detached)",
+ "git.unborn": "{branch} (no commits yet)",
+ "git.branchTitle": "Git branch",
+ "git.state.tracked": "Changes since the last commit are marked in the margin.",
+ "git.state.untracked": "This file is not in the last commit, so no changes are marked.",
+ "git.state.unsupported": "No markers: the file in the last commit is binary or a link.",
+ "git.state.tooLarge": "No markers: the file is too large (over 2 MB).",
+ "git.state.repoTooLarge": "No markers: this repository is too large.",
+ "git.mark.added": "Added line",
+ "git.mark.changed": "Changed line",
+ "git.mark.removed": "Lines removed above",
+ "git.mark.removedEnd": "Lines removed below",
+ "toast.gitTooLarge": "Git change markers are off for {name}: the file is too large (over 2 MB).",
+ "toast.gitRepoTooLarge": "Git change markers are off for {name}: the repository is too large."
 }

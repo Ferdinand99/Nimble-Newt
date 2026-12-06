@@ -60,8 +60,8 @@ export interface Doc {
   ecRestore: { eol?: Eol; encoding?: Encoding } | null;
 }
 
-/** "view": the Markdown view (edit / split / read) of the active tab changed. */
-export type ChangeKind = "tabs" | "active" | "doc" | "selection" | "settings" | "view";
+/** "view": the Markdown view (edit / split / read) of the active tab changed. "git": the Git status of a tab (branch, markers) changed. */
+export type ChangeKind = "tabs" | "active" | "doc" | "selection" | "settings" | "view" | "git";
 type Listener = (kind: ChangeKind) => void;
 
 const newId = () => (crypto.randomUUID?.() ?? `${Date.now()}${Math.random().toString(16).slice(2)}`).replace(/[^a-zA-Z0-9-]/g, "");
@@ -101,8 +101,10 @@ export class Workspace {
   /** Re-guesses the language of an untitled tab shortly after typing or pasting stops. */
   private readonly guess = debounce(() => void this.autoDetect(), 400);
 
-  on(fn: Listener): void {
+  /** Listens for changes; returns a function that stops listening. */
+  on(fn: Listener): () => void {
     this.listeners.add(fn);
+    return () => void this.listeners.delete(fn);
   }
   emit(kind: ChangeKind): void {
     for (const l of this.listeners) l(kind);
@@ -183,7 +185,8 @@ export class Workspace {
     return !st.doc.eq(doc.savedDoc);
   }
 
-  private updateState(doc: Doc, spec: TransactionSpec): void {
+  /** Applies a change to a tab's editor state, whether the tab is shown or not. */
+  updateState(doc: Doc, spec: TransactionSpec): void {
     if (doc.id === this.activeId) this.view.dispatch(spec);
     else if (doc.state) doc.state = doc.state.update(spec).state;
   }

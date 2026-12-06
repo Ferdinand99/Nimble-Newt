@@ -606,5 +606,22 @@
  "editorconfig.eolPart": "linjeskift {want} (fila har {have})",
  "editorconfig.charsetPart": "tegnsett {want} (fila har {have})",
  "toast.editorconfigPending": "EditorConfig ber om {what} i {name}. Fila blir som den er til du konverterer den med knappen i statuslinja.",
- "toast.editorconfigConverted": "Konvertert til {what}. Lagre for å skrive endringen til fila."
+ "toast.editorconfigConverted": "Konvertert til {what}. Lagre for å skrive endringen til fila.",
+ "settings.gitMarkers": "Vis Git-endringer",
+ "settings.gitMarkersHint": "Markerer linjer som er lagt til, endret eller fjernet siden siste commit i margen, og viser grenen i statuslinja. Appen leser bare filene i repoet: den starter aldri noe program, ikke engang Git. Av for filer over 2 MB.",
+ "git.branch": "{branch}",
+ "git.detached": "{id} (frakoblet)",
+ "git.unborn": "{branch} (ingen commit ennå)",
+ "git.branchTitle": "Git-gren",
+ "git.state.tracked": "Endringer siden siste commit er markert i margen.",
+ "git.state.untracked": "Fila er ikke med i siste commit, så ingen endringer er markert.",
+ "git.state.unsupported": "Ingen markering: fila i siste commit er binær eller en lenke.",
+ "git.state.tooLarge": "Ingen markering: fila er for stor (over 2 MB).",
+ "git.state.repoTooLarge": "Ingen markering: repoet er for stort.",
+ "git.mark.added": "Ny linje",
+ "git.mark.changed": "Endret linje",
+ "git.mark.removed": "Linjer fjernet over",
+ "git.mark.removedEnd": "Linjer fjernet under",
+ "toast.gitTooLarge": "Git-markering er av for {name}: fila er for stor (over 2 MB).",
+ "toast.gitRepoTooLarge": "Git-markering er av for {name}: repoet er for stort."
 }

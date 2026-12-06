@@ -141,6 +141,29 @@ export interface InstalledExtension {
   builtin: boolean;
 }
 
+/** What is known about a file and its Git repository (see `crates/core/src/git.rs`). */
+export type GitFileState = "noRepo" | "untrusted" | "broken" | "tracked" | "untracked" | "unsupported" | "tooLarge" | "repoTooLarge";
+export interface GitStatus {
+  state: GitFileState;
+  /** The branch `HEAD` points to; when detached, the first characters of the commit. */
+  branch: string | null;
+  detached: boolean;
+  /** The branch has no commit yet. */
+  unborn: boolean;
+}
+export type GitMarkKind = "added" | "changed" | "removed" | "removedEnd";
+/** A run of marked lines; `line` is 1-based, `len` is 1 for the two removal kinds. */
+export interface GitMark {
+  kind: GitMarkKind;
+  line: number;
+  len: number;
+}
+export interface GitMarks {
+  state: GitFileState;
+  marks: GitMark[];
+  timedOut: boolean;
+}
+
 export interface Hunk {
   kind: "added" | "removed" | "changed";
   aStart: number;
@@ -253,6 +276,11 @@ export const api = {
   openFile: (path: string, defaultEol: Eol, editorconfig = false) => invoke<OpenedFile>("open_file", { path, defaultEol, editorconfig }),
   /** What the `.editorconfig` files say about a file right now (read only; problems come back as warnings). */
   editorconfigFor: (path: string) => invoke<EditorConfigInfo>("editorconfig_for", { path }),
+  /** The branch and the `HEAD` version of a file; read only, never starts a program. `encoding` is the file's encoding on disk. */
+  gitRefresh: (path: string, encoding: Encoding) => invoke<GitStatus>("git_refresh", { path, encoding }),
+  /** The markers for the text in the editor against what `gitRefresh` found. */
+  gitMarks: (path: string, text: string) => invoke<GitMarks>("git_marks", { path, text }),
+  gitForget: (path: string) => invoke<void>("git_forget", { path }),
   openFileAs: (path: string, encoding: Encoding, defaultEol: Eol) => invoke<OpenedFile>("open_file_as", { path, encoding, defaultEol }),
   saveFile: (path: string, text: string, encoding: Encoding, eol: Eol, expectedMtimeMs: number | null, allowLossy = false) => invoke<WriteResult>("save_file", { path, text, encoding, eol, expectedMtimeMs, allowLossy }),
   fileMtimes: (paths: string[]) => invoke<(number | null)[]>("file_mtimes", { paths }),

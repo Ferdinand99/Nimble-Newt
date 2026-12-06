@@ -8,6 +8,7 @@ import type { LanguageDef } from "../lib/languages";
 import { addCursorAbove, addCursorBelow, columnSelect } from "./commands";
 import { bookmarkExtension } from "./bookmarks";
 import { createFindPanel } from "./findpanel";
+import { gitFieldExtension, gitStripExtension } from "./gitGutter";
 import { highlightExtension } from "./highlights";
 import { recordable, recordingExtension, registerMacroCommand } from "./macroRecorder";
 import { highlighting } from "./theme";
@@ -28,6 +29,8 @@ export const compartments = {
   indent: new Compartment(),
   minimap: new Compartment(),
   completion: new Compartment(),
+  /** The strip for Git change markers; there only while the tab's file has a version in the last commit. */
+  git: new Compartment(),
   /** Read-only while a Markdown tab shows only its rendered view (the editor is hidden then). */
   readOnly: new Compartment(),
 };
@@ -97,6 +100,7 @@ const base: Extension = [
   keymap.of(recordable([...closeBracketsKeymap, ...defaultKeymap, ...foldKeymap])),
   recordingExtension,
   bookmarkExtension,
+  gitFieldExtension,
   highlightExtension,
   EditorView.updateListener.of((u) => updateHandler(u)),
   EditorView.contentAttributes.of({ "aria-label": "Editor", spellcheck: "false", autocorrect: "off", autocapitalize: "off" }),
@@ -119,8 +123,14 @@ export function dynamicExtensions(o: ViewOptions, lang: Extension = []): Extensi
     compartments.indent.of(indentExtension(o.indent)),
     compartments.completion.of(o.completion && completionExtension ? completionExtension : []),
     compartments.minimap.of(o.minimap && minimapExtension ? minimapExtension : []),
+    compartments.git.of([]),
     compartments.readOnly.of([]),
   ];
+}
+
+/** Shows or hides the strip for Git change markers. */
+export function gitStripEffect(on: boolean) {
+  return compartments.git.reconfigure(on ? gitStripExtension : []);
 }
 
 /** Makes an editor read-only (not editable, no commands that change the text) or editable again. */
