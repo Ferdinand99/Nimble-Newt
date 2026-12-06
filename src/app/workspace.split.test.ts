@@ -12,6 +12,8 @@ const saved: { path: string; text: string }[] = [];
 let disk: Record<string, { text: string; mtimeMs: number }> = {};
 let largePaths = new Set<string>();
 let sheetChoice = "discard";
+/** While set, reading a file waits for it: a tab that is still being read. */
+let gate: Promise<void> | null = null;
 
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => ({ setTitle: async () => {} }) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
@@ -31,6 +33,7 @@ vi.mock("../lib/api", async (importOriginal) => {
       fileMeta: vi.fn(async (path: string) => ({ size: 10, large: largePaths.has(path) })),
       fileMtimes: vi.fn(async (paths: string[]) => paths.map((p) => disk[p]?.mtimeMs ?? null)),
       openFile: vi.fn(async (path: string) => {
+        if (gate) await gate;
         const f = disk[path];
         if (!f) throw new Error("not found");
         return { path, text: f.text, encoding: "UTF-8", eol: "LF", lossy: false, mtimeMs: f.mtimeMs, size: f.text.length };
@@ -84,6 +87,7 @@ describe("two different tabs side by side", () => {
     disk = {};
     largePaths = new Set();
     sheetChoice = "discard";
+    gate = null;
     sessionSave.mockClear();
     if (workspace.primary) split.closeSplit();
     const col = document.createElement("div");
@@ -464,6 +468,32 @@ describe("two different tabs side by side", () => {
       expect(workspace.split).toBe(false);
     });
 
+    it("Split View on a large file says why nothing happens", async () => {
+      largePaths.add("/p/big.log");
+      disk["/p/big.log"] = { text: "x", mtimeMs: 1 };
+      await workspace.openPaths(["/p/big.log"]);
+      expect(await split.openSplit("right")).toBe(false);
+      expect(workspace.split).toBe(false);
+      expect(toasts.join()).toContain("large file");
+    });
+
+    it("a tab that cannot be shown says so without talking about large files", async () => {
+      await openTwo();
+      const gone = addTab("g.txt", "g");
+      workspace.docs = workspace.docs.filter((d) => d.id !== gone);
+      await split.placeTab(gone, 1);
+      expect(toasts).toEqual([]);
+    });
+
+    it("the divider says what it controls and where it is", async () => {
+      await openTwo();
+      const handle = document.querySelector(".split-handle")!;
+      expect(handle.getAttribute("aria-controls")).toBe("editor");
+      expect(handle.getAttribute("aria-valuetext")).toBe("Left side 50 %");
+      await split.openSplit("below");
+      expect(handle.getAttribute("aria-valuetext")).toBe("Top side 50 %");
+    });
+
     it("a Markdown tab that was in the reading view is shown as the editor on a side", async () => {
       const a = addTab("a.txt", "alpha");
       const md = addTab("m.md", "# hi");
@@ -472,6 +502,214 @@ describe("two different tabs side by side", () => {
       await split.openSplit("right", { second: md });
       expect(workspace.docs.find((d) => d.id === md)!.mdView).toBe("edit");
       expect(workspace.sideDoc[1]).toBe(md);
+    });
+  });
+
+  describe("one tab on both sides: the copy never runs the real editor's filters again", () => {
+    const misIndented = "function f() {\n    if (x) {\n  }\n}\n";
+    async function jsCopy(): Promise<void> {
+      const d = workspace.newDoc(misIndented, false);
+      await workspace.activate(d.id);
+      await workspace.setLanguage(d, "javascript");
+      await split.openSplit("right");
+      expect(workspace.mirror).toBe(true);
+      // The first side's cursor sits after a closing brace that is not indented the way the language expects (line 3).
+      workspace.primary.dispatch({ selection: { anchor: 31 } });
+    }
+    const equal = () => expect(workspace.secondary!.state.doc.toString()).toBe(workspace.primary.state.doc.toString());
+
+    it.each(["input.type", "input.complete"])("typing in the copy (%s) keeps both texts equal, and every key is kept", async (userEvent) => {
+      await jsCopy();
+      for (const [i, ch] of ["x", "y", "z"].entries()) {
+        workspace.secondary!.dispatch({ changes: { from: i, insert: ch }, userEvent });
+        equal();
+      }
+      expect(workspace.primary.state.doc.toString().startsWith("xyz")).toBe(true);
+    });
+
+    it("typing in the real editor and in the copy, one after the other, keeps both texts equal", async () => {
+      await jsCopy();
+      for (let i = 0; i < 4; i++) {
+        type(workspace.primary, 0, "a");
+        equal();
+        type(workspace.secondary!, 0, "b");
+        equal();
+      }
+      expect(workspace.primary.state.doc.toString().startsWith("babababa")).toBe(true);
+    });
+
+    it("if the two texts ever differ, the copy is made equal to the real editor again instead of the change being passed on", async () => {
+      const a = workspace.newDoc("alpha", false);
+      await workspace.activate(a.id);
+      await split.openSplit("right");
+      const copy = workspace.secondary!;
+      copy.setState(copy.state.update({ changes: { from: 0, insert: "zzz" } }).state);
+      expect(() => type(copy, 0, "k")).not.toThrow();
+      await Promise.resolve();
+      expect(copy.state.doc.toString()).toBe("alpha");
+      expect(workspace.primary.state.doc.toString()).toBe("alpha");
+      // And it works again.
+      type(copy, 5, "!");
+      expect(workspace.primary.state.doc.toString()).toBe("alpha!");
+    });
+
+    it("the copy has no undo history of its own: a native undo in it goes to the one history", async () => {
+      const d = workspace.newDoc("alpha", false);
+      await workspace.activate(d.id);
+      await split.openSplit("right");
+      type(workspace.primary, 0, "P");
+      type(workspace.secondary!, 6, "S");
+      workspace.secondary!.contentDOM.dispatchEvent(new InputEvent("beforeinput", { inputType: "historyUndo", bubbles: true, cancelable: true }));
+      const afterNative = workspace.primary.state.doc.toString();
+      undo(workspace.view);
+      expect([afterNative, workspace.primary.state.doc.toString()]).toEqual(["Palpha", "alpha"]);
+      expect(workspace.secondary!.state.doc.toString()).toBe("alpha");
+    });
+
+    it("Undo with the focus on the copy brings the change into view there", async () => {
+      const d = workspace.newDoc("alpha\nbravo\ncharlie", false);
+      await workspace.activate(d.id);
+      await split.openSplit("right");
+      workspace.primary.dispatch({ selection: { anchor: 0 } });
+      type(workspace.primary, 12, "X");
+      workspace.setFocusSide(1);
+      workspace.secondary!.dispatch({ selection: { anchor: 0 } });
+      workspace.runHistory(undo);
+      expect(workspace.primary.state.doc.toString()).toBe("alpha\nbravo\ncharlie");
+      expect(workspace.secondary!.state.selection.main.head).toBe(workspace.primary.state.selection.main.head);
+    });
+  });
+
+  describe("putting tabs on the sides while the same tab is on both", () => {
+    const names = (ids: (string | null)[]) => ids.map((id) => workspace.docs.find((d) => d.id === id)?.title ?? null);
+
+    it("a tab dropped on the right half is shown there (the shared tab stays on the left)", async () => {
+      const a = addTab("a.txt", "alpha");
+      addTab("b.txt", "bravo");
+      const c = addTab("c.txt", "charlie");
+      await workspace.activate(a);
+      await split.openSplit("right");
+      await split.placeTab(c, 1);
+      expect({ sideDoc: [...workspace.sideDoc], mirror: workspace.mirror, toasts: [...toasts] }).toEqual({ sideDoc: [a, c], mirror: false, toasts: [] });
+      expect(workspace.focusSide).toBe(1);
+    });
+
+    it("the same when another tab comes first in the strip", async () => {
+      addTab("b.txt", "bravo");
+      const a = addTab("a.txt", "alpha");
+      const c = addTab("c.txt", "charlie");
+      await workspace.activate(a);
+      await split.openSplit("right");
+      await split.placeTab(c, 1);
+      expect(names(workspace.sideDoc)).toEqual(names([a, c]));
+    });
+
+    it("a tab dropped on the left half takes the first side, and the shared tab stays on the right with its text and history", async () => {
+      const a = addTab("a.txt", "alpha");
+      const c = addTab("c.txt", "charlie");
+      await workspace.activate(a);
+      await split.openSplit("right");
+      type(workspace.secondary!, 5, "1");
+      await split.placeTab(c, 0);
+      expect(workspace.sideDoc).toEqual([c, a]);
+      expect(workspace.secondary!.state.doc.toString()).toBe("alpha1");
+      workspace.setFocusSide(1);
+      undo(workspace.view);
+      expect(workspace.secondary!.state.doc.toString()).toBe("alpha");
+    });
+
+    it("moving the shared tab when it is the only tab makes a new empty tab for the other side, and says nothing about large files", async () => {
+      const d = addTab("only.txt", "only");
+      await workspace.activate(d);
+      await split.openSplit("right");
+      await split.moveToOtherSide();
+      expect(toasts).toEqual([]);
+      expect(workspace.docs).toHaveLength(2);
+      expect(workspace.mirror).toBe(false);
+      expect(workspace.sideDoc.includes(d)).toBe(true);
+    });
+  });
+
+  describe("an editor never has text typed into it that belongs to no tab", () => {
+    async function restored(): Promise<void> {
+      disk["/p/c.txt"] = { text: "charlie", mtimeMs: 1 };
+      await workspace.restore([tab("a", "alpha"), tab("b", "bravo"), tab("c", "", { path: "/p/c.txt", title: "c.txt", buffer: null, dirty: false, savedMtimeMs: 1 })], "a");
+    }
+    const tick = async (n = 20) => {
+      for (let i = 0; i < n; i++) await Promise.resolve();
+    };
+    const allText = () => workspace.docs.map((d) => workspace.textOf(d)).join("|");
+
+    it("a side whose tab was closed is an empty read-only editor until the next tab is read", async () => {
+      await restored();
+      await split.openSplit("right", { second: "b" });
+      let release!: () => void;
+      gate = new Promise<void>((r) => (release = r));
+      await workspace.close("b");
+      await tick();
+      expect(workspace.sideDoc).toEqual(["a", null]);
+      const typing = workspace.secondary!.state.doc.length;
+      workspace.secondary!.dispatch({ changes: { from: 0, insert: "TYPED " } });
+      expect(workspace.secondary!.state.readOnly).toBe(true);
+      expect(workspace.secondary!.state.doc.length).toBe(typing);
+      expect(workspace.secondary!.state.doc.toString()).toBe("");
+      release();
+      gate = null;
+      await vi.waitFor(() => expect(workspace.sideDoc).toEqual(["a", "c"]));
+      expect(workspace.secondary!.state.doc.toString()).toBe("charlie");
+      expect(allText()).not.toContain("TYPED");
+    });
+
+    it("Move to the Other Side while that tab is being read waits for it, then trades the two tabs; no editor is left without a tab", async () => {
+      await restored();
+      await split.openSplit("right", { second: "b" });
+      let release!: () => void;
+      gate = new Promise<void>((r) => (release = r));
+      await workspace.close("b");
+      await tick();
+      const moving = split.moveToOtherSide();
+      release();
+      gate = null;
+      await moving;
+      expect(workspace.sideDoc).toEqual(["c", "a"]);
+      expect(workspace.primary.state.doc.toString()).toBe("charlie");
+      expect(workspace.secondary!.state.doc.toString()).toBe("alpha");
+      type(workspace.primary, 0, "TYPED ");
+      expect(allText()).toContain("TYPED charlie");
+    });
+
+    it("another tab chosen for that side while the first is being read wins", async () => {
+      await restored();
+      await split.openSplit("right", { second: "b" });
+      let release!: () => void;
+      gate = new Promise<void>((r) => (release = r));
+      await workspace.close("b");
+      await tick();
+      workspace.setFocusSide(1);
+      const d = addTab("d.txt", "delta");
+      await workspace.activate(d);
+      expect(workspace.sideDoc).toEqual(["a", d]);
+      release();
+      gate = null;
+      await tick(50);
+      await new Promise((r) => setTimeout(r, 10));
+      expect(workspace.sideDoc).toEqual(["a", d]);
+      expect(workspace.secondary!.state.doc.toString()).toBe("delta");
+    });
+
+    it("a second editor that is still waiting for its tab cannot be typed in, and the tab arrives intact", async () => {
+      await restored();
+      let release!: () => void;
+      gate = new Promise<void>((r) => (release = r));
+      const opening = split.openSplit("right", { second: "c" });
+      await tick();
+      workspace.secondary!.dispatch({ changes: { from: 0, insert: "TYPED " } });
+      expect(workspace.secondary!.state.doc.toString()).toBe("");
+      release();
+      gate = null;
+      await opening;
+      expect(workspace.secondary!.state.doc.toString()).toBe("charlie");
+      expect(allText()).not.toContain("TYPED");
     });
   });
 
@@ -562,6 +800,16 @@ describe("two different tabs side by side", () => {
       await workspace.restore(meta.tabs.map((t) => tab(t.id, "alpha", { ...t })), meta.active, { orientation: "right", first: a, second: "gone", focus: 1 });
       expect(workspace.split).toBe(false);
       expect(workspace.activeId).toBe(a);
+    });
+
+    it("when the second tab (the one that had the focus) cannot be shown, the tab that had the focus is the one shown", async () => {
+      disk["/p/a.txt"] = { text: "alpha", mtimeMs: 1 };
+      disk["/p/big.log"] = { text: "x", mtimeMs: 1 };
+      largePaths.add("/p/big.log");
+      const rest = [tab("a", "", { path: "/p/a.txt", buffer: null, dirty: false, title: "a.txt" }), tab("big", "", { path: "/p/big.log", buffer: null, dirty: false, title: "big.log" })];
+      await workspace.restore(rest, "big", { orientation: "right", first: "a", second: "big", focus: 1, ratio: 50 });
+      expect(workspace.split).toBe(false);
+      expect(workspace.activeId).toBe("big");
     });
 
     it("opens as one editor when the second tab turns out to be a large file", async () => {

@@ -6,14 +6,13 @@
 // tab, close the split, resize), that the side that has the focus drives the status bar, that one tab on both sides is one text, that
 // Save All writes the text of both sides, and that a restart brings back both sides with the text that was not saved.
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Page } from "@playwright/test";
-import { build } from "vite";
+import { appDist } from "./appBuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const APP_CSP = (JSON.parse(readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8")) as { app: { security: { csp: string } } }).app.security.csp;
@@ -90,8 +89,8 @@ const test = base.extend<{ app: { url: string } }, { built: { dir: string; serve
   built: [
     // eslint-disable-next-line no-empty-pattern
     async ({}, use) => {
-      const dir = mkdtempSync(join(tmpdir(), "nn-split-e2e-"));
-      await build({ root, configFile: join(root, "vite.config.ts"), logLevel: "error", build: { outDir: dir, emptyOutDir: true } });
+      // Built once for all specs (globalSetup.ts).
+      const dir = appDist();
       const server = createServer((req, res) => {
         const path = normalize(decodeURIComponent((req.url ?? "/").split("?")[0])).replace(/^(\.\.[/\\])+/, "");
         const file = join(dir, path === "/" || path === "\\" ? "index.html" : path);
@@ -105,7 +104,6 @@ const test = base.extend<{ app: { url: string } }, { built: { dir: string; serve
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
       await use({ dir, server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
       await new Promise<void>((r) => server.close(() => r()));
-      rmSync(dir, { recursive: true, force: true });
     },
     { scope: "worker", timeout: 240_000 },
   ],
@@ -196,9 +194,8 @@ test("the drop zones show while a tab is dragged over the editor area, and dropp
 
 test("the keyboard: Move to the Other Side, Focus the Other Side, Close Split View", async ({ page, app }) => {
   void app;
-  const m = await mod(page);
   await first(page).click();
-  await page.keyboard.press(`${m}+Alt+m`);
+  await page.keyboard.press("Shift+F6");
   // The tab moved to the right; the next tab (b.js) took its place on the left.
   await expect(second(page)).toContainText("alpha one");
   await expect(first(page)).toContainText("const b = 1;");
@@ -206,12 +203,13 @@ test("the keyboard: Move to the Other Side, Focus the Other Side, Close Split Vi
   await expect(lang(page)).toHaveText("Plain Text");
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest(".split-pane"))).toBe(true);
 
+  const pressedAt = await page.evaluate(() => performance.now());
   await page.keyboard.press("F6");
   await expect(lang(page)).toHaveText("JavaScript");
   await expect(page.locator("#editor.side-focused")).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => !!document.activeElement?.closest("#editor"))).toBe(true);
-  // The app ignores the same command twice within 80 ms (a key that is held down), so let the first press settle.
-  await page.waitForTimeout(150);
+  // The app ignores the same command twice within 80 ms (a key that is held down): wait until that time has passed.
+  await page.waitForFunction((t) => performance.now() - t > 120, pressedAt);
   await page.keyboard.press("F6");
   await expect(lang(page)).toHaveText("Plain Text");
 
@@ -220,6 +218,29 @@ test("the keyboard: Move to the Other Side, Focus the Other Side, Close Split Vi
   // The tab that had the focus stays; the other one is still open.
   await expect(first(page)).toContainText("alpha one");
   await expect(page.locator(".tab")).toHaveCount(3);
+});
+
+test("a click that drifts a little downwards is still a click: the tab is shown and no split opens", async ({ page, app }) => {
+  void app;
+  const tab = (await tabOf(page, "c.txt").boundingBox())!;
+  await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(tab.x + tab.width / 2 + 1, tab.y + tab.height / 2 + 8, { steps: 3 });
+  await expect(page.locator(".split-drop-zone")).toHaveCount(0);
+  await page.mouse.up();
+  await expect(tabOf(page, "c.txt")).toHaveAttribute("aria-selected", "true");
+  await expect(first(page)).toContainText("charlie");
+  await expect(page.locator(".split-pane")).toHaveCount(0);
+});
+
+test("with one tab on both sides, a tab dragged to the right half is shown there", async ({ page, app }) => {
+  void app;
+  await runFromPalette(page, "Split View: Side by Side");
+  await expect(second(page)).toContainText("alpha one");
+  await dragToRight(page, "c.txt");
+  await expect(second(page)).toContainText("charlie");
+  await expect(first(page)).toContainText("alpha one");
+  await expect(page.locator(".toast")).toHaveCount(0);
 });
 
 test("the divider is reachable by keyboard and moves with the arrow keys", async ({ page, app }) => {

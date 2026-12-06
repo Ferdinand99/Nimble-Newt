@@ -49,6 +49,26 @@ describe("matchesAccel", () => {
   });
 });
 
+describe("split view shortcuts", () => {
+  it("are F6 (focus the other side) and Shift+F6 (move to the other side), no Ctrl+Alt+letter", () => {
+    const focus = COMMAND_DEFS.find((c) => c.id === "view.focusOtherSide")!;
+    const move = COMMAND_DEFS.find((c) => c.id === "view.moveToOtherSide")!;
+    expect([focus.accel, move.accel]).toEqual(["F6", "Shift+F6"]);
+    expect(matchesAccel(ev({ key: "F6", code: "F6" }), "F6", false)).toBe(true);
+    expect(matchesAccel(ev({ key: "F6", code: "F6", shiftKey: true }), "F6", false)).toBe(false);
+    expect(matchesAccel(ev({ key: "F6", code: "F6", shiftKey: true }), "Shift+F6", false)).toBe(true);
+    expect(COMMAND_DEFS.filter((c) => /^(CmdOrCtrl|Ctrl)+Alt+[A-Z]$/i.test(c.accel ?? "") && ["view.focusOtherSide", "view.moveToOtherSide"].includes(c.id))).toEqual([]);
+  });
+
+  it("a Ctrl+Alt shortcut does nothing while AltGr is held (Windows reports AltGr as Ctrl+Alt and the key types a character)", () => {
+    const press = { key: "r", code: "KeyR", ctrlKey: true, altKey: true };
+    expect(matchesAccel(ev({ ...press, getModifierState: () => false }), "CmdOrCtrl+Alt+R", false)).toBe(true);
+    expect(matchesAccel(ev({ ...press, getModifierState: (k: string) => k === "AltGraph" }), "CmdOrCtrl+Alt+R", false)).toBe(false);
+    // Shortcuts without Alt are not affected.
+    expect(matchesAccel(ev({ key: "s", code: "KeyS", ctrlKey: true, getModifierState: (k: string) => k === "AltGraph" }), "CmdOrCtrl+S", false)).toBe(true);
+  });
+});
+
 describe("Markdown view shortcuts", () => {
   const chordDefs = COMMAND_DEFS.filter((c) => c.chord);
   const always = () => true;

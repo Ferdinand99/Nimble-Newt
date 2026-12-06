@@ -7,6 +7,8 @@ import { showMenu } from "./menu";
 import { toast } from "./toast";
 
 const DRAG_THRESHOLD = 5;
+/** How far below the tab strip the pointer must be before the halves of the editor area light up: a click that drifts a little never opens a split. */
+const DROP_MARGIN = 24;
 
 export function initTabbar(): void {
   const host = document.getElementById("tabs")!;
@@ -34,12 +36,12 @@ export function initTabbar(): void {
       id: `tab-${d.id}`,
       tabIndex: selected ? 0 : -1,
       "aria-selected": String(selected),
-      "aria-description": onOtherSide ? t("split.otherSideTab") : null,
       title: d.path ?? d.title,
       dataset: { id: d.id },
     },
       h("span", { class: `tab-title${d.path ? "" : " untitled"}` }, name),
       dirty ? h("span", { class: "tab-dirty", "aria-label": t("tab.modified") }) : null,
+      onOtherSide ? h("span", { class: "sr-only" }, t("split.otherSideTab")) : null,
       h("button", { class: "tab-close", type: "button", tabIndex: -1, "aria-label": t("tab.close"), onclick: (e: Event) => { e.stopPropagation(); void workspace.close(d.id); } }, icon("x")),
     );
     el.addEventListener("pointerdown", (e) => onPointerDown(e, el, d));
@@ -78,7 +80,6 @@ export function initTabbar(): void {
   const onPointerDown = (e: PointerEvent, el: HTMLElement, d: Doc) => {
     if (e.button !== 0 || (e.target as HTMLElement).closest(".tab-close")) return;
     const startX = e.clientX;
-    const startY = e.clientY;
     const tabs = [...host.children] as HTMLElement[];
     const from = tabs.indexOf(el);
     const rects = tabs.map((t) => t.getBoundingClientRect());
@@ -87,19 +88,21 @@ export function initTabbar(): void {
     // Dragged down out of the strip, a tab can be dropped on the left or right half of the editor area (see app/split.ts).
     let drop: ReturnType<typeof tabDrag> | null = null;
     const stripBottom = (host.parentElement ?? host).getBoundingClientRect().bottom;
+    // The tab gets the pointer from the start, so a drag straight down out of the strip is seen too.
+    el.setPointerCapture(e.pointerId);
 
     const move = (ev: PointerEvent) => {
       const dx = ev.clientX - startX;
       if (!dragging) {
-        if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(ev.clientY - startY) < DRAG_THRESHOLD) return;
+        if (Math.abs(dx) < DRAG_THRESHOLD && ev.clientY < stripBottom + DROP_MARGIN) return;
         dragging = true;
         el.classList.add("dragging");
-        el.setPointerCapture(e.pointerId);
         tabs.forEach((t) => t !== el && t.classList.add("shifting"));
       }
       el.style.transform = `translateX(${dx}px)`;
-      drop ??= tabDrag();
-      drop.update(ev.clientY > stripBottom ? ev.clientX : -1, ev.clientY);
+      const inArea = ev.clientY > stripBottom + DROP_MARGIN;
+      if (inArea) drop ??= tabDrag();
+      drop?.update(inArea ? ev.clientX : -1, ev.clientY);
       const others = rects.filter((_, i) => i !== from).map((r) => r.left + r.width / 2);
       const x = rects[from].left + rects[from].width / 2 + dx;
       target = dropIndex(others, x);
@@ -110,10 +113,12 @@ export function initTabbar(): void {
         t.style.transform = idx >= target && i < from ? `translateX(${w}px)` : idx < target && i > from ? `translateX(${-w}px)` : "";
       });
     };
-    const up = () => {
+    const up = (ev: PointerEvent) => {
       el.removeEventListener("pointermove", move);
       el.removeEventListener("pointerup", up);
       el.removeEventListener("pointercancel", up);
+      // A cancelled gesture drops nothing.
+      const cancelled = ev.type === "pointercancel";
       const side = drop?.end() ?? null;
       if (!dragging) {
         if (d.id !== workspace.activeId) void workspace.activate(d.id);
@@ -123,16 +128,18 @@ export function initTabbar(): void {
           t.style.transform = "";
           t.classList.remove("shifting");
         });
-        if (side !== null) {
+        if (side !== null && !cancelled) {
           // Dropped on a half of the editor area: the tab goes there, and keeps its place in the strip.
           render();
           void placeTab(d.id, side);
-        } else if (target !== from) {
+        } else if (target !== from && !cancelled) {
           workspace.moveTab(from, target);
           workspace.focus();
         } else {
+          // Not moved anywhere: it was a click.
           render();
-          workspace.focus();
+          if (!cancelled && d.id !== workspace.activeId) void workspace.activate(d.id).then(() => workspace.focus());
+          else workspace.focus();
         }
       }
     };

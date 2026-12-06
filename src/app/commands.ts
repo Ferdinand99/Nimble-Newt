@@ -32,7 +32,7 @@ import { LANGUAGES } from "../lib/languages";
 
 const view = (): EditorView => workspace.focusedView();
 const history = (cmd: (v: EditorView) => boolean) => (): boolean => {
-  const ok = cmd(workspace.view);
+  const ok = workspace.runHistory(cmd);
   workspace.focus();
   return ok;
 };

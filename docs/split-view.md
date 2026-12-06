@@ -9,7 +9,7 @@ The side that has the keyboard focus is "the active tab": the status bar (positi
 ## Putting a tab on a side
 
 - **Drag** a tab out of the strip over the editor area: the left and right halves (top and bottom when the split is stacked) light up, and the tab goes to the one it is dropped on. Without a split this opens one; the tab that was shown goes to the other side.
-- **Move to the Other Side** (`Ctrl/Cmd+Alt+M`, the tab's context menu, the palette) sends the active tab to the other side. The two tabs trade places. Without a split it opens one, with the next tab (or a new empty one, if it is the only tab) on the side that is left.
+- **Move to the Other Side** (`Shift+F6`, the tab's context menu, the palette) sends the active tab to the other side. The two tabs trade places. Without a split it opens one, with the next tab (or a new empty one, if it is the only tab) on the side that is left.
 - **Show Two Tabs Side by Side…** picks a tab to show next to the active one.
 - **Split View: Side by Side** and **Top and Bottom** open the split with a second view of the active tab (see below). Choosing the same one again closes it; choosing the other changes the layout.
 - A tab from the strip goes into the side that has the focus. A tab the other side already shows is not shown twice: the focus goes to that side. Next Tab and Previous Tab skip the tab on the other side. A tab on the other side is marked in the strip.
@@ -17,9 +17,13 @@ The side that has the keyboard focus is "the active tab": the status bar (positi
 
 The divider can be dragged, or focused (it comes between the two editors in the focus order) and moved with the arrow keys, Home and End; Enter puts it back in the middle.
 
+## Shortcuts
+
+**Focus the Other Side** is `F6` and **Move to the Other Side** is `Shift+F6` (F6 is the usual key for going to the next pane). `Ctrl+Alt+<letter>` was avoided on purpose: on Windows and Linux AltGr counts as Ctrl+Alt and types a character on many keyboards (µ on a Nordic one), and `⌘⌥M` is a macOS system shortcut. Shortcuts that use Ctrl+Alt do nothing while AltGr is held. Close Split View has no shortcut (palette), because a Ctrl+K chord would take Ctrl+K away from every tab.
+
 ## One tab on both sides
 
-When both sides show the same tab, the second editor is a copy. What is typed in either goes into one text: edits appear on both sides at once, the tab is dirty once, saving writes that one text, and Undo and Redo act on one history whichever side has the focus. Each side keeps its own cursor and scroll position. When one side then shows another tab, the other side keeps the tab with its text and undo history.
+When both sides show the same tab, the second editor is a copy. The copy has no undo history of its own, and a change is passed on exactly as the editor that made it produced it (no input rule runs twice). What is typed in either goes into one text: edits appear on both sides at once, the tab is dirty once, saving writes that one text, and Undo and Redo act on one history whichever side has the focus. Each side keeps its own cursor and scroll position. When one side then shows another tab, the other side keeps the tab with its text and undo history.
 
 ## Nothing is lost
 

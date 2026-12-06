@@ -1,4 +1,3 @@
-import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
@@ -38,6 +37,7 @@ function applyLayout(): void {
   c.style.setProperty("--split", `${pane.ratio}%`);
   pane.handle.setAttribute("aria-orientation", below ? "horizontal" : "vertical");
   pane.handle.setAttribute("aria-valuenow", String(Math.round(pane.ratio)));
+  pane.handle.setAttribute("aria-valuetext", `${t(below ? "split.sideTop" : "split.sideLeft")} ${Math.round(pane.ratio)} %`);
   document.getElementById("editor")!.setAttribute("aria-label", t(below ? "split.sideTop" : "split.sideLeft"));
   pane.wrap.setAttribute("aria-label", t(below ? "split.sideBottom" : "split.sideRight"));
 }
@@ -60,9 +60,16 @@ function setRatio(r: number): void {
  * Opens the split with a second editor. `second` is the tab for it: left out (or the first side's tab) for a copy of the first side's tab.
  * With a split already open it only changes how it is laid out. `false` when the tab cannot be shown there.
  */
-export async function openSplit(orientation: Orientation = "right", opts: { second?: string | null; ratio?: number | null } = {}): Promise<boolean> {
+export async function openSplit(orientation: Orientation = "right", opts: { second?: string | null; ratio?: number | null; quiet?: boolean } = {}): Promise<boolean> {
   const first = workspace.active;
-  if (!first || first.large) return false;
+  if (!first) return false;
+  if (first.large) {
+    toast(t("split.largeNotShown"), "info");
+    return false;
+  }
+  // Two editors and the Markdown reading views share the space: a Markdown tab in its Split or Read view goes back to the editor first,
+  // before the split exists (the Markdown view would close it again).
+  if (first.mdView !== "edit") workspace.setMdView(first, "edit");
   if (pane) {
     pane.orientation = orientation;
     applyLayout();
@@ -72,9 +79,9 @@ export async function openSplit(orientation: Orientation = "right", opts: { seco
   // The comparison view and the editors share the space: one at a time (the comparison closes when it hears of this).
   workspace.emit("split");
   const wrap = h("div", { class: "split-pane", role: "group" });
-  const handle = h("div", { class: "split-handle", role: "separator", tabIndex: 0, "aria-label": t("split.resize"), "aria-valuemin": "15", "aria-valuemax": "85" });
+  const handle = h("div", { class: "split-handle", role: "separator", tabIndex: 0, "aria-label": t("split.resize"), "aria-controls": "editor", "aria-valuemin": "15", "aria-valuemax": "85" });
   const view = new EditorView({
-    state: EditorState.create({ doc: "" }),
+    state: workspace.placeholderState(),
     parent: wrap,
     // What is typed in the copy of a tab is applied to the real editor first, so history, dirty state and the session see it.
     dispatchTransactions: (trs, v) => workspace.dispatchSecondary(trs, v),
@@ -89,6 +96,7 @@ export async function openSplit(orientation: Orientation = "right", opts: { seco
   workspace.attachSecondary(view);
   if (!(await workspace.fillSecondary(opts.second ?? null))) {
     teardown(workspace.activeId);
+    if (!opts.quiet) toast(t("split.cannotShow"), "info");
     return false;
   }
   markFocus();
@@ -168,7 +176,11 @@ export function focusOtherSide(): void {
 export async function placeTab(id: string, side: Side): Promise<void> {
   const doc = workspace.docs.find((d) => d.id === id);
   if (!doc) return;
-  if (!(await workspace.ensureLoaded(doc)) || doc.large) {
+  if (!(await workspace.ensureLoaded(doc))) {
+    toast(t("split.cannotShow"), "info");
+    return;
+  }
+  if (doc.large) {
     toast(t("split.largeNotShown"), "info");
     return;
   }
@@ -185,9 +197,13 @@ export async function placeTab(id: string, side: Side): Promise<void> {
       const spare = workspace.docs[i + 1] ?? workspace.docs[i - 1] ?? null;
       partner = (spare && !spare.large ? spare : workspace.newDoc("", false)).id;
     }
-    if (!(await openSplit("right", { second: partner })) || !(await workspace.moveToSide(id, side))) return;
+    if (!(await openSplit("right", { second: partner }))) return;
+    if (!(await workspace.moveToSide(id, side))) {
+      toast(t("split.cannotShow"), "info");
+      return;
+    }
   } else if (!(await workspace.moveToSide(id, side))) {
-    toast(t("split.largeNotShown"), "info");
+    toast(t("split.cannotShow"), "info");
     return;
   }
   workspace.focus();
@@ -244,7 +260,7 @@ workspace.splitHost = {
   close: (keepId) => teardown(keepId),
   async restore(meta: SplitMeta) {
     // A tab that turned out to be large, or one that cannot be shown: the single editor stays.
-    await openSplit(meta.orientation, { second: meta.second, ratio: meta.ratio });
+    await openSplit(meta.orientation, { second: meta.second, ratio: meta.ratio, quiet: true });
     if (pane && meta.focus === 1) workspace.setFocusSide(1);
   },
 };

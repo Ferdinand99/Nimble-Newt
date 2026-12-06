@@ -540,7 +540,7 @@
   },
   {
    "id": "view.moveToOtherSide",
-   "accel": "CmdOrCtrl+Alt+M"
+   "accel": "Shift+F6"
   },
   {
    "id": "view.focusOtherSide",
