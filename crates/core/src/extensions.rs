@@ -134,6 +134,15 @@ pub struct Inspected {
     pub package_hash: String,
 }
 
+/// An installed extension as the app starts it: the script and the permissions of the manifest, both taken from the
+/// files that were just checked against the install record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoadedExtension {
+    pub script: String,
+    pub permissions: Vec<Permission>,
+}
+
 /// What is recorded in [`INSTALL_FILE`] when an extension is installed.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -522,8 +531,8 @@ fn copy_dir(src: &Path, dst: &Path, depth: usize, budget: &mut Budget) -> Result
         let Some(name) = name.to_str() else {
             return bad("package contains a file name that is not valid text");
         };
-        if depth == 0 && (name == STORAGE_FILE || name == INSTALL_FILE) {
-            continue;
+        if depth == 0 && is_reserved(name) {
+            return bad(RESERVED_MSG);
         }
         check_entry_name(name)?;
         let path = entry.path();
@@ -547,12 +556,26 @@ fn copy_dir(src: &Path, dst: &Path, depth: usize, budget: &mut Budget) -> Result
     Ok(())
 }
 
-/// Hash of an extension folder: SHA-256 over, for every regular file below `dir` in order of its relative
-/// path (with `/`), the path, the length and the SHA-256 of the content. The two files the app keeps next to an
-/// extension (`.storage.json` and `.install.json`, top level only) are not part of it. Anything that is not a
-/// regular file or a folder (a link, a device) is an error, so a swapped-in link cannot hide a change.
-fn package_hash(dir: &Path) -> Result<String> {
-    fn walk(base: &Path, rel: &str, depth: usize, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
+const RESERVED_MSG: &str = "the package must not contain a file or folder named .storage.json or .install.json (in any letter case): the app keeps those next to the extension";
+
+/// True for the two file names the app keeps in an extension's folder (`.storage.json`, `.install.json`), in any
+/// letter case: Windows and macOS file systems do not tell `.Storage.json` from `.storage.json`.
+fn is_reserved(name: &str) -> bool {
+    name.eq_ignore_ascii_case(STORAGE_FILE) || name.eq_ignore_ascii_case(INSTALL_FILE)
+}
+
+/// Every regular file below `dir` with its content, sorted by relative path (with `/`), read once so that what is
+/// hashed is what is used. The two files the app keeps itself (`.storage.json` and `.install.json`, top level,
+/// regular files only) are left out. Anything that is not a regular file or a folder (a link, a device) is an
+/// error, so a swapped-in link cannot hide a change.
+fn read_package(dir: &Path) -> Result<Vec<(String, Vec<u8>)>> {
+    fn walk(
+        base: &Path,
+        rel: &str,
+        depth: usize,
+        out: &mut Vec<(String, Vec<u8>)>,
+        total: &mut u64,
+    ) -> Result<()> {
         if depth > MAX_DEPTH {
             return bad("extension folders are nested too deeply");
         }
@@ -566,9 +589,6 @@ fn package_hash(dir: &Path) -> Result<String> {
             let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                 return bad("extension folder contains a file name that is not valid text");
             };
-            if depth == 0 && (name == STORAGE_FILE || name == INSTALL_FILE) {
-                continue;
-            }
             let child = if rel.is_empty() {
                 name.clone()
             } else {
@@ -576,12 +596,23 @@ fn package_hash(dir: &Path) -> Result<String> {
             };
             let meta = std::fs::symlink_metadata(entry.path())?;
             if meta.is_dir() {
-                walk(base, &child, depth + 1, out)?;
+                walk(base, &child, depth + 1, out, total)?;
             } else if meta.is_file() {
+                if depth == 0 && (name == STORAGE_FILE || name == INSTALL_FILE) {
+                    continue;
+                }
                 if out.len() >= MAX_PACKAGE_ENTRIES {
                     return bad("extension folder has too many files");
                 }
-                out.push((child, entry.path()));
+                let mut bytes = Vec::new();
+                std::fs::File::open(entry.path())?
+                    .take(MAX_PACKAGE_BYTES - *total + 1)
+                    .read_to_end(&mut bytes)?;
+                *total += bytes.len() as u64;
+                if *total > MAX_PACKAGE_BYTES {
+                    return bad("extension folder is larger than 5 MB");
+                }
+                out.push((child, bytes));
             } else {
                 return bad(format!(
                     "extension folder contains a link or special file: \"{child}\""
@@ -591,35 +622,30 @@ fn package_hash(dir: &Path) -> Result<String> {
         Ok(())
     }
     let mut files = Vec::new();
-    walk(dir, "", 0, &mut files)?;
+    walk(dir, "", 0, &mut files, &mut 0)?;
     files.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(files)
+}
+
+/// SHA-256 over, for every file in order of its relative path, the path, the length and the SHA-256 of the content.
+fn hash_files(files: &[(String, Vec<u8>)]) -> String {
     let mut outer = Sha256::new();
-    for (rel, path) in &files {
-        let mut f = std::fs::File::open(path)?;
-        let mut inner = Sha256::new();
-        let mut len = 0u64;
-        let mut buf = [0u8; 16 * 1024];
-        loop {
-            let n = f.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            len += n as u64;
-            if len > MAX_PACKAGE_BYTES {
-                return bad("extension folder is larger than 5 MB");
-            }
-            inner.update(&buf[..n]);
-        }
+    for (rel, bytes) in files {
         outer.update((rel.len() as u64).to_le_bytes());
         outer.update(rel.as_bytes());
-        outer.update(len.to_le_bytes());
-        outer.update(inner.finalize());
+        outer.update((bytes.len() as u64).to_le_bytes());
+        outer.update(Sha256::digest(bytes));
     }
-    Ok(outer
+    outer
         .finalize()
         .iter()
         .map(|b| format!("{b:02x}"))
-        .collect())
+        .collect()
+}
+
+/// Hash of an extension folder (see [`read_package`] and [`hash_files`]).
+fn package_hash(dir: &Path) -> Result<String> {
+    Ok(hash_files(&read_package(dir)?))
 }
 
 fn zip_err(e: zip::result::ZipError) -> Error {
@@ -689,13 +715,13 @@ fn extract_zip(zip_path: &Path, dst: &Path) -> Result<()> {
         if rel.is_empty() {
             continue;
         }
+        if rel.split('/').next().is_some_and(is_reserved) {
+            return bad(RESERVED_MSG);
+        }
         budget.entry()?;
         let target = dst.join(rel);
         if *is_dir {
             std::fs::create_dir_all(&target)?;
-            continue;
-        }
-        if rel == STORAGE_FILE || rel == INSTALL_FILE {
             continue;
         }
         if let Some(parent) = target.parent() {
@@ -768,6 +794,9 @@ pub fn pack_zip(dir: &Path, out: &Path) -> Result<()> {
 struct State {
     #[serde(default)]
     disabled: BTreeSet<String>,
+    /// Set once the extensions installed by versions before 0.4.1 have been given an install record.
+    #[serde(default, rename = "installRecords")]
+    install_records: bool,
 }
 
 /// Sliding-window record of the recent storage writes of each extension. Shared by every clone of the store.
@@ -870,6 +899,9 @@ impl ExtensionStore {
     /// Installed extensions sorted by id, plus a human-readable line for every folder that was
     /// skipped because it is broken.
     pub fn list(&self) -> (Vec<InstalledExtension>, Vec<String>) {
+        if self.root.is_dir() {
+            let _ = self.ensure_install_records();
+        }
         let mut out = Vec::new();
         let mut problems = Vec::new();
         let rd = match std::fs::read_dir(&self.root) {
@@ -936,33 +968,28 @@ impl ExtensionStore {
         }))
     }
 
-    /// The script of an installed extension (at most 1 MB of UTF-8 text).
+    /// The script of an installed extension (at most 1 MB of UTF-8 text), after the checks of [`load`](Self::load).
     pub fn read_main(&self, id: &str) -> Result<String> {
-        let dir = self.ext_dir(id)?;
-        Self::verify_installed(&dir)?;
-        let manifest = Self::read_installed_manifest(&dir)?;
-        let path = dir.join(&manifest.main);
-        let meta = std::fs::symlink_metadata(&path)
-            .map_err(|_| Error::Msg(format!("script \"{}\" not found", manifest.main)))?;
-        if !meta.is_file() {
-            return bad("script is not a regular file");
-        }
-        if meta.len() > MAX_SCRIPT_BYTES {
-            return bad("script is larger than 1 MB");
-        }
-        String::from_utf8(std::fs::read(&path)?)
-            .map_err(|_| Error::Msg("script is not valid UTF-8".into()))
+        Ok(self.load(id)?.script)
     }
 
-    /// Checks the files of an installed extension against the hash recorded when it was installed, so a manifest
-    /// or script that was edited on disk afterwards is not run. An extension installed by an older version has no
-    /// record yet: what is there now is hashed and recorded (trust on first use), and checked from then on.
+    /// Reads an installed extension for starting it. Every file is read once; the hash of what was read must equal
+    /// the hash recorded when the extension was installed (so a manifest or script edited on disk afterwards is not
+    /// run), and the script and the permissions come from those same bytes, not from a second read.
     ///
-    /// This catches corruption and edits of single files. It is not a defence against something that can write
-    /// to the whole app data folder: that can rewrite the record too.
-    fn verify_installed(dir: &Path) -> Result<()> {
+    /// An extension without a record, or with a damaged one, is refused: install it again from its package. The
+    /// only time a record is made from what is on disk is the one-time migration of extensions installed before
+    /// 0.4.1 ([`ensure_install_records`](Self::ensure_install_records)).
+    ///
+    /// This catches corruption and edits of single files, also of the whole folder of the extension. It is not a
+    /// defence against something that can write to the whole extensions folder: that can rewrite the record, or
+    /// the migration flag, as well.
+    pub fn load(&self, id: &str) -> Result<LoadedExtension> {
+        let dir = self.ext_dir(id)?;
+        let _ = self.ensure_install_records();
+        let files = read_package(&dir)?;
+        let current = hash_files(&files);
         let record_path = dir.join(INSTALL_FILE);
-        let current = package_hash(dir)?;
         match std::fs::symlink_metadata(&record_path) {
             Ok(m) if m.is_file() && m.len() <= 4096 => {
                 let rec: InstallRecord = serde_json::from_slice(&std::fs::read(&record_path)?)
@@ -975,17 +1002,76 @@ impl ExtensionStore {
                 if rec.package_sha256 != current {
                     return bad("the files of this extension changed after it was installed; install it again from its package");
                 }
-                Ok(())
             }
-            Ok(_) => bad("the install record of this extension is not valid; install it again"),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fileio::write_bytes_atomic(
-                &record_path,
-                &serde_json::to_vec(&InstallRecord {
-                    package_sha256: current,
-                })?,
-            ),
-            Err(e) => Err(e.into()),
+            Ok(_) => {
+                return bad("the install record of this extension is not valid; install it again")
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return bad(
+                    "this extension has no install record; install it again from its package",
+                )
+            }
+            Err(e) => return Err(e.into()),
         }
+        let file = |name: &str| files.iter().find(|(rel, _)| rel == name).map(|(_, b)| b);
+        let manifest_bytes =
+            file(MANIFEST_FILE).ok_or_else(|| Error::Msg("manifest.json is missing".into()))?;
+        if manifest_bytes.len() > MAX_MANIFEST_BYTES {
+            return bad("manifest.json is too large");
+        }
+        let manifest = parse_manifest(
+            std::str::from_utf8(manifest_bytes)
+                .map_err(|_| Error::Msg("manifest.json is not valid UTF-8".into()))?,
+        )?;
+        if manifest.id != id {
+            return bad("the manifest id does not match the folder name");
+        }
+        let script = file(&manifest.main)
+            .ok_or_else(|| Error::Msg(format!("script \"{}\" not found", manifest.main)))?;
+        if script.len() as u64 > MAX_SCRIPT_BYTES {
+            return bad("script is larger than 1 MB");
+        }
+        Ok(LoadedExtension {
+            script: String::from_utf8(script.clone())
+                .map_err(|_| Error::Msg("script is not valid UTF-8".into()))?,
+            permissions: manifest.permissions,
+        })
+    }
+
+    /// One-time migration: gives every extension that was installed before install records existed a record of
+    /// what is on disk now (trust on first use), then sets a flag in `state.json`. After that a missing record is
+    /// an error, so deleting the record of an extension does not make its files trusted again. An extension whose
+    /// folder cannot be hashed (a link in it, for example) gets no record and stays refused.
+    pub fn ensure_install_records(&self) -> Result<()> {
+        let mut st = self.read_state();
+        if st.install_records {
+            return Ok(());
+        }
+        if let Ok(rd) = std::fs::read_dir(&self.root) {
+            for entry in rd.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') || name == STATE_FILE {
+                    continue;
+                }
+                let path = entry.path();
+                if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                    continue;
+                }
+                let record = path.join(INSTALL_FILE);
+                if std::fs::symlink_metadata(&record).is_ok() {
+                    continue;
+                }
+                if let Ok(hash) = package_hash(&path) {
+                    let _ = serde_json::to_vec(&InstallRecord {
+                        package_sha256: hash,
+                    })
+                    .map_err(Error::from)
+                    .and_then(|b| fileio::write_bytes_atomic(&record, &b));
+                }
+            }
+        }
+        st.install_records = true;
+        self.write_state(&st)
     }
 
     fn stage(&self, src: &Path) -> Result<TempDir> {
@@ -1063,6 +1149,10 @@ impl ExtensionStore {
                 return bad("the extension changed after you reviewed it; open it again to review the new version");
             }
         }
+        // Before anything new is placed, extensions of older versions must have their record (and the flag that makes
+        // a missing record an error): a record made later from what is on disk would trust it blindly. A package that
+        // is refused above leaves nothing behind, so a failed install on a fresh profile does not even create the folder.
+        let _ = self.ensure_install_records();
         let record = serde_json::to_vec(&InstallRecord {
             package_sha256: hash,
         })?;
@@ -1315,6 +1405,19 @@ mod tests {
         let f = std_files(prefix);
         let refs: Vec<(&str, Vec<u8>)> = f.iter().map(|(n, d)| (n.as_str(), d.clone())).collect();
         build_zip(path, &refs);
+    }
+
+    /// Writes the install record of whatever is in the folder now.
+    fn rerecord(dir: &Path) {
+        let hash = package_hash(dir).unwrap();
+        fs::write(
+            dir.join(".install.json"),
+            serde_json::to_vec(&InstallRecord {
+                package_sha256: hash,
+            })
+            .unwrap(),
+        )
+        .unwrap();
     }
 
     fn store() -> (TD, ExtensionStore) {
@@ -1641,10 +1744,11 @@ mod tests {
             .contains("register"));
         assert!(s.get("com.example.hello").unwrap().is_some());
         assert!(s.get("com.example.none").unwrap().is_none());
-        // No staging leftovers.
+        // No staging leftovers (state.json is the app's own file).
         let names: Vec<_> = fs::read_dir(s.root())
             .unwrap()
             .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "state.json")
             .collect();
         assert_eq!(names.len(), 1);
     }
@@ -1716,12 +1820,35 @@ mod tests {
     }
 
     #[test]
-    fn install_dir_ignores_preseeded_storage() {
+    fn install_dir_refuses_the_names_the_app_keeps_for_itself() {
+        // A package must not bring its own storage or install record, in any letter case (Windows and macOS file
+        // systems treat `.Storage.json` as `.storage.json`), nor a folder with such a name.
         let (t, s) = store();
-        let d = make_dir(t.path(), "com.example.hello", "1.0.0");
-        fs::write(d.join(".storage.json"), r#"{"k":"planted"}"#).unwrap();
-        s.install_from_dir(&d, APP, false, None).unwrap();
-        assert_eq!(s.storage_get("com.example.hello", "k").unwrap(), None);
+        for (n, name) in [
+            ".storage.json",
+            ".install.json",
+            ".Storage.json",
+            ".INSTALL.JSON",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let d = make_dir(t.path(), "com.example.hello", &format!("1.0.{n}"));
+            fs::write(d.join(name), r#"{"k":"planted"}"#).unwrap();
+            let e = s
+                .install_from_dir(&d, APP, false, None)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("must not contain"), "{name}: {e}");
+            let d = make_dir(t.path(), "com.example.hello", &format!("2.0.{n}"));
+            fs::create_dir(d.join(name)).unwrap();
+            fs::write(d.join(name).join("x.js"), "1").unwrap();
+            assert!(
+                s.install_from_dir(&d, APP, false, None).is_err(),
+                "folder {name}"
+            );
+        }
+        assert!(s.get("com.example.hello").unwrap().is_none());
     }
 
     // -- install from zip ---------------------------------------------------------------------
@@ -2023,7 +2150,10 @@ mod tests {
                 .version,
             "1.2.0"
         );
-        let names = fs::read_dir(s.root()).unwrap().count();
+        let names = fs::read_dir(s.root())
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().file_name() != "state.json")
+            .count();
         assert_eq!(names, 1, "no staging or backup folders left");
     }
 
@@ -2161,34 +2291,36 @@ mod tests {
 
     #[test]
     fn read_main_limits() {
-        // The files are replaced behind the install record's back; forgetting the record makes the extension look
-        // like one installed by an older version, so these checks (size, UTF-8) are what is tested here.
+        // The files are replaced behind the install record's back; the record is made again after each change, so
+        // these checks (size, UTF-8) are what is tested here.
         let (t, s) = store();
         install_default(&s, &t);
         let main = s.root().join("com.example.hello").join("main.js");
-        let forget = || {
-            let _ = fs::remove_file(s.root().join("com.example.hello").join(".install.json"));
-        };
-        forget();
+        let record = || rerecord(&s.root().join("com.example.hello"));
         fs::write(&main, vec![b'a'; 1024 * 1024]).unwrap();
+        record();
         assert_eq!(s.read_main("com.example.hello").unwrap().len(), 1024 * 1024);
-        forget();
         fs::write(&main, vec![b'a'; 1024 * 1024 + 1]).unwrap();
+        record();
         assert!(s
             .read_main("com.example.hello")
             .unwrap_err()
             .to_string()
             .contains("1 MB"));
-        forget();
         fs::write(&main, [0xff, 0xfe, 0xfd]).unwrap();
+        record();
         assert!(s
             .read_main("com.example.hello")
             .unwrap_err()
             .to_string()
             .contains("UTF-8"));
-        forget();
         fs::remove_file(&main).unwrap();
-        assert!(s.read_main("com.example.hello").is_err());
+        record();
+        assert!(s
+            .read_main("com.example.hello")
+            .unwrap_err()
+            .to_string()
+            .contains("not found"));
     }
 
     #[test]
@@ -2200,8 +2332,8 @@ mod tests {
         let mut v = manifest_json();
         v["main"] = json!("../../secret.js");
         fs::write(&mp, v.to_string()).unwrap();
-        // As if installed by an older version, so the manifest check itself is what refuses it.
-        fs::remove_file(s.root().join("com.example.hello").join(".install.json")).unwrap();
+        // Re-recorded, so the manifest check itself is what refuses it.
+        rerecord(&s.root().join("com.example.hello"));
         assert!(s.read_main("com.example.hello").is_err());
     }
 
@@ -2582,10 +2714,19 @@ mod tests {
         let h = s.inspect(&d, APP).unwrap().package_hash;
         assert_eq!(h.len(), 64);
         assert!(h.bytes().all(|b| b.is_ascii_hexdigit()));
-        // Stable: modification times and the two files the app keeps itself do not count.
+        // Stable: modification times and the two files the app keeps itself do not count (a package may not carry
+        // them, so this looks at a folder as it is after an install).
         fs::write(d.join("main.js"), fs::read(d.join("main.js")).unwrap()).unwrap();
         fs::write(d.join(".storage.json"), "{}").unwrap();
         fs::write(d.join(".install.json"), "{}").unwrap();
+        assert_eq!(package_hash(&d).unwrap(), h);
+        // Only regular files of those names are left out: a folder with the name is part of the hash.
+        fs::remove_file(d.join(".storage.json")).unwrap();
+        fs::create_dir(d.join(".storage.json")).unwrap();
+        fs::write(d.join(".storage.json").join("x.js"), "1").unwrap();
+        assert_ne!(package_hash(&d).unwrap(), h);
+        fs::remove_dir_all(d.join(".storage.json")).unwrap();
+        fs::remove_file(d.join(".install.json")).unwrap();
         assert_eq!(s.inspect(&d, APP).unwrap().package_hash, h);
         // The same files in a zip give the same hash as the folder.
         let z = t.path().join("a.nnext");
@@ -2666,40 +2807,145 @@ mod tests {
         assert!(s.read_main(id).is_err());
     }
 
+    /// Simulates an extension installed by a version that kept no records: its folder, no record, no migration flag.
+    fn as_installed_before_0_4_1(s: &ExtensionStore, id: &str) {
+        fs::remove_file(s.root().join(id).join(".install.json")).unwrap();
+        fs::remove_file(s.root().join("state.json")).ok();
+    }
+
     #[test]
-    fn an_extension_without_a_record_gets_one_on_first_load() {
-        // Installed by a version that did not record anything.
+    fn extensions_from_before_the_records_are_migrated_once() {
         let (t, s) = store();
         install_default(&s, &t);
         let id = "com.example.hello";
         let dir = s.root().join(id);
-        fs::remove_file(dir.join(".install.json")).unwrap();
-        assert!(s.read_main(id).is_ok());
+        as_installed_before_0_4_1(&s, id);
+        // The first look (here the listing at start-up) records what is on disk and sets the flag.
+        assert_eq!(s.list().0.len(), 1);
         assert!(dir.join(".install.json").is_file());
+        let state = fs::read_to_string(s.root().join("state.json")).unwrap();
+        assert!(state.contains("\"installRecords\": true"), "{state}");
+        assert!(s.read_main(id).is_ok());
         // From then on a change is caught.
         fs::write(dir.join("main.js"), "evil()").unwrap();
         assert!(s.read_main(id).is_err());
     }
 
     #[test]
-    fn a_planted_install_record_in_a_package_does_not_count() {
+    fn deleting_the_record_after_the_migration_does_not_make_the_files_trusted() {
         let (t, s) = store();
-        let d = make_dir(t.path(), "com.example.hello", "1.0.0");
-        let bad = r#"{"packageSha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
-        fs::write(d.join(".install.json"), bad).unwrap();
-        s.install_from_dir(&d, APP, false, None).unwrap();
-        assert!(s.read_main("com.example.hello").is_ok());
-        let z = t.path().join("p.nnext");
-        build_zip(
-            &z,
-            &[
-                ("manifest.json", m()),
-                ("main.js", b"1".to_vec()),
-                (".install.json", bad.as_bytes().to_vec()),
-            ],
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        let dir = s.root().join(id);
+        s.list();
+        // The scenario of the review: edit the manifest to add permissions and delete the record in one go.
+        let mut m = manifest_json();
+        m["permissions"] = json!(["editor.read", "editor.write", "clipboard.write", "ui"]);
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        fs::remove_file(dir.join(".install.json")).unwrap();
+        let e = s.load(id).unwrap_err().to_string();
+        assert!(
+            e.contains("no install record") && e.contains("install it again"),
+            "{e}"
         );
-        s.install_from_zip(&z, APP, true, None).unwrap();
-        assert!(s.read_main("com.example.hello").is_ok());
+        // Neither the next listing nor the next install repeats the migration.
+        s.list();
+        assert!(!dir.join(".install.json").exists());
+        assert!(s.read_main(id).is_err());
+        // Installing the extension again is the way out.
+        let d = make_dir(t.path(), id, "1.0.0");
+        s.install_from_dir(&d, APP, true, None).unwrap();
+        assert!(s.read_main(id).is_ok());
+    }
+
+    #[test]
+    fn the_migration_leaves_a_folder_it_cannot_hash_without_a_record() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        as_installed_before_0_4_1(&s, id);
+        fs::create_dir(s.root().join(id).join("sub")).unwrap();
+        fs::write(s.root().join(id).join("sub").join("a.txt"), "x").unwrap();
+        // A folder nested deeper than the limit cannot be hashed.
+        let mut deep = s.root().join(id).join("sub");
+        for i in 0..(MAX_DEPTH + 2) {
+            deep = deep.join(format!("d{i}"));
+            fs::create_dir(&deep).unwrap();
+        }
+        s.list();
+        assert!(!s.root().join(id).join(".install.json").exists());
+        assert!(s.read_main(id).is_err());
+    }
+
+    #[test]
+    fn a_new_install_migrates_older_extensions_first() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let id = "com.example.hello";
+        as_installed_before_0_4_1(&s, id);
+        let other = make_dir(t.path(), "com.example.other", "1.0.0");
+        s.install_from_dir(&other, APP, false, None).unwrap();
+        // The older extension was recorded by that install, and a later deletion of its record is final.
+        assert!(s.root().join(id).join(".install.json").is_file());
+        fs::remove_file(s.root().join(id).join(".install.json")).unwrap();
+        assert!(s.read_main(id).is_err());
+    }
+
+    #[test]
+    fn load_gives_the_permissions_of_the_manifest_it_just_verified() {
+        let (t, s) = store();
+        install_default(&s, &t);
+        let l = s.load("com.example.hello").unwrap();
+        assert_eq!(l.permissions, vec![Permission::EditorRead, Permission::Ui]);
+        assert!(l.script.contains("sayHi"));
+        // A manifest changed after the install is refused outright, so no other permissions can come out of it.
+        let dir = s.root().join("com.example.hello");
+        let mut m = manifest_json();
+        m["permissions"] = json!(["editor.write"]);
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        assert!(s.load("com.example.hello").is_err());
+    }
+
+    #[test]
+    fn a_package_may_not_bring_its_own_install_record() {
+        let (t, s) = store();
+        let bad = r#"{"packageSha256":"0000000000000000000000000000000000000000000000000000000000000000"}"#;
+        for name in [
+            ".install.json",
+            ".INSTALL.json",
+            ".storage.json",
+            ".Storage.JSON",
+        ] {
+            let z = t.path().join("p.nnext");
+            build_zip(
+                &z,
+                &[
+                    ("manifest.json", m()),
+                    ("main.js", b"1".to_vec()),
+                    (name, bad.as_bytes().to_vec()),
+                ],
+            );
+            let e = s
+                .install_from_zip(&z, APP, true, None)
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("must not contain"), "{name}: {e}");
+        }
+        // Also as a folder, or as the top folder of a path.
+        for entry in [
+            ".storage.json/x.js",
+            ".Install.json/x.js",
+            "top/.storage.json",
+        ] {
+            let z = t.path().join("q.nnext");
+            let mut files = vec![("manifest.json", m()), ("main.js", b"1".to_vec())];
+            files.push((entry, b"x".to_vec()));
+            build_zip(&z, &files);
+            let ok_in_subfolder = entry == "top/.storage.json";
+            let r = s.install_from_zip(&z, APP, true, None);
+            // `top/.storage.json` is a plain file inside a sub folder, which is not a reserved place.
+            assert_eq!(r.is_ok(), ok_in_subfolder, "{entry}: {r:?}");
+        }
     }
 
     #[test]

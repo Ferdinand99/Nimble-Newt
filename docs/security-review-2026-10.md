@@ -116,19 +116,25 @@ sizes), large-file handling, linear-time regex, and update signature checking ov
   - *Install check, fixed.* The install used to compare the manifest only, so a script changed between the review
     and the install went through. Now the review returns a SHA-256 over every file of the package and the install
     must match it; the hash is recorded in `.install.json` and checked again before an extension starts, which also
-    catches a manifest edited by hand to add permissions. There is no trustworthy source of an expected hash for a
-    package picked from disk, so this checks for change, not for a malicious author, and a process that can write the
-    whole app data folder can rewrite the record. See [extensions.md](extensions.md).
+    catches a manifest edited by hand to add permissions. The files are read once and the script and permissions used
+    are taken from that read. A missing record is refused (the extensions of older versions are recorded once, by a
+    one-time migration, so deleting the record of a tampered folder does not help); packages may not carry the
+    app's own file names in any letter case. There is no trustworthy source of an expected hash for a package
+    picked from disk, so this checks for change, not for a malicious author, and a process that can write the whole
+    extensions folder can rewrite the record and the migration flag. See [extensions.md](extensions.md).
   - *Session buffers, mitigated.* They are still plain text (an encrypted store needs a key that would have to live
     somewhere the same user can read it, so it would not change who can read them). The data folder and `buffers/` are
     now mode 0700 on Unix and every file the session store writes is 0600; files from older versions are narrowed at
-    start. On Windows nothing is changed: the data folder lives in the user's profile, whose default access rules
+    start; if the folder refuses the change (some network or FAT file systems) the app logs it and starts anyway. On
+    Windows nothing is changed: the data folder lives in the user's profile, whose default access rules
     already limit it to that user, SYSTEM and administrators, and the store does not set its own rules. Anything
     running as the same user can still read the text of unsaved tabs, as it can read the user's other files.
   - *Test hooks, fixed.* `NIMBLE_EXT_SELFTEST` and `NIMBLE_STARTUP_REPORT` exist only in a build made with the cargo
     feature `test-hooks`. The installers and the released binaries are built without it. CI builds a second binary
     with the feature, after the installers have been checked and uploaded, for the extension self-test and the
-    start-up report, and checks that the release binary does not contain the two names.
+    start-up report, and checks that the release binary does not contain the two names, in the CI build and in the
+    release workflow before a release can be published. On macOS the checks run on the hooks binary inside a copy of
+    the app bundle.
   - *Code signing, open.* Optional, see [signing](signing.md); moving to signed builds needs the maintainer's
     certificates and is not a code change.
 

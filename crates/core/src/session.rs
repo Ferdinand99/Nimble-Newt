@@ -73,11 +73,24 @@ fn valid_doc(name: &str) -> bool {
 
 impl SessionStore {
     pub fn new(dir: impl Into<PathBuf>) -> Result<Self> {
+        Self::open(dir, restrict_dir_to_user)
+    }
+
+    /// Creating the folders is required; narrowing who can read them is not: a data folder on a file system that
+    /// refuses `chmod` (vfat, some network or FUSE mounts) or one owned by someone else must not stop the editor
+    /// from starting and restoring the user's unsaved text, so a failure is only reported.
+    fn open(dir: impl Into<PathBuf>, restrict: impl Fn(&Path, bool) -> Result<()>) -> Result<Self> {
         let dir = dir.into();
         std::fs::create_dir_all(dir.join("buffers"))?;
         // The buffers hold the text of unsaved tabs, in plain text: only the current user may get at them.
-        restrict_dir_to_user(&dir, false)?;
-        restrict_dir_to_user(&dir.join("buffers"), true)?;
+        for (folder, files) in [(dir.clone(), false), (dir.join("buffers"), true)] {
+            if let Err(e) = restrict(&folder, files) {
+                eprintln!(
+                    "nimble-newt: could not restrict access to {}: {e}; continuing with the folder's existing permissions",
+                    folder.display()
+                );
+            }
+        }
         Ok(Self { dir })
     }
 
@@ -347,6 +360,29 @@ mod tests {
         assert_eq!(mode(&root.join("buffers").join("t1.txt")), 0o600);
         assert_eq!(mode(&root.join("session.json")), 0o600);
         assert_eq!(mode(&root.join("bookmarks.json")), 0o600);
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_restricted_does_not_stop_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let refuse =
+            |_: &Path, _: bool| -> Result<()> { Err(Error::Msg("Operation not permitted".into())) };
+        let s = SessionStore::open(dir.path().join("data"), refuse).unwrap();
+        // The store works as before: buffers and metadata are written and read back.
+        s.write_buffer("t1", "unsaved text").unwrap();
+        s.write_meta(&SessionMeta {
+            tabs: vec![tab("t1", None, true)],
+            active: Some("t1".into()),
+        })
+        .unwrap();
+        assert_eq!(
+            s.read_buffer("t1").unwrap().as_deref(),
+            Some("unsaved text")
+        );
+        // The real narrowing on a folder that does not exist is an error for the caller to report, not a panic.
+        assert!(
+            restrict_dir_to_user(&dir.path().join("missing"), true).is_err() || cfg!(not(unix))
+        );
     }
 
     #[cfg(unix)]

@@ -843,12 +843,14 @@ fn ext_set_enabled(
     store.set_enabled(&id, enabled).map_err(err)
 }
 
+/// The script and the permissions of an installed extension, read once and checked against its install record.
 #[tauri::command]
-fn ext_read_main(
+async fn ext_load(
     store: State<'_, nimble_core::extensions::ExtensionStore>,
     id: String,
-) -> CmdResult<String> {
-    store.read_main(&id).map_err(err)
+) -> CmdResult<nimble_core::extensions::LoadedExtension> {
+    let store = store.inner().clone();
+    blocking(move || store.load(&id).map_err(err)).await?
 }
 
 #[tauri::command]
@@ -1202,7 +1204,7 @@ pub fn run() {
             ext_install,
             ext_remove,
             ext_set_enabled,
-            ext_read_main,
+            ext_load,
             ext_storage_get,
             ext_storage_set,
             ext_storage_remove,

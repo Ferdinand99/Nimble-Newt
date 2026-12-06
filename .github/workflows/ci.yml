@@ -153,11 +153,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.name }}
-      # The Rust tests run on Linux; the path checks of the Markdown view (drive letters, UNC paths,
-      # junctions) also run here on Windows. Only the small core crate is built for it.
-      - name: Markdown view path checks (Windows)
-        if: runner.os == 'Windows'
-        run: cargo test -p nimble-core mdassets
+      # The Rust tests run on Linux (the rust job). The parts of the small core crate that depend on the file system
+      # also run here on Windows and macOS: the path checks of the Markdown view (drive letters, UNC paths,
+      # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
+      # store and atomic file writes. Only the core crate is built for it.
+      - name: Core tests that depend on the file system (Windows, macOS)
+        if: runner.os != 'Linux'
+        run: cargo test -p nimble-core -- mdassets extensions:: session:: fileio::
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
@@ -222,14 +224,28 @@ jobs:
       - name: Build the binary with test hooks
         run: npx tauri build --no-bundle --features test-hooks ${{ matrix.hooks_target }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
 
+      # macOS: the binary with the hooks goes into a copy of the app bundle the installers were made from, so the checks
+      # below run inside the real bundle (Info.plist, resources, layout) and not as a bare binary. The runner is arm64,
+      # so the arm64 binary replaces the universal one in the copy; the copy is signed ad hoc again.
+      - name: Put the binary with test hooks into a copy of the app bundle (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          APP="target/universal-apple-darwin/release/bundle/macos/Nimble Newt.app"
+          COPY="$RUNNER_TEMP/hooks-app/Nimble Newt.app"
+          mkdir -p "$RUNNER_TEMP/hooks-app"
+          cp -R "$APP" "$COPY"
+          cp target/aarch64-apple-darwin/release/nimble-newt "$COPY/Contents/MacOS/nimble-newt"
+          codesign --force --deep --sign - "$COPY"
+          echo "HOOKS_BIN=$COPY/Contents/MacOS/nimble-newt" >> "$GITHUB_ENV"
+
       # Proves that extensions run in the release build (the app CSP once blocked their inline scripts): the
       # app runs the built-in Word Count in its sandbox and writes "ok: ..." or "failed: ..." to the file.
       - name: Extension self-test (release build with test hooks)
         shell: bash
         run: |
-          BIN=""
+          BIN="${HOOKS_BIN:-}"
           for c in "target/aarch64-apple-darwin/release/nimble-newt" "target/release/nimble-newt.exe" "target/release/nimble-newt"; do
-            if [ -f "$c" ]; then BIN="$c"; break; fi
+            if [ -z "$BIN" ] && [ -f "$c" ]; then BIN="$c"; fi
           done
           [ -n "$BIN" ] || { echo "binary not found"; exit 1; }
           BIN="$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")"
@@ -276,10 +292,10 @@ jobs:
           set +e
           SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 
-          # The binary with the test hooks (built by the step above).
-          BIN=""
+          # The binary with the test hooks (built by the steps above; on macOS the one in the copy of the app bundle).
+          BIN="${HOOKS_BIN:-}"
           for c in "target/aarch64-apple-darwin/release/nimble-newt" "target/release/nimble-newt.exe" "target/release/nimble-newt"; do
-            if [ -f "$c" ]; then BIN="$c"; break; fi
+            if [ -z "$BIN" ] && [ -f "$c" ]; then BIN="$c"; fi
           done
 
           {

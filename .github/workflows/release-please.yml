@@ -216,6 +216,25 @@ jobs:
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }} ${{ env.TAURI_EXTRA_ARGS }}
 
+      # The test hooks of the CI builds (NIMBLE_EXT_SELFTEST, NIMBLE_STARTUP_REPORT) exist only with the cargo feature
+      # `test-hooks`, which this build does not use. Look for the names in the binary that went into the installers
+      # before the release can be published. Uses no secrets.
+      - name: The release binary has no test hooks
+        shell: bash
+        run: |
+          BIN=""
+          for c in             "target/universal-apple-darwin/release/bundle/macos/Nimble Newt.app/Contents/MacOS/nimble-newt"             "target/release/nimble-newt.exe"; do
+            if [ -f "$c" ]; then BIN="$c"; break; fi
+          done
+          [ -n "$BIN" ] || { echo "::error::release binary not found, cannot check it for test hooks"; exit 1; }
+          for name in NIMBLE_EXT_SELFTEST NIMBLE_STARTUP_REPORT; do
+            if grep -aq "$name" "$BIN"; then
+              echo "::error::$name is in the release binary: $BIN"
+              exit 1
+            fi
+          done
+          echo "No test hooks in $BIN"
+
   publish:
     name: Publish release
     needs: [release-please, build-release]

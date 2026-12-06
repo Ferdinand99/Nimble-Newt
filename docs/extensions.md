@@ -227,13 +227,20 @@ clocks, the worker bootstrap answers the heartbeat, removes the network APIs and
   store, no signature), so this is a check against change, not against a malicious author: whoever hands out the
   package still decides what it contains, and the consent dialog is the only judgement of that.
 - **Installed files are checked when the extension starts (NN-07).** The hash of the installed package is written to
-  `.install.json` in the extension's folder. Before the extension's script is read, the folder is hashed again (the
-  two files the app keeps itself, `.storage.json` and `.install.json`, are not part of it) and the extension is
-  refused if a file was changed, added or replaced by a link since the install; this includes a hand-edited
-  `manifest.json` that adds permissions. Extensions installed by an older version have no record yet and get one the
-  first time they start (trust on first use). The record is a guard against corruption and against edits of single
-  files; it is not a defence against something that can write to the whole app data folder, which can rewrite the
-  record as well. The user fixes a refused extension by installing it again from its package.
+  `.install.json` in the extension's folder. To start an extension, the backend reads every file of the folder once,
+  hashes what it read and compares that with the record (the two files the app keeps itself, `.storage.json` and
+  `.install.json`, are not part of it); the script and the permissions that are used come from those same bytes, not
+  from a second read or from the manifest read at start-up. The extension is refused if a file was changed, added or
+  replaced by a link since the install; this includes a hand-edited `manifest.json` that adds permissions.
+- **A missing record is refused, not rebuilt.** Extensions installed before 0.4.1 have no record; the first time the
+  app lists or installs extensions it gives each of them a record of what is on disk (trust on first use), once, and
+  sets `installRecords` in `state.json`. After that, an extension without a record, or with a damaged one, is refused:
+  deleting `.install.json` does not make a tampered folder trusted again. An extension folder copied into the
+  extensions folder by hand after that is refused as well. The user fixes any refused extension by installing it
+  again from its package. Packages may not contain a file or folder named `.storage.json` or `.install.json` in any
+  letter case (the app keeps those itself; Windows and macOS file systems ignore case). Limit: the record and the
+  flag live in the extensions folder, so something that can write the whole extensions folder (not just one
+  extension's folder) can still rewrite both; this guards against corruption and against edits inside one extension.
 - **Updates in v1 are manual** (install the newer package over the old one; the version must be higher). Consent is asked
   again when the new version requests more permissions.
 - Built-in examples ship with the app (not on disk) and use the same sandbox and API.

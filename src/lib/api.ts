@@ -123,6 +123,11 @@ export interface InspectedExtension {
   manifest: ExtManifest;
   packageHash: string;
 }
+/** An installed extension as it is started: its script and the permissions of the manifest that was checked with it. */
+export interface LoadedExtension {
+  script: string;
+  permissions: string[];
+}
 export interface InstalledExtension {
   manifest: ExtManifest;
   enabled: boolean;
@@ -259,7 +264,7 @@ export const api = {
   extInstall: (path: string, allowSame: boolean, expected: InspectedExtension) => invoke<ExtManifest>("ext_install", { path, allowSame, expected }),
   extRemove: (id: string) => invoke<void>("ext_remove", { id }),
   extSetEnabled: (id: string, enabled: boolean) => invoke<void>("ext_set_enabled", { id, enabled }),
-  extReadMain: (id: string) => invoke<string>("ext_read_main", { id }),
+  extLoad: (id: string) => invoke<LoadedExtension>("ext_load", { id }),
   extStorageGet: (id: string, key: string) => invoke<unknown>("ext_storage_get", { id, key }),
   extStorageSet: (id: string, key: string, value: string) => invoke<void>("ext_storage_set", { id, key, value }),
   extStorageRemove: (id: string, key: string) => invoke<void>("ext_storage_remove", { id, key }),
