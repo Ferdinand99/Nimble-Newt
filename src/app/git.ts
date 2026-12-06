@@ -4,7 +4,7 @@ import { setGitMarks } from "../editor/gitGutter";
 import { gitStripEffect } from "../editor/setup";
 import { api, type GitFileState, type GitMarks, type GitStatus } from "../lib/api";
 import { debounce } from "../lib/dom";
-import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, hasMarkers, isTooLarge } from "../lib/git";
+import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_TIMEOUT_MS, hasMarkers, isTooLarge, needsMessage, withTimeout } from "../lib/git";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { toast } from "../ui/toast";
@@ -25,6 +25,9 @@ const BROKEN: GitStatus = { state: "broken", branch: null, detached: false, unbo
 
 const tracks = new WeakMap<Doc, Track>();
 const warned = new WeakSet<Doc>();
+/** The key of the message for a state that switches the markers off although the user turned them on. */
+const messageKey = (state: GitFileState): string =>
+  state === "repoTooLarge" ? "toast.gitRepoTooLarge" : state === "untrusted" ? "toast.gitUntrusted" : state === "refused" ? "toast.gitRefused" : "toast.gitTooLarge";
 
 /** What the status bar shows for a tab: the repository's answer, and what that means for the margin right now. */
 export function gitInfo(doc: Doc | null): { status: GitStatus; state: GitFileState } | null {
@@ -37,6 +40,8 @@ export function gitInfo(doc: Doc | null): { status: GitStatus; state: GitFileSta
 /** Hooks the Git markers and the branch name into the workspace. Returns a function that undoes it (for tests). */
 export function initGit(ws: Workspace): () => void {
   let enabled = false;
+  /** Files whose repository did not answer in time (or at all): not asked about again until the setting is switched on again. */
+  const gaveUp = new Set<string>();
   let inflight = false;
   let again = false;
   const known = new Set<string>();
@@ -49,9 +54,9 @@ export function initGit(ws: Workspace): () => void {
   };
 
   const warn = (doc: Doc, state: GitFileState): void => {
-    if (!isTooLarge(state) || warned.has(doc)) return;
+    if (!(isTooLarge(state) || needsMessage(state)) || warned.has(doc)) return;
     warned.add(doc);
-    toast(t(state === "repoTooLarge" ? "toast.gitRepoTooLarge" : "toast.gitTooLarge", { name: doc.title }), "info");
+    toast(t(messageKey(state), { name: doc.title }), "info");
   };
 
   /** The text is too big for markers (or the backend said so): off until it gets shorter. */
@@ -81,12 +86,7 @@ export function initGit(ws: Workspace): () => void {
       return;
     }
     inflight = true;
-    let result: GitMarks | null;
-    try {
-      result = await api.gitMarks(tr.path, sent.toString());
-    } catch {
-      result = null;
-    }
+    let result = await withTimeout<GitMarks>(api.gitMarks(tr.path, sent.toString()), GIT_TIMEOUT_MS);
     inflight = false;
     if (result && !Array.isArray(result.marks)) result = null;
     const stale = !enabled || ws.active !== doc || ws.view.state.doc !== sent || doc.path !== tr.path;
@@ -124,12 +124,11 @@ export function initGit(ws: Workspace): () => void {
       return;
     }
     refreshing.set(doc, { path, encoding });
-    let status: GitStatus;
-    try {
-      const answer: GitStatus | null = await api.gitRefresh(path, encoding);
-      status = answer && typeof answer.state === "string" ? answer : BROKEN;
-    } catch {
-      status = BROKEN;
+    let status: GitStatus = BROKEN;
+    if (!gaveUp.has(path)) {
+      const answer = await withTimeout<GitStatus>(api.gitRefresh(path, encoding), GIT_TIMEOUT_MS);
+      if (!answer) gaveUp.add(path);
+      else if (typeof answer.state === "string") status = answer;
     }
     refreshing.delete(doc);
     if (enabled && ws.docs.includes(doc)) {
@@ -171,11 +170,7 @@ export function initGit(ws: Workspace): () => void {
     const tr = tracks.get(doc);
     const stale = !tr || tr.path !== doc.path || tr.encoding !== doc.diskEncoding || force || Date.now() - tr.checked > GIT_RECHECK_MS;
     if (stale) void refresh(doc);
-    else if (hasMarkers(tr.status.state)) {
-      // Showing a tab again can put back an older editor state (at start-up the same tab is activated twice): say again that the strip belongs there.
-      ws.updateState(doc, { effects: gitStripEffect(tr.bigAt === null) });
-      void computeMarks(doc);
-    }
+    else if (hasMarkers(tr.status.state)) void computeMarks(doc);
   };
 
   /** Tabs that were closed no longer need their `HEAD` version in the backend. */
@@ -210,6 +205,7 @@ export function initGit(ws: Workspace): () => void {
       return;
     }
     schedule.cancel();
+    gaveUp.clear();
     for (const d of ws.docs) {
       tracks.delete(d);
       clear(d);

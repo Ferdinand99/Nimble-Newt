@@ -8,6 +8,9 @@ pub mod extensions;
 pub mod fileio;
 pub mod folder;
 pub mod git;
+mod git_guard;
+#[cfg(test)]
+mod git_testpack;
 pub mod hash;
 pub mod largefile;
 pub mod mdassets;

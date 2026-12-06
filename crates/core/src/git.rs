@@ -25,8 +25,10 @@
 
 use crate::diff::{self, DiffOptions, HunkKind};
 use crate::encoding::{self, TextEncoding};
+use crate::git_guard::{self, Reject};
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The largest text that gets markers, in bytes: both the file's version in `HEAD` and the text in the editor.
@@ -38,6 +40,11 @@ pub const MAX_PACK_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
 const MAX_TREE_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_COMMIT_BYTES: u64 = 1024 * 1024;
+/// The most memory one object may take while it is unpacked, delta bases included. `gix` sizes its buffers from what a
+/// pack says about itself, and a damaged or hostile pack can claim gigabytes for a few bytes of data.
+const ALLOC_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+/// The longest branch name that is shown.
+const MAX_BRANCH_CHARS: usize = 200;
 /// How many files keep their `HEAD` version in memory.
 const CACHE_FILES: usize = 24;
 /// Longest wait for the line comparison of one update.
@@ -53,6 +60,9 @@ pub enum FileState {
     Untrusted,
     /// A repository was found but cannot be read (a broken `.git`, an object format that is not supported).
     Broken,
+    /// A repository was found, but it reaches outside this computer (`objects/info/alternates`, a network path in a
+    /// `.git` file, `commondir` or `core.worktree`): it is not opened.
+    Refused,
     /// The file is in `HEAD`: markers are shown.
     Tracked,
     /// The file is not in `HEAD` (new, ignored, or the repository has no commits yet).
@@ -130,8 +140,17 @@ pub struct Marks {
 /// Options for opening a repository: nothing outside the repository is read, no `include` is followed, no
 /// environment variable (`GIT_DIR`, `GIT_OBJECT_DIRECTORY`, `GIT_CONFIG_*`, ...) is used, and the program `git` is not
 /// asked for the configuration of its installation.
+///
+/// The overrides are set through the API, so the configuration of the repository cannot change them: a limit on the
+/// memory one object may take, and no replacement objects (`refs/replace`), which would mean listing a folder the
+/// repository fills.
 fn open_options(options: gix::open::Options, _trust: gix::sec::Trust) -> gix::open::Options {
-    options.permissions(gix::open::Permissions::isolated())
+    options
+        .permissions(gix::open::Permissions::isolated())
+        .config_overrides([
+            format!("gitoxide.objects.allocLimit={ALLOC_LIMIT_BYTES}"),
+            "core.useReplaceRefs=false".to_owned(),
+        ])
 }
 
 enum Opened {
@@ -141,10 +160,50 @@ enum Opened {
     Broken,
 }
 
+/// The answers of recent lookups. While every file that decides the answer (`.git`, `HEAD`, the branch, `commondir`,
+/// the configuration, `packed-refs`: see `git_guard::Stamp`) is as it was, so is the answer, and a tab that is shown
+/// again or a window that gets the focus does not discover the repository and parse its configuration again.
+///
+/// (The opened repository itself cannot be kept: without the `parallel` feature of `gix` it is not `Send`.)
+#[derive(Default)]
+struct ResultCache {
+    entries: Mutex<Vec<(PathBuf, TextEncoding, git_guard::Stamp, GitStatus)>>,
+    /// How many times the repository was really opened (for the tests).
+    lookups: AtomicUsize,
+}
+
+impl ResultCache {
+    fn get(&self, file: &Path, enc: TextEncoding, stamp: &git_guard::Stamp) -> Option<GitStatus> {
+        let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .find(|(f, e, s, _)| f == file && *e == enc && s == stamp)
+            .map(|(_, _, _, status)| status.clone())
+    }
+
+    fn put(&self, file: &Path, enc: TextEncoding, stamp: git_guard::Stamp, status: GitStatus) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(f, _, _, _)| f != file);
+        guard.push((file.to_path_buf(), enc, stamp, status));
+        if guard.len() > CACHE_FILES {
+            guard.remove(0);
+        }
+    }
+
+    fn forget(&self, file: &Path) {
+        let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|(f, _, _, _)| f != file);
+    }
+}
+
+/// Finds and opens the repository of the folder `dir`. The files of the repository were looked at first
+/// (`git_guard::check`), for every `.git` that `gix` might use.
 fn open_repo(dir: &Path) -> Opened {
     let discover = gix::discover::upwards::Options {
         // Only repositories owned by the current user, like Git without `safe.directory`.
         trust: gix::discover::upwards::TrustPolicy::Required(gix::sec::Trust::Full),
+        // Only `.git` folders and files: a folder that merely looks like a bare repository is not one.
+        dot_git_only: true,
         ..Default::default()
     };
     match gix::ThreadSafeRepository::discover_opts(dir, discover, open_options) {
@@ -191,8 +250,13 @@ fn found(status: GitStatus) -> Found {
     Found { status, head: None }
 }
 
-/// Checks the size of an object before it is read, so a hostile repository cannot make us read gigabytes.
+/// Checks the size of an object before it is read. This is the size of the object itself: what a pack needs to build it
+/// (the objects it is a change of) is limited by `ALLOC_LIMIT_BYTES`.
 fn object_size(repo: &gix::Repository, id: gix::ObjectId) -> Option<u64> {
+    // A loose object that is a pipe or a huge file is not touched.
+    if !git_guard::loose_object_ok(&repo.common_dir().join("objects"), &id.to_hex().to_string()) {
+        return None;
+    }
     repo.find_header(id).ok().map(|h| h.size())
 }
 
@@ -201,6 +265,7 @@ fn find_in_head(
     repo: &gix::Repository,
     commit_id: gix::ObjectId,
     rela: &[&std::ffi::OsStr],
+    ignore_case: bool,
 ) -> Result<Option<(gix::ObjectId, gix::objs::tree::EntryMode)>, ()> {
     if object_size(repo, commit_id).ok_or(())? > MAX_COMMIT_BYTES {
         return Err(());
@@ -213,10 +278,14 @@ fn find_in_head(
         }
         let tree = repo.find_tree(tree_id).map_err(|_| ())?;
         let wanted = name.as_encoded_bytes();
-        let Some(entry) = tree.lookup_entry([wanted]).map_err(|_| ())? else {
+        let found = match tree.lookup_entry([wanted]).map_err(|_| ())? {
+            Some(entry) => Some((entry.mode(), entry.object_id())),
+            None if ignore_case => same_name_ignoring_case(&tree, wanted)?,
+            None => None,
+        };
+        let Some((mode, id)) = found else {
             return Ok(None);
         };
-        let (mode, id) = (entry.mode(), entry.object_id());
         if i + 1 == rela.len() {
             return Ok(Some((id, mode)));
         }
@@ -226,6 +295,49 @@ fn find_in_head(
         tree_id = id;
     }
     Ok(None)
+}
+
+/// On a file system that does not tell `Readme.md` from `README.md` (Windows, macOS), the file on disk may be spelled
+/// differently from the tree. The one entry that differs only in case is taken; two such entries are ambiguous and
+/// match nothing.
+fn same_name_ignoring_case(
+    tree: &gix::Tree<'_>,
+    wanted: &[u8],
+) -> Result<Option<(gix::objs::tree::EntryMode, gix::ObjectId)>, ()> {
+    let fold = |b: &[u8]| String::from_utf8_lossy(b).to_lowercase();
+    let wanted = fold(wanted);
+    let mut hit = None;
+    for entry in tree.iter() {
+        let entry = entry.map_err(|_| ())?;
+        if fold(entry.filename()) == wanted {
+            if hit.is_some() {
+                return Ok(None);
+            }
+            hit = Some((entry.mode(), entry.oid().to_owned()));
+        }
+    }
+    Ok(hit)
+}
+
+/// The name of a branch as shown: characters that change how text is drawn (the direction of text, invisible
+/// characters, control characters) are left out, and a very long name is cut. The name comes from the repository.
+pub fn clean_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    *c,
+                    '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2064}'
+                        | '\u{2066}'..='\u{206F}'
+                        | '\u{061C}'
+                        | '\u{FEFF}'
+                        | '\u{FFF9}'..='\u{FFFB}'
+                )
+        })
+        .take(MAX_BRANCH_CHARS)
+        .collect()
 }
 
 /// A string of the first characters of a commit id.
@@ -264,13 +376,51 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 
 /// Looks the file up. `cached` is what the cache already holds for it, so a file whose blob did not change since the
 /// last time is not read and decoded again.
-fn lookup(path: &Path, enc: TextEncoding, cached: Option<&CacheEntry>) -> Found {
+fn lookup(
+    path: &Path,
+    enc: TextEncoding,
+    cached: Option<&CacheEntry>,
+    results: &ResultCache,
+    ignore_case: bool,
+) -> Found {
     let Some(file) = real_path(path) else {
         return found(GitStatus::none(FileState::NoRepo));
     };
     let Some(dir) = file.parent() else {
         return found(GitStatus::none(FileState::NoRepo));
     };
+    // The files of the repository are looked at before `gix` opens any of them.
+    let stamp = match git_guard::check(dir) {
+        Ok(s) if s.is_empty() => return found(GitStatus::none(FileState::NoRepo)), // no `.git` above the file
+        Ok(s) => s,
+        Err(Reject::Refused) => return found(GitStatus::none(FileState::Refused)),
+        Err(Reject::Broken) => return found(GitStatus::none(FileState::Broken)),
+    };
+    if let Some(status) = results.get(&file, enc, &stamp) {
+        match (status.state, cached) {
+            (FileState::Tracked, Some(c)) if c.encoding == enc => {
+                return Found {
+                    status,
+                    head: Some((c.blob, c.text.clone())),
+                }
+            }
+            (FileState::Tracked, _) => {}
+            _ => return found(status),
+        }
+    }
+    results.lookups.fetch_add(1, Ordering::Relaxed);
+    let found_now = lookup_in_repo(&file, dir, enc, cached, ignore_case);
+    results.put(&file, enc, stamp, found_now.status.clone());
+    found_now
+}
+
+fn lookup_in_repo(
+    file: &Path,
+    dir: &Path,
+    enc: TextEncoding,
+    cached: Option<&CacheEntry>,
+    ignore_case: bool,
+) -> Found {
     let repo = match open_repo(dir) {
         Opened::Repo(r) => r,
         Opened::Missing => return found(GitStatus::none(FileState::NoRepo)),
@@ -289,12 +439,12 @@ fn lookup(path: &Path, enc: TextEncoding, cached: Option<&CacheEntry>) -> Found 
     };
     if head.is_unborn() {
         status.unborn = true;
-        status.branch = head.referent_name().map(|n| n.shorten().to_string());
+        status.branch = head.referent_name().map(|n| clean_name(&n.shorten().to_string()));
     } else if head.is_detached() {
         status.detached = true;
         status.branch = head.id().map(|id| short_id(id.detach()));
     } else {
-        status.branch = head.referent_name().map(|n| n.shorten().to_string());
+        status.branch = head.referent_name().map(|n| clean_name(&n.shorten().to_string()));
     }
     let Some(commit_id) = head.id().map(gix::Id::detach) else {
         return found(status); // no commit yet: nothing to compare with
@@ -303,13 +453,20 @@ fn lookup(path: &Path, enc: TextEncoding, cached: Option<&CacheEntry>) -> Found 
         status.state = FileState::RepoTooLarge;
         return found(status);
     }
-    let Some(workdir) = repo.workdir().and_then(real_path) else {
+    let Some(workdir) = repo.workdir() else {
         return found(status); // a bare repository: the file is not in a work tree
     };
-    let Some(rela) = components_below(&workdir, &file) else {
+    // The work tree can be moved with `core.worktree`. It is looked at on paper before anything is opened there.
+    if !git_guard::local(workdir) {
+        return found(GitStatus::none(FileState::Refused));
+    }
+    let Some(workdir) = real_path(workdir) else {
         return found(status);
     };
-    let (blob, mode) = match find_in_head(&repo, commit_id, &rela) {
+    let Some(rela) = components_below(&workdir, file) else {
+        return found(status);
+    };
+    let (blob, mode) = match find_in_head(&repo, commit_id, &rela, ignore_case) {
         Ok(Some(x)) => x,
         Ok(None) => return found(status),
         Err(()) => {
@@ -388,9 +545,23 @@ struct CacheEntry {
 }
 
 /// The `HEAD` version of the files that are open, so typing only compares text and reads no repository.
-#[derive(Default)]
 pub struct GitCache {
     entries: Mutex<Vec<CacheEntry>>,
+    results: ResultCache,
+    /// Names are compared without regard to case where the file system does so (Windows, macOS).
+    ignore_case: bool,
+}
+
+// Not derivable: the case rule differs by system.
+#[allow(clippy::derivable_impls)]
+impl Default for GitCache {
+    fn default() -> Self {
+        GitCache {
+            entries: Mutex::default(),
+            results: ResultCache::default(),
+            ignore_case: cfg!(any(windows, target_os = "macos")),
+        }
+    }
 }
 
 impl GitCache {
@@ -407,7 +578,7 @@ impl GitCache {
                 text: e.text.clone(),
             })
         };
-        let result = lookup(path, enc, cached.as_ref());
+        let result = lookup(path, enc, cached.as_ref(), &self.results, self.ignore_case);
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|e| e.path != path);
         if let Some((blob, text)) = result.head {
@@ -428,6 +599,8 @@ impl GitCache {
     pub fn forget(&self, path: &Path) {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|e| e.path != path);
+        drop(guard);
+        self.results.forget(&real_path(path).unwrap_or_else(|| path.to_path_buf()));
     }
 
     /// Compares `text`, the text in the editor, with the `HEAD` version that [`GitCache::refresh`] found.
@@ -465,7 +638,7 @@ pub fn marks_between(head: &str, text: &str) -> Marks {
     };
     let c = diff::compare(head, text, &options);
     let lines = c.b_lines;
-    let marks = c
+    let mut marks: Vec<Mark> = c
         .hunks
         .iter()
         .map(|h| match h.kind {
@@ -496,6 +669,20 @@ pub fn marks_between(head: &str, text: &str) -> Marks {
             },
         })
         .collect();
+    // Like Git, a missing final line break is a change of the last line ("\ No newline at end of file").
+    if lines > 0
+        && !head.is_empty()
+        && head.ends_with('\n') != text.ends_with('\n')
+        && !marks
+            .iter()
+            .any(|m| matches!(m.kind, MarkKind::Added | MarkKind::Changed) && (m.line..m.line + m.len).contains(&lines))
+    {
+        marks.push(Mark {
+            kind: MarkKind::Changed,
+            line: lines,
+            len: 1,
+        });
+    }
     Marks {
         state: FileState::Tracked,
         marks,
@@ -624,8 +811,8 @@ mod tests {
         let lf = work.join("a.txt");
         assert!(cache.refresh(&lf, "UTF-8").state.has_markers());
         assert!(cache.marks(&lf, "one\r\ntwo\r\nthree\r\n").marks.is_empty());
-        // A missing final line break is not a change either.
-        assert!(cache.marks(&lf, "one\ntwo\nthree").marks.is_empty());
+        // A missing final line break is a change of the last line, as in Git.
+        assert_eq!(kinds(&cache.marks(&lf, "one\ntwo\nthree")), vec![(MarkKind::Changed, 3, 1)]);
     }
 
     #[test]
@@ -1132,5 +1319,351 @@ mod tests {
             t.elapsed()
         );
         assert_eq!(m.marks.len(), 2);
+    }
+}
+
+/// Repositories that are made to hurt: a pack that lies about its sizes, files that are huge or pipes, redirects off the
+/// machine. Nothing may crash, hang or use memory without bound, and nothing may reach another computer.
+#[cfg(test)]
+mod hostile {
+    use super::testutil::*;
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn blob_of_a(work: &Path) -> String {
+        git(work, &["rev-parse", "HEAD:a.txt"])
+    }
+
+    /// Looks the file up on another thread, so a lookup that waits for ever fails the test instead of hanging it.
+    fn status_within(path: &Path) -> GitStatus {
+        let p = path.to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(GitCache::default().refresh(&p, "UTF-8"));
+        });
+        rx.recv_timeout(Duration::from_secs(20))
+            .expect("the lookup did not return")
+    }
+
+    fn make_writable(p: &Path) {
+        if let Ok(m) = std::fs::metadata(p) {
+            let mut perm = m.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            perm.set_readonly(false);
+            let _ = std::fs::set_permissions(p, perm);
+        }
+    }
+
+    fn sparse(p: &Path, len: u64) {
+        make_writable(p);
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(p)
+            .unwrap();
+        f.set_len(len).unwrap();
+    }
+
+    #[test]
+    fn a_pack_that_claims_a_huge_base_is_refused_quickly() {
+        // The base says it is 6 GB (or 3 GB, three steps deep) and holds a few bytes. Without a limit on what one
+        // object may take, the delta is built in a buffer of that size.
+        for (claimed, depth) in [(6u64 << 30, 1usize), (3u64 << 30, 3)] {
+            let (_r, work) = repo_with_commit();
+            crate::git_testpack::craft(&work, &blob_of_a(&work), b"one\ntwo\nthree\n", claimed, depth);
+            let t = Instant::now();
+            let s = status_within(&work.join("a.txt"));
+            assert_eq!(s.state, FileState::Broken, "{claimed} {depth}: {s:?}");
+            assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+        }
+    }
+
+    #[test]
+    fn the_memory_limit_is_set_by_the_program_and_the_repository_cannot_raise_it() {
+        let (_r, work) = repo_with_commit();
+        let config = work.join(".git").join("config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[gitoxide \"objects\"]\n\tallocLimit = 99999999999\n[core]\n\tuseReplaceRefs = true\n");
+        std::fs::write(&config, text).unwrap();
+        let Opened::Repo(repo) = open_repo(&work) else {
+            panic!("the repository was not opened");
+        };
+        let c = repo.config_snapshot();
+        assert_eq!(c.integer("gitoxide.objects.allocLimit"), Some(ALLOC_LIMIT_BYTES as i64));
+        assert_eq!(c.boolean("core.useReplaceRefs"), Some(false));
+    }
+
+    #[test]
+    fn files_that_are_too_big_are_not_read() {
+        let cases: &[(&str, u64)] = &[
+            (".git/HEAD", 64 * 1024 + 1),
+            (".git/refs/heads/main", 64 * 1024 + 1),
+            (".git/config", 1024 * 1024 + 1),
+            (".git/packed-refs", 256 * 1024 * 1024 + 1),
+            (".git/commondir", 64 * 1024 + 1),
+        ];
+        for (file, len) in cases {
+            let (_r, work) = repo_with_commit();
+            sparse(&work.join(file), *len);
+            let t = Instant::now();
+            let s = status_within(&work.join("a.txt"));
+            assert!(!s.state.has_markers() && s.branch.is_none(), "{file}: {s:?}");
+            assert!(t.elapsed() < Duration::from_secs(10), "{file} took {:?}", t.elapsed());
+        }
+        // A `.git` file, and a loose object, that are too big.
+        let (_r, work) = repo_with_commit();
+        let moved = work.join("moved.git");
+        std::fs::rename(work.join(".git"), &moved).unwrap();
+        sparse(&work.join(".git"), 64 * 1024 + 1);
+        assert!(!status_within(&work.join("a.txt")).state.has_markers());
+        let (_r, work) = repo_with_commit();
+        let hex = blob_of_a(&work);
+        sparse(&work.join(".git/objects").join(&hex[..2]).join(&hex[2..]), 65 * 1024 * 1024);
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pipes_and_devices_do_not_make_the_lookup_wait_or_read_for_ever() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        let fifo = |p: &Path| {
+            let _ = std::fs::remove_file(p);
+            let c = CString::new(p.as_os_str().as_bytes()).unwrap();
+            // SAFETY: `c` is a NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        };
+        for file in [
+            ".git/HEAD",
+            ".git/refs/heads/main",
+            ".git/config",
+            ".git/packed-refs",
+            ".git/index",
+            ".git/commondir",
+        ] {
+            let (_r, work) = repo_with_commit();
+            fifo(&work.join(file));
+            let s = status_within(&work.join("a.txt"));
+            assert!(!s.state.has_markers(), "{file}: {s:?}");
+        }
+        // A pipe where a pack or a loose object is.
+        let (_r, work) = repo_with_commit();
+        git(&work, &["gc", "-q"]);
+        let pack = std::fs::read_dir(work.join(".git/objects/pack"))
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().extension().is_some_and(|x| x == "idx"))
+            .unwrap()
+            .path();
+        make_writable(&pack);
+        fifo(&pack);
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
+        let (_r, work) = repo_with_commit();
+        let hex = blob_of_a(&work);
+        let loose = work.join(".git/objects").join(&hex[..2]).join(&hex[2..]);
+        make_writable(&loose);
+        fifo(&loose);
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
+        // `HEAD` that is a link to a device that never ends.
+        let (_r, work) = repo_with_commit();
+        std::fs::remove_file(work.join(".git/HEAD")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", work.join(".git/HEAD")).unwrap();
+        let t = Instant::now();
+        assert!(!status_within(&work.join("a.txt")).state.has_markers());
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn a_pack_folder_with_thousands_of_entries_is_not_looked_at() {
+        let (_r, work) = repo_with_commit();
+        let dir = work.join(".git/objects/pack");
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..4200 {
+            std::fs::write(dir.join(format!("junk-{i}")), b"").unwrap();
+        }
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
+    }
+
+    #[test]
+    fn objects_borrowed_from_another_repository_are_refused() {
+        let (_r, work) = repo_with_commit();
+        let other = work.parent().unwrap().join("other");
+        std::fs::create_dir(&other).unwrap();
+        git(&other, &["init", "-q", "-b", "main"]);
+        let alternates = work.join(".git/objects/info/alternates");
+        std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
+        std::fs::write(&alternates, format!("{}\n", other.join(".git/objects").display())).unwrap();
+        let s = status_within(&work.join("a.txt"));
+        assert_eq!(s, GitStatus::none(FileState::Refused));
+        // Even an alternates file that says nothing useful is not followed, but an empty one is no redirect.
+        std::fs::write(&alternates, "").unwrap();
+        assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
+        std::fs::write(&alternates, "\n").unwrap();
+        assert_eq!(status_within(&work.join("a.txt")), GitStatus::none(FileState::Refused));
+    }
+
+    #[test]
+    fn redirects_to_other_computers_are_refused_before_anything_is_opened() {
+        for target in [
+            "//attacker.example/share/x.git",
+            r"\\attacker.example\share\x.git",
+            r"\\attacker.example@SSL\DavWWWRoot\x.git",
+            r"\\?\UNC\attacker.example\share\x.git",
+        ] {
+            // A `.git` file that points there.
+            let d = tempfile::tempdir().unwrap();
+            std::fs::write(d.path().join(".git"), format!("gitdir: {target}\n")).unwrap();
+            std::fs::write(d.path().join("f.txt"), "x\n").unwrap();
+            assert_eq!(
+                status_within(&d.path().join("f.txt")),
+                GitStatus::none(FileState::Refused),
+                "gitdir {target}"
+            );
+            // `commondir` and `core.worktree` of a repository that is otherwise fine.
+            let (_r, work) = repo_with_commit();
+            std::fs::write(work.join(".git/commondir"), format!("{target}\n")).unwrap();
+            assert_eq!(
+                status_within(&work.join("a.txt")),
+                GitStatus::none(FileState::Refused),
+                "commondir {target}"
+            );
+            let (_r, work) = repo_with_commit();
+            let config = work.join(".git/config");
+            let mut text = std::fs::read_to_string(&config).unwrap();
+            text.push_str(&format!("[core]\n\tworktree = {target}\n"));
+            std::fs::write(&config, text).unwrap();
+            assert_eq!(
+                status_within(&work.join("a.txt")),
+                GitStatus::none(FileState::Refused),
+                "core.worktree {target}"
+            );
+            let (_r, work) = repo_with_commit();
+            std::fs::write(
+                work.join(".git/config.worktree"),
+                format!("[core]\n\tworktree = {target}\n"),
+            )
+            .unwrap();
+            assert_eq!(
+                status_within(&work.join("a.txt")),
+                GitStatus::none(FileState::Refused),
+                "config.worktree {target}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redirect_to_a_place_on_this_computer_is_followed() {
+        let (_r, work) = repo_with_commit();
+        // A work tree whose repository is kept somewhere else (the way `git init --separate-git-dir` leaves it).
+        let dir = work.parent().unwrap().join("tree");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
+        std::fs::write(dir.join(".git"), format!("gitdir: {}\n", work.join(".git").display())).unwrap();
+        // The repository's own work tree is `work`; the file is in `tree`, which it does not contain.
+        let s = status_within(&dir.join("a.txt"));
+        assert_eq!(s.branch.as_deref(), Some("main"));
+        // A relative `gitdir:` is taken from the folder of the `.git` file.
+        let rel = work.parent().unwrap().join("rel");
+        std::fs::create_dir(&rel).unwrap();
+        std::fs::write(rel.join(".git"), "gitdir: ../work/.git\n").unwrap();
+        std::fs::write(rel.join("a.txt"), "x\n").unwrap();
+        assert_eq!(status_within(&rel.join("a.txt")).branch.as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn a_work_tree_set_on_another_computer_is_not_opened() {
+        // The same check on the answer of gix, for a way of naming the work tree the files above did not use.
+        assert!(!git_guard::local(Path::new("//attacker.example/share")));
+        assert!(!git_guard::local(Path::new(r"\\attacker.example\share")));
+        assert!(git_guard::local(Path::new("/tmp/x")));
+    }
+
+    #[test]
+    fn a_file_name_that_differs_in_case_matches_where_the_file_system_ignores_case() {
+        let (_r, work) = repo_with_commit();
+        std::fs::write(work.join("Readme.md"), "# one\n").unwrap();
+        commit_all(&work, "readme");
+        std::fs::rename(work.join("Readme.md"), work.join("README.md")).unwrap();
+        let file = work.join("README.md");
+        let strict = GitCache {
+            ignore_case: false,
+            ..GitCache::default()
+        };
+        assert_eq!(strict.refresh(&file, "UTF-8").state, FileState::Untracked);
+        let lenient = GitCache {
+            ignore_case: true,
+            ..GitCache::default()
+        };
+        assert_eq!(lenient.refresh(&file, "UTF-8").state, FileState::Tracked);
+        assert!(lenient.marks(&file, "# one\n").marks.is_empty());
+        // Two entries that differ only in case are ambiguous: no match.
+        std::fs::write(work.join("Ab.txt"), "1\n").unwrap();
+        std::fs::write(work.join("aB.txt"), "2\n").unwrap();
+        commit_all(&work, "two");
+        std::fs::write(work.join("AB.txt"), "3\n").unwrap();
+        assert_eq!(lenient.refresh(&work.join("AB.txt"), "UTF-8").state, FileState::Untracked);
+    }
+
+    #[test]
+    fn a_missing_final_line_break_is_a_change_of_the_last_line_like_in_git() {
+        let kinds = |m: &Marks| m.marks.iter().map(|m| (m.kind, m.line)).collect::<Vec<_>>();
+        assert_eq!(kinds(&marks_between("a\nb\n", "a\nb")), vec![(MarkKind::Changed, 2)]);
+        assert_eq!(kinds(&marks_between("a\nb", "a\nb\n")), vec![(MarkKind::Changed, 2)]);
+        assert!(marks_between("a\nb", "a\nb").marks.is_empty());
+        assert!(marks_between("a\nb\n", "a\nb\n").marks.is_empty());
+        // Already marked: not marked twice. Empty texts have no last line.
+        assert_eq!(kinds(&marks_between("a\nb\n", "a\nX")), vec![(MarkKind::Changed, 2)]);
+        assert!(marks_between("", "a").marks.iter().all(|m| m.kind == MarkKind::Added));
+        assert!(marks_between("a\n", "").marks.iter().all(|m| m.kind == MarkKind::Removed));
+    }
+
+    #[test]
+    fn a_branch_name_is_shown_without_characters_that_change_how_text_is_drawn() {
+        assert_eq!(clean_name("feature/x"), "feature/x");
+        assert_eq!(clean_name("a\u{202E}b\u{2066}c\u{200B}d\u{7}e\u{FEFF}"), "abcde");
+        assert_eq!(clean_name("blåbær-日本"), "blåbær-日本");
+        assert_eq!(clean_name(&"x".repeat(500)).chars().count(), MAX_BRANCH_CHARS);
+    }
+
+    #[test]
+    fn the_repository_is_looked_at_again_only_when_its_files_changed() {
+        let lookups = |c: &GitCache| c.results.lookups.load(Ordering::Relaxed);
+        let (_r, work) = repo_with_commit();
+        let f = work.join("a.txt");
+        let cache = GitCache::default();
+        assert_eq!(cache.refresh(&f, "UTF-8").state, FileState::Tracked);
+        cache.refresh(&f, "UTF-8");
+        cache.refresh(&f, "UTF-8");
+        assert_eq!(lookups(&cache), 1);
+        assert_eq!(cache.marks(&f, "one\nTWO\nthree\n").marks.len(), 1);
+        // A new commit and a new branch are seen.
+        std::fs::write(&f, "one\ntwo\nthree\nfour\n").unwrap();
+        commit_all(&work, "four");
+        git(&work, &["checkout", "-q", "-b", "other"]);
+        assert_eq!(cache.refresh(&f, "UTF-8").branch.as_deref(), Some("other"));
+        assert!(cache.marks(&f, "one\ntwo\nthree\nfour\n").marks.is_empty());
+        assert_eq!(lookups(&cache), 2);
+        cache.refresh(&f, "UTF-8");
+        assert_eq!(lookups(&cache), 2);
+        // A commit on the same branch (the branch file keeps its size, and can keep its time) is seen too.
+        std::fs::write(&f, "five\n").unwrap();
+        commit_all(&work, "five");
+        assert!(cache.refresh(&f, "UTF-8").state.has_markers());
+        assert_eq!(lookups(&cache), 3);
+        assert!(cache.marks(&f, "five\n").marks.is_empty());
+        // Another encoding is another answer; a change of the configuration is one too.
+        cache.refresh(&f, "ISO-8859-1");
+        assert_eq!(lookups(&cache), 4);
+        let config = work.join(".git/config");
+        let mut text = std::fs::read_to_string(&config).unwrap();
+        text.push_str("[user]\n\tname = Someone Else\n");
+        std::fs::write(&config, text).unwrap();
+        cache.refresh(&f, "ISO-8859-1");
+        assert_eq!(lookups(&cache), 5);
+        // A tab that was closed is forgotten.
+        cache.forget(&f);
+        cache.refresh(&f, "ISO-8859-1");
+        assert_eq!(lookups(&cache), 6);
     }
 }

@@ -530,6 +530,9 @@ export class Workspace {
     if (!next) return;
     if (id !== this.activeId) this.captureView();
     if (!(await this.ensureLoaded(next))) return;
+    // Already the tab that is shown: nothing to do. (Setting the stored state again would put back what the tab looked
+    // like when it was last left, and drop what was typed since, with its undo history.)
+    if (id === this.activeId && !next.large && next.state) return;
     this.activeId = id;
     if (next.large) {
       this.showLarge(next);

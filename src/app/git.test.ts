@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { gitMarkLines } from "../editor/gitGutter";
 import type { GitMarks, GitStatus } from "../lib/api";
-import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS } from "../lib/git";
+import { undo, undoDepth } from "@codemirror/commands";
+import { GIT_DEBOUNCE_MS, GIT_MAX_CHARS, GIT_RECHECK_MS, GIT_TIMEOUT_MS } from "../lib/git";
 
 const tracked: GitStatus = { state: "tracked", branch: "main", detached: false, unborn: false };
 let files: Record<string, string> = {};
@@ -90,14 +91,55 @@ describe("Git markers in the workspace", () => {
     expect(ws.isDirty(ws.active!)).toBe(false);
   });
 
-  it("puts the strip back when the same tab is shown again with an older editor state (start-up shows the tab twice)", async () => {
+  it("showing the tab that is already shown changes nothing: unsaved text and undo history stay, and so do the strip and markers", async () => {
     await ws.openPaths(["/r/a.txt"]);
     await flush();
-    expect(ws.view.dom.querySelector(".cm-git-gutter")).not.toBeNull();
-    await ws.activate(ws.active!.id);
+    ws.view.dispatch({ changes: { from: 0, insert: "typed " }, userEvent: "input.type" });
+    const doc = ws.active!;
+    await ws.activate(doc.id);
     await flush();
+    expect(ws.textOf(doc).startsWith("typed one")).toBe(true);
     expect(ws.view.dom.querySelector(".cm-git-gutter")).not.toBeNull();
-    expect([...gitMarkLines(ws.view.state)]).toEqual([[2, "changed"]]);
+    expect(undoDepth(ws.view.state)).toBe(1);
+    expect(undo(ws.view)).toBe(true);
+    expect(ws.textOf(doc).startsWith("one")).toBe(true);
+    // Another tab and back still restores what was typed there.
+    await ws.openPaths(["/r/b.txt"]);
+    ws.view.dispatch({ changes: { from: 0, insert: "in b " } });
+    await ws.activate(doc.id);
+    await ws.activate(ws.docs.find((d) => d.title === "b.txt")!.id);
+    expect(ws.view.state.doc.toString().startsWith("in b ")).toBe(true);
+  });
+
+  it("gives up on a repository that does not answer, once, and the editor keeps working", async () => {
+    gitRefresh.mockImplementationOnce(() => new Promise<GitStatus>(() => {}));
+    await ws.openPaths(["/r/a.txt"]);
+    await flush(GIT_TIMEOUT_MS + 1);
+    expect(gitInfo(ws.active)?.state).toBe("broken");
+    expect(gitRefresh).toHaveBeenCalledTimes(1);
+    ws.view.dispatch({ changes: { from: 0, insert: "ok" } });
+    await flush(GIT_RECHECK_MS + 1);
+    await ws.activate(ws.docs[0].id);
+    ws.view.dispatch({ changes: { from: 0, insert: "more" } });
+    await flush(GIT_DEBOUNCE_MS + 1);
+    expect(gitRefresh).toHaveBeenCalledTimes(1);
+    expect(gitMarks).not.toHaveBeenCalled();
+  });
+
+  it("tells the user once when a repository is not used because of whose it is or where it points", async () => {
+    statuses["/r/a.txt"] = { state: "untrusted", branch: null, detached: false, unborn: false };
+    statuses["/r/b.txt"] = { state: "refused", branch: null, detached: false, unborn: false };
+    await ws.openPaths(["/r/a.txt", "/r/b.txt"]);
+    await flush();
+    await ws.activate(ws.docs[0].id);
+    await flush(GIT_RECHECK_MS + 1);
+    await ws.activate(ws.docs[1].id);
+    await flush(GIT_RECHECK_MS + 1);
+    await ws.activate(ws.docs[0].id);
+    await flush();
+    expect(toasts.filter((m) => m.includes("a.txt") && m.includes("another user"))).toHaveLength(1);
+    expect(toasts.filter((m) => m.includes("b.txt") && m.includes("outside"))).toHaveLength(1);
+    expect(gitMarks).not.toHaveBeenCalled();
   });
 
   it("works the markers out again after typing stops, once, for the text as it is then", async () => {

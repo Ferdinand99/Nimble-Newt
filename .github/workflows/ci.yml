@@ -47,6 +47,10 @@ jobs:
       # The test hooks (see the build job) are compiled only with this feature; keep that code building and lint-clean.
       - run: cargo clippy -p nimble-newt --all-targets --features test-hooks -- -D warnings
       - run: cargo test --workspace
+      # The Git reader (docs/git.md) may only have the parts of gix that were reviewed: none that start programs. A new
+      # dependency could switch features on, so the set is checked against the list in scripts/check-gix-features.mjs.
+      - name: gix crates and features are as reviewed
+        run: cargo tree -p nimble-core -e features --prefix none --format '{p}' | node scripts/check-gix-features.mjs
 
   frontend:
     name: Frontend (typecheck, lint, test)
@@ -159,7 +163,8 @@ jobs:
       # also run here on Windows and macOS: the path checks of the Markdown view (drive letters, UNC paths,
       # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
       # store and atomic file writes, the EditorConfig lookup (Windows paths against section patterns) and the Git lookup
-      # (finding the repository, work trees and submodules, paths in the work tree, and that no program is started). Only
+      # (finding the repository, work trees and submodules, paths in the work tree, and that no program is started: on Windows
+      # with fake .exe and .cmd programs, see git_no_spawn_windows.rs). Only
       # the core crate is built for it.
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'

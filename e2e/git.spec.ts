@@ -156,11 +156,10 @@ test("changed and added lines get markers that are drawn, and they follow the te
   await page.keyboard.type("four");
   await expect(marks(page, "added")).toHaveCount(1);
   await expect(marks(page, "changed")).toHaveCount(1);
-  // Typing sends the text to the backend after a pause, not on every key.
-  const sent = await calls(page, "git_marks");
-  expect(sent.length).toBeGreaterThan(0);
-  expect(sent.length).toBeLessThan(5);
-  expect(sent[sent.length - 1].text).toBe("one\ntwo!\nthree\nfour\n");
+  // Typing sends the text to the backend after a pause, not on every key: the last text is the one that was typed, and
+  // there are fewer sends than the six keys typed (the last send is waited for, a slow machine may need more than one).
+  await expect.poll(async () => (await calls(page, "git_marks")).at(-1)?.text).toBe("one\ntwo!\nthree\nfour\n");
+  expect((await calls(page, "git_marks")).length).toBeLessThan(6);
   // Taking the changes back takes the markers away.
   for (let i = 0; i < 5; i++) await page.keyboard.press("Backspace");
   await page.locator(".cm-line").nth(1).click();

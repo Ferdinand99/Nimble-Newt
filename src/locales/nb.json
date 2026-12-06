@@ -608,7 +608,7 @@
  "toast.editorconfigPending": "EditorConfig ber om {what} i {name}. Fila blir som den er til du konverterer den med knappen i statuslinja.",
  "toast.editorconfigConverted": "Konvertert til {what}. Lagre for å skrive endringen til fila.",
  "settings.gitMarkers": "Vis Git-endringer",
- "settings.gitMarkersHint": "Markerer linjer som er lagt til, endret eller fjernet siden siste commit i margen, og viser grenen i statuslinja. Appen leser bare filene i repoet: den starter aldri noe program, ikke engang Git. Av for filer over 2 MB.",
+ "settings.gitMarkersHint": "Markerer linjer som er lagt til, endret eller fjernet siden siste commit i margen, og viser grenen i statuslinja. Appen leser bare filene i repoet: den starter aldri noe program, ikke engang Git. Av for filer over 2 MB. Manglende siste linjeskift regnes som en endring, som i Git.",
  "git.branch": "{branch}",
  "git.detached": "{id} (frakoblet)",
  "git.unborn": "{branch} (ingen commit ennå)",
@@ -623,5 +623,7 @@
  "git.mark.removed": "Linjer fjernet over",
  "git.mark.removedEnd": "Linjer fjernet under",
  "toast.gitTooLarge": "Git-markering er av for {name}: fila er for stor (over 2 MB).",
- "toast.gitRepoTooLarge": "Git-markering er av for {name}: repoet er for stort."
+ "toast.gitRepoTooLarge": "Git-markering er av for {name}: repoet er for stort.",
+ "toast.gitUntrusted": "Git-markering er av for {name}: repoet tilhører en annen bruker, eller stasjonen kan ikke si hvem som eier det.",
+ "toast.gitRefused": "Git-markering er av for {name}: repoet når utenfor denne datamaskinen (delte objekter eller en nettverkssti)."
 }

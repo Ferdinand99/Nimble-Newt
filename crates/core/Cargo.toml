@@ -38,3 +38,8 @@ libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
+
+# Has its own `main`: a copy of the program under the name `git.exe` (and so on) is the fake that must never be started.
+[[test]]
+name = "git_no_spawn_windows"
+harness = false
