@@ -1943,8 +1943,10 @@ mod hostile {
         let (_r, work) = repo_with_commit();
         let f = work.join("a.txt");
         let cache = GitCache::default();
-        let busy = cache.results.begin(&work).expect("free");
-        assert!(cache.results.begin(&work).is_none());
+        // The folder as the lookup spells it (with the links of the path resolved).
+        let dir = real_path(&work).unwrap();
+        let busy = cache.results.begin(&dir).expect("free");
+        assert!(cache.results.begin(&dir).is_none());
         let before = cache.results.lookups.load(Ordering::Relaxed);
         assert_eq!(cache.refresh(&f, "UTF-8").state, FileState::Broken);
         assert_eq!(cache.results.lookups.load(Ordering::Relaxed), before);
