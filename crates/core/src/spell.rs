@@ -11,6 +11,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::SystemTime;
 
@@ -33,6 +34,10 @@ pub const MAX_USER_WORDS: usize = 50_000;
 const MAX_USER_FILE: u64 = 2 * 1024 * 1024;
 /// A decoded word list is never bigger than this (bytes): a guard against a corrupt or hostile archive.
 const MAX_DIC_BYTES: u64 = 64 * 1024 * 1024;
+/// Words longer than this (letters) get no n-gram suggestions: they take seconds in a big list and find little.
+pub const NGRAM_MAX_CHARS: usize = 18;
+/// A part of a compound that is left as it is when the other part is mended is at least this long (letters).
+const KEPT_MIN: usize = 5;
 /// The shortest part of a compound word, and the most parts one has.
 const MIN_PART: usize = 3;
 const MAX_PARTS: usize = 4;
@@ -370,6 +375,8 @@ pub struct Report {
 /// What the program remembers about the user's own words of one language.
 struct UserWords {
     words: BTreeSet<String>,
+    /// Words accepted until the program is closed ("Ignore"); they are not in the file.
+    ignored: BTreeSet<String>,
     path: PathBuf,
     /// The modification time of the file when it was last read or written by us; a different one means somebody edited it.
     seen: Option<SystemTime>,
@@ -377,7 +384,10 @@ struct UserWords {
 
 struct Loaded {
     lang: &'static Language,
-    dict: RwLock<Dictionary>,
+    /// The word list that ships. It is never changed after it is built, so a long suggestion job never keeps anybody waiting.
+    dict: Dictionary,
+    /// The user's words and the ignored ones, in a small dictionary of their own that uses the same rules.
+    extra: RwLock<Dictionary>,
     user: Mutex<UserWords>,
 }
 
@@ -388,6 +398,10 @@ type Slot = Arc<OnceLock<std::result::Result<Arc<Loaded>, String>>>;
 pub struct SpellChecker {
     dir: PathBuf,
     langs: Mutex<HashMap<&'static str, Slot>>,
+    /// Counts the questions for corrections. Only one is worked on at a time, and one that a newer question has
+    /// overtaken is dropped before it starts (see [`SpellChecker::suggest`]).
+    suggest_gen: AtomicU64,
+    suggest_gate: Mutex<()>,
 }
 
 fn bad(msg: impl Into<String>) -> Error {
@@ -426,15 +440,25 @@ fn read_user_file(path: &Path) -> (BTreeSet<String>, Option<SystemTime>) {
     (words, seen)
 }
 
-fn build_dictionary(lang: &Language, user: &BTreeSet<String>) -> Result<Dictionary> {
+/// The word list of a language, decoded and parsed.
+fn build_dictionary(lang: &Language) -> Result<Dictionary> {
     let mut raw = Vec::new();
     flate2::read::GzDecoder::new(lang.dic_gz)
         .take(MAX_DIC_BYTES)
         .read_to_end(&mut raw)?;
     let dic = String::from_utf8(raw).map_err(|_| bad("the word list is not UTF-8"))?;
-    let mut dict = Dictionary::new(lang.aff, &dic)
-        .map_err(|e| bad(format!("the word list of {} is not valid: {e}", lang.id)))?;
-    for w in user {
+    Dictionary::new(lang.aff, &dic)
+        .map_err(|e| bad(format!("the word list of {} is not valid: {e}", lang.id)))
+}
+
+/// A small dictionary with the language's rules and only the given words.
+fn build_extra<'a>(
+    lang: &Language,
+    words: impl IntoIterator<Item = &'a String>,
+) -> Result<Dictionary> {
+    let mut dict = Dictionary::new(lang.aff, "0\n")
+        .map_err(|e| bad(format!("the rules of {} are not valid: {e}", lang.id)))?;
+    for w in words {
         let _ = dict.add(w);
     }
     Ok(dict)
@@ -446,6 +470,8 @@ impl SpellChecker {
         Self {
             dir: dir.into(),
             langs: Mutex::new(HashMap::new()),
+            suggest_gen: AtomicU64::new(0),
+            suggest_gate: Mutex::new(()),
         }
     }
 
@@ -473,36 +499,41 @@ impl SpellChecker {
             .entry(lang.id)
             .or_default()
             .clone();
-        // The map is not locked while the word list is decoded: other languages stay usable.
+        // The map is not locked while the word list is decoded: other languages stay usable. `get_or_init` lets
+        // one caller build it while the others wait, so a list is never built twice at the same time.
         let r = cell.get_or_init(|| {
             let path = self.user_path(lang);
             let (words, seen) = read_user_file(&path);
-            build_dictionary(lang, &words)
-                .map(|dict| {
-                    Arc::new(Loaded {
+            build_dictionary(lang)
+                .and_then(|dict| {
+                    let extra = build_extra(lang, &words)?;
+                    Ok(Arc::new(Loaded {
                         lang,
-                        dict: RwLock::new(dict),
-                        user: Mutex::new(UserWords { words, path, seen }),
-                    })
+                        dict,
+                        extra: RwLock::new(extra),
+                        user: Mutex::new(UserWords {
+                            words,
+                            ignored: BTreeSet::new(),
+                            path,
+                            seen,
+                        }),
+                    }))
                 })
                 .map_err(|e| e.to_string())
         });
         r.clone().map_err(Error::Msg)
     }
 
-    /// Reads the user's file again when it changed on disk since we last looked (the user edited it, for example to remove a word).
+    /// Reads the user's file again when it changed on disk since we last looked (the user edited it, for example to remove a
+    /// word). Only the small dictionary of the user's words is built again, and one caller at a time does it.
     fn refresh_user(&self, l: &Loaded) {
-        let (path, known) = {
-            let u = l.user.lock().unwrap();
-            (u.path.clone(), u.seen)
-        };
-        if std::fs::metadata(&path).and_then(|m| m.modified()).ok() == known {
+        let mut u = l.user.lock().unwrap();
+        if std::fs::metadata(&u.path).and_then(|m| m.modified()).ok() == u.seen {
             return;
         }
-        let (words, seen) = read_user_file(&path);
-        if let Ok(dict) = build_dictionary(l.lang, &words) {
-            *l.dict.write().unwrap() = dict;
-            let mut u = l.user.lock().unwrap();
+        let (words, seen) = read_user_file(&u.path);
+        if let Ok(extra) = build_extra(l.lang, words.iter().chain(u.ignored.iter())) {
+            *l.extra.write().unwrap() = extra;
             u.words = words;
             u.seen = seen;
         }
@@ -521,14 +552,15 @@ impl SpellChecker {
             Some((i, _)) => (&text[..i], true),
             None => (text, false),
         };
-        let dict = l.dict.read().unwrap();
+        let extra = l.extra.read().unwrap();
+        let known = |w: &str| l.dict.check(w) || extra.check(w);
         let mut seen: HashMap<&str, bool> = HashMap::new();
         let mut misses = Vec::new();
         let mut truncated = cut;
         for t in tokenize(text) {
             let ok = *seen
                 .entry(t.text)
-                .or_insert_with(|| word_ok(&dict, l.lang.compounds, t.text));
+                .or_insert_with(|| word_ok(&known, l.lang.compounds, t.text));
             if !ok {
                 if misses.len() >= MAX_MISSES {
                     truncated = true;
@@ -547,19 +579,51 @@ impl SpellChecker {
     pub fn check_word(&self, lang: &str, word: &str) -> Result<bool> {
         let l = self.loaded(lang)?;
         self.refresh_user(&l);
-        let dict = l.dict.read().unwrap();
-        Ok(word_ok(&dict, l.lang.compounds, word))
+        let extra = l.extra.read().unwrap();
+        Ok(word_ok(
+            &|w: &str| l.dict.check(w) || extra.check(w),
+            l.lang.compounds,
+            word,
+        ))
     }
 
     /// Corrections for a word, best first, at most [`MAX_SUGGESTIONS`].
+    ///
+    /// Looking for similar words in the whole list (n-gram suggestions) takes a third of a second for a short Norwegian word
+    /// and seconds for a long one, so it is only done for words up to [`NGRAM_MAX_CHARS`] letters. For longer words (and,
+    /// in a language with compounds, for any word that is a compound with one wrong part) the corrections are single edits
+    /// of the word, and of the part that is wrong. Only one question is worked on at a time; a question that a newer one
+    /// has overtaken while it waited is dropped (it returns nothing): its answer would not be looked at. Nothing here
+    /// holds a lock that "Add to dictionary" needs.
     pub fn suggest(&self, lang: &str, word: &str) -> Result<Vec<String>> {
         let l = self.loaded(lang)?;
-        if word.chars().count() > MAX_WORD_CHARS {
+        let n = word.chars().count();
+        if n > MAX_WORD_CHARS {
             return Ok(Vec::new());
         }
-        let dict = l.dict.read().unwrap();
+        let mine = self.suggest_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        let _turn = self.suggest_gate.lock().unwrap();
+        if self.suggest_gen.load(Ordering::SeqCst) != mine {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
-        dict.suggest(word, &mut out);
+        l.dict
+            .suggester()
+            .with_ngram_suggestions(n <= NGRAM_MAX_CHARS)
+            .suggest(word, &mut out);
+        if l.lang.compounds && out.len() < MAX_SUGGESTIONS {
+            let extra = l.extra.read().unwrap();
+            let known = |w: &str| l.dict.check(w) || extra.check(w);
+            let mut mended = Vec::new();
+            compound_suggestions(&l.dict, &known, word, &mut mended);
+            // For a long word they are the best there are; for a short one the similar words come first.
+            if n > NGRAM_MAX_CHARS {
+                mended.append(&mut out);
+                out = mended;
+            } else {
+                out.append(&mut mended);
+            }
+        }
         let mut seen = BTreeSet::new();
         out.retain(|s| {
             s != word
@@ -604,48 +668,53 @@ impl SpellChecker {
             .and_then(|m| m.modified())
             .ok();
         user.words = next;
-        let _ = l.dict.write().unwrap().add(word);
+        let _ = l.extra.write().unwrap().add(word);
         Ok(true)
     }
 
-    /// Accepts a word until the program is closed (or the user's file changes), without writing it anywhere.
+    /// Accepts a word until the program is closed, without writing it anywhere. It also stays accepted when the user's
+    /// file is read again.
     pub fn ignore_word(&self, lang: &str, word: &str) -> Result<()> {
         let word = word.trim();
         if !valid_user_word(word) {
             return Err(bad("this is not a word that can be ignored"));
         }
         let l = self.loaded(lang)?;
-        let _ = l.dict.write().unwrap().add(word);
+        let mut user = l.user.lock().unwrap();
+        if user.ignored.len() < MAX_USER_WORDS {
+            user.ignored.insert(word.to_owned());
+        }
+        let _ = l.extra.write().unwrap().add(word);
         Ok(())
     }
 }
 
-/// Whether the dictionary accepts the word. A hyphenated word is right when each part is; in a language with `compounds`
-/// a word that is not listed is also right when it is two to four listed words written together.
-fn word_ok(dict: &Dictionary, compounds: bool, word: &str) -> bool {
-    if dict.check(word) {
+/// Whether the dictionary accepts the word (`known` looks a word up). A hyphenated word is right when each part is; in a
+/// language with `compounds` a word that is not listed is also right when it is two to four listed words written together.
+fn word_ok(known: &dyn Fn(&str) -> bool, compounds: bool, word: &str) -> bool {
+    if known(word) {
         return true;
     }
     if word.contains('-') {
         return word
             .split('-')
             .filter(|p| !p.is_empty())
-            .all(|p| p.chars().count() < 2 || word_ok(dict, compounds, p));
+            .all(|p| p.chars().count() < 2 || word_ok(known, compounds, p));
     }
-    compounds && compound_ok(dict, word)
+    compounds && compound_ok(known, word)
 }
 
-fn compound_ok(dict: &Dictionary, word: &str) -> bool {
+fn compound_ok(known: &dyn Fn(&str) -> bool, word: &str) -> bool {
     let chars: Vec<char> = word.chars().collect();
     if chars.len() < 2 * MIN_PART || chars.len() > MAX_COMPOUND_CHARS {
         return false;
     }
-    split_ok(dict, &chars, 0, 1)
+    split_ok(known, &chars, 0, 1)
 }
 
 /// Whether `chars[start..]` is a compound: a first part that is a word (or a word with a linking `s` or `e`), and a rest
 /// that is a word or again a compound. `parts` counts the parts before this one.
-fn split_ok(dict: &Dictionary, chars: &[char], start: usize, parts: usize) -> bool {
+fn split_ok(known: &dyn Fn(&str) -> bool, chars: &[char], start: usize, parts: usize) -> bool {
     let len = chars.len();
     if len - start < 2 * MIN_PART {
         return false;
@@ -653,19 +722,78 @@ fn split_ok(dict: &Dictionary, chars: &[char], start: usize, parts: usize) -> bo
     let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
     for i in (start + MIN_PART)..=(len - MIN_PART) {
         let left = text(start, i);
-        let left_ok = dict.check(&left)
+        let left_ok = known(&left)
             || (matches!(chars[i - 1], 's' | 'e')
                 && i - start > MIN_PART
-                && dict.check(&text(start, i - 1)));
+                && known(&text(start, i - 1)));
         if !left_ok {
             continue;
         }
         let right = text(i, len);
-        if dict.check(&right) || (parts + 1 < MAX_PARTS && split_ok(dict, chars, i, parts + 1)) {
+        if known(&right) || (parts + 1 < MAX_PARTS && split_ok(known, chars, i, parts + 1)) {
             return true;
         }
     }
     false
+}
+
+/// For a compound with one wrong part (`barnehagelærerutdaningen`): the word with that part corrected. The word is cut
+/// at the places where one side is a word (or a compound) and the other is not; for the few cuts that leave the shortest
+/// wrong side, the wrong side gets single-edit corrections, which are cheap, and is put together with the side that is right.
+fn compound_suggestions(
+    dict: &Dictionary,
+    known: &dyn Fn(&str) -> bool,
+    word: &str,
+    out: &mut Vec<String>,
+) {
+    let chars: Vec<char> = word.chars().collect();
+    let n = chars.len();
+    if !(2 * MIN_PART + 1..=MAX_COMPOUND_CHARS).contains(&n) || known(word) {
+        return;
+    }
+    let text = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    // (length of the wrong side, cut place, whether the left side is the wrong one)
+    let mut cuts: Vec<(usize, usize, bool)> = Vec::new();
+    for i in MIN_PART..=n - MIN_PART {
+        let (left, right) = (text(0, i), text(i, n));
+        // A first part may end in the linking s or e of a compound.
+        let left_ok = word_ok(known, true, &left)
+            || (matches!(chars[i - 1], 's' | 'e')
+                && i > MIN_PART
+                && word_ok(known, true, &text(0, i - 1)));
+        // The part that is right must be a real part of the word, not a short piece that happens to be one.
+        match (left_ok, word_ok(known, true, &right)) {
+            (true, false) if i >= KEPT_MIN => cuts.push((n - i, i, false)),
+            (false, true) if n - i >= KEPT_MIN => cuts.push((i, i, true)),
+            _ => {}
+        }
+    }
+    cuts.sort();
+    for (_, i, left_wrong) in cuts.into_iter().take(3) {
+        let (wrong, kept) = if left_wrong {
+            (text(0, i), text(i, n))
+        } else {
+            (text(i, n), text(0, i))
+        };
+        let mut fixes = Vec::new();
+        dict.suggester()
+            .with_ngram_suggestions(false)
+            .suggest(&wrong, &mut fixes);
+        for f in fixes
+            .into_iter()
+            .filter(|f| f.chars().count() >= MIN_PART)
+            .take(2)
+        {
+            let whole = if left_wrong {
+                format!("{f}{kept}")
+            } else {
+                format!("{kept}{f}")
+            };
+            if word_ok(known, true, &whole) {
+                out.push(whole);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -903,6 +1031,100 @@ mod tests {
     }
 
     #[test]
+    fn long_words_get_their_corrections_quickly_and_a_compound_is_mended_at_its_wrong_part() {
+        use std::time::{Duration, Instant};
+        let (c, _d) = checker();
+        c.warm_up("nb").unwrap();
+        // 47 letters with a wrong last part, 24 and 31 letters, and 64 letters of nonsense.
+        let cases = [
+            (
+                "kommunestyrerepresentantenesreiseregningsskjemma",
+                "kommunestyrerepresentantenesreiseregningsskjema",
+            ),
+            ("barnehagelærerutdaningen", "barnehagelærerutdanningen"),
+            (
+                "sommerferiehusetsutleiekontrakkt",
+                "sommerferiehusetsutleiekontrakt",
+            ),
+        ];
+        for (wrong, right) in cases {
+            let t = Instant::now();
+            let s = c.suggest("nb", wrong).unwrap();
+            let took = t.elapsed();
+            assert!(took < Duration::from_millis(1500), "{wrong}: {took:?}");
+            assert!(s.contains(&right.to_owned()), "{wrong}: {s:?} in {took:?}");
+        }
+        let t = Instant::now();
+        let _ = c.suggest("nb", &"qxz".repeat(21)).unwrap();
+        assert!(
+            t.elapsed() < Duration::from_millis(1500),
+            "{:?}",
+            t.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_question_that_a_newer_one_overtook_is_dropped_and_only_one_runs_at_a_time() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (c, _d) = checker();
+        c.warm_up("en-US").unwrap();
+        // Hold the turn, as a long question would, and ask twice.
+        let turn = c.suggest_gate.lock().unwrap();
+        std::thread::scope(|s| {
+            let first = s.spawn(|| c.suggest("en-US", "teh"));
+            while c.suggest_gen.load(SeqCst) < 1 {
+                std::thread::yield_now();
+            }
+            let second = s.spawn(|| c.suggest("en-US", "teh"));
+            while c.suggest_gen.load(SeqCst) < 2 {
+                std::thread::yield_now();
+            }
+            drop(turn);
+            assert!(first.join().unwrap().unwrap().is_empty());
+            assert!(second.join().unwrap().unwrap().contains(&"the".to_owned()));
+        });
+    }
+
+    #[test]
+    fn adding_a_word_does_not_wait_for_a_long_question() {
+        let (c, _d) = checker();
+        c.warm_up("nb").unwrap();
+        std::thread::scope(|s| {
+            let slow = s.spawn(|| c.suggest("nb", "skjemmaet"));
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            let t = std::time::Instant::now();
+            c.add_word("nb", "Zorbulon").unwrap();
+            assert!(
+                t.elapsed() < std::time::Duration::from_millis(200),
+                "{:?}",
+                t.elapsed()
+            );
+            assert!(c.check_word("nb", "Zorbulon").unwrap());
+            slow.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn an_ignored_word_stays_accepted_when_the_user_file_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("spelling");
+        let c = SpellChecker::new(&path);
+        c.ignore_word("en-US", "Zorbulon").unwrap();
+        c.add_word("en-US", "Flurbo").unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::write(path.join("en-US.txt"), "Plonk\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path.join("en-US.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        assert!(c.check_word("en-US", "Plonk").unwrap());
+        assert!(!c.check_word("en-US", "Flurbo").unwrap());
+        assert!(c.check_word("en-US", "Zorbulon").unwrap());
+    }
+
+    #[test]
     fn an_unknown_language_is_an_error() {
         let (c, _d) = checker();
         assert!(c.check("xx", "text").is_err());
@@ -1108,6 +1330,12 @@ mod tests {
             ("nb", "barnehgae"),
             ("nb", "sommerferihus"),
             ("nb", "skjemmaet"),
+            ("nb", "barnehagelærerutdaningen"),
+            ("nb", "kommunestyrerepresentantenesreiseregningsskjemma"),
+            (
+                "nb",
+                "qxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxzqxz",
+            ),
         ] {
             let t = Instant::now();
             let s = c.suggest(lang, w).unwrap();

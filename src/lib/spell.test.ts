@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dictionaryForTag, parseTabLang, planFor, planKey, SPELL_FALLBACK, spellModeOf, type PlanInput } from "./spell";
+import { dictionaryForTag, parseTabLang, planFor, planKey, spellModeOf, statusFor, type PlanInput } from "./spell";
 
 const available = ["en-US", "en-GB", "nb"];
 const base: PlanInput = { enabled: true, code: false, language: "auto", uiTag: "en", tabLang: null, docLang: "markdown", available };
@@ -15,14 +15,15 @@ describe("which dictionary follows the interface language", () => {
     expect(dictionaryForTag("en", available)).toBe("en-US");
     expect(dictionaryForTag("en-AU", available)).toBe("en-US");
   });
-  it("treats Norwegian (no) and Nynorsk like Bokmål, which is the Norwegian dictionary that ships", () => {
+  it("treats Norwegian (no) as Bokmål, which is the Norwegian dictionary that ships, but not Nynorsk", () => {
     expect(dictionaryForTag("no", available)).toBe("nb");
-    expect(dictionaryForTag("nn-NO", available)).toBe("nb");
+    expect(dictionaryForTag("no-NO", available)).toBe("nb");
+    expect(dictionaryForTag("nn", available)).toBeNull();
+    expect(dictionaryForTag("nn-NO", available)).toBeNull();
   });
-  it("gives a language without a dictionary English (US), and never an id that is not shipped", () => {
-    expect(dictionaryForTag("de", available)).toBe(SPELL_FALLBACK);
-    expect(dictionaryForTag("ja-JP", available)).toBe("en-US");
-    expect(dictionaryForTag("de", ["nb"])).toBe("nb");
+  it("gives a language without a dictionary no dictionary: nothing is guessed", () => {
+    expect(dictionaryForTag("de", available)).toBeNull();
+    expect(dictionaryForTag("ja-JP", available)).toBeNull();
     expect(dictionaryForTag("de", [])).toBeNull();
   });
 });
@@ -55,11 +56,37 @@ describe("what is checked in a tab", () => {
     expect(planFor({ ...base, language: "xx" })?.lang).toBe("en-US");
     expect(planFor({ ...base, available: [] })).toBeNull();
   });
+  it("checks nothing, by default, when there is no dictionary for the interface language", () => {
+    expect(planFor({ ...base, uiTag: "de" })).toBeNull();
+    expect(planFor({ ...base, uiTag: "nn" })).toBeNull();
+    // A dictionary picked in the settings or for the tab is used whatever the interface language is.
+    expect(planFor({ ...base, uiTag: "de", language: "en-GB" })?.lang).toBe("en-GB");
+    expect(planFor({ ...base, uiTag: "de", tabLang: "nb" })?.lang).toBe("nb");
+  });
   it("gives plans that check the same way the same key", () => {
     expect(planKey(planFor(base))).toBe(planKey(planFor({ ...base, uiTag: "en-US" })));
     expect(planKey(planFor(base))).not.toBe(planKey(planFor({ ...base, uiTag: "nb" })));
     expect(planKey(planFor(base))).not.toBe(planKey(planFor({ ...base, docLang: "plaintext" })));
     expect(planKey(null)).toBe("off");
+  });
+});
+
+describe("what the status bar says", () => {
+  it("names the dictionary of a checked tab", () => {
+    expect(statusFor(base)).toBe("on");
+    expect(statusFor({ ...base, docLang: "plaintext" })).toBe("on");
+  });
+  it("says that nothing is checked, and lets the user pick, when the interface language has no dictionary", () => {
+    expect(statusFor({ ...base, uiTag: "de" })).toBe("noDictionary");
+    expect(statusFor({ ...base, uiTag: "nn-NO" })).toBe("noDictionary");
+    expect(statusFor({ ...base, uiTag: "de", tabLang: "en-GB" })).toBe("on");
+  });
+  it("shows an item for a tab that was switched off by hand, and none for tabs that are not checked at all", () => {
+    expect(statusFor({ ...base, tabLang: "off" })).toBe("tabOff");
+    expect(statusFor({ ...base, enabled: false })).toBe("none");
+    expect(statusFor({ ...base, docLang: "rust" })).toBe("none");
+    expect(statusFor({ ...base, docLang: "rust", code: true })).toBe("on");
+    expect(statusFor({ ...base, docLang: "rust", code: true, uiTag: "de" })).toBe("noDictionary");
   });
 });
 

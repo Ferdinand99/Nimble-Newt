@@ -641,7 +641,7 @@
  "settings.spellcheckCode": "Also check code",
  "settings.spellcheckCodeHint": "Checks the comments and strings of source code too. Names in code (camelCase, snake_case, numbers, web addresses) are skipped.",
  "settings.spellLanguage": "Spelling language",
- "settings.spellLanguageHint": "For tabs that have not picked one in the status bar. Automatic follows the interface language, and uses English (US) when there is no dictionary for it.",
+ "settings.spellLanguageHint": "For tabs that have not picked one in the status bar. Automatic follows the interface language. When there is no dictionary for it, nothing is checked until you pick a language in the status bar.",
  "spell.on": "Spell checking is on",
  "spell.off": "Spell checking is off",
  "spell.settingOff": "Spell checking is switched off in the settings. This tab is checked when it is switched on.",
@@ -657,5 +657,6 @@
  "spell.openDictionary": "Open my dictionary",
  "spell.pickLanguage": "Spelling language for this tab",
  "spell.statusOff": "Spelling off",
- "spell.statusTitle": "Spelling language of this tab (click to change)"
+ "spell.statusTitle": "Spelling language of this tab (click to change)",
+ "spell.statusNoDictionary": "There is no dictionary for the interface language, so nothing is checked. Click to pick one."
 }

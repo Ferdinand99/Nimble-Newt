@@ -177,14 +177,30 @@
       "version": "3.0",
       "intro": [
         "The spell checker ships a Norwegian Bokmål word list (crates/core/dictionaries/nb), compressed with gzip and not",
-        "changed otherwise. The text below says where it comes from and under which licences."
+        "changed otherwise. The text below says where it comes from and under which licences: Ordbanken (CC BY 4.0), word lists of",
+        "CLARINO Bergen (CLARIN PUB +BY), words from Språkrådet, and the word list of the spell-norwegian project (GNU GPL version 2",
+        "or any later version, used under version 3: its text follows the next section)."
       ],
       "licenseFile": "crates/core/dictionaries/nb/LICENSE.txt",
-      "licenseSha256": "4651400c0bfb5120f96ebf9f590f47d5b61b0b6e7bf18427b16b51d9fb4e34f8",
+      "licenseSha256": "cedf33d4693b45993916a93a41fa3f1bda3ce0d11e4f9fa7cf960ab344ed1dcf",
       "files": {
         "crates/core/dictionaries/nb/nb_NO.aff": "336328abf09630f25e59203bb748a38441db9b8be7e6fed80daea8622d6dc696",
-        "crates/core/dictionaries/nb/nb_NO.dic.gz": "3309c3733f5fc47559c0263110181077c3a9fadb0a5e1cf2e6a9fd9d80b11701"
+        "crates/core/dictionaries/nb/nb_NO.dic.gz": "3309c3733f5fc47559c0263110181077c3a9fadb0a5e1cf2e6a9fd9d80b11701",
+        "crates/core/dictionaries/nb/GPL-3.0.txt": "1b3782ccad7b8614100cda30d3faf42fc39f2e97932908c543005053b654ca68"
       }
+    },
+    {
+      "title": "GNU General Public License, version 3 (Norwegian dictionary)",
+      "package": "GNU General Public License v3 (text)",
+      "version": "3",
+      "intro": [
+        "This is the licence under which the Norwegian Bokmål word list uses the words of the spell-norwegian project (see the",
+        "previous section). The text is that of the Free Software Foundation, https://www.gnu.org/licenses/gpl-3.0.txt, up to",
+        "\"END OF TERMS AND CONDITIONS\"; the instructions on how to apply the licence to a new program, which follow it in the",
+        "original, are left out."
+      ],
+      "licenseFile": "crates/core/dictionaries/nb/GPL-3.0.txt",
+      "licenseSha256": "1b3782ccad7b8614100cda30d3faf42fc39f2e97932908c543005053b654ca68"
     }
   ]
 }

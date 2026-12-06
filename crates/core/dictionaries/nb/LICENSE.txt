@@ -8,8 +8,8 @@ that it is compressed with gzip (nb_NO.dic.gz):
   SHA-256 of the uncompressed file: aadaf9ea6b437b4edada54a2084e1c8dc00029addc6dfb4e15637f8e798dacc1
 
 The word list is a list of whole word forms (708,615 entries); it uses no affix rules. Its maintainer is Lars Bungum.
-According to the README of that package (https://github.com/LibreOffice/dictionaries/blob/32b006a2c22a4ac7e8ed3f03346f7b3d85a970a4/no/README)
-it was made from these sources, each used under the licence named here:
+It is made from the sources below, each used under the licence named here. The first four are those that the README of that
+package (https://github.com/LibreOffice/dictionaries/blob/32b006a2c22a4ac7e8ed3f03346f7b3d85a970a4/no/README) names.
 
 1. Ordbanken, from Nasjonalbiblioteket (the National Library of Norway) / Språkbanken.
    Licence: Creative Commons Attribution 4.0 International (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
@@ -24,8 +24,22 @@ it was made from these sources, each used under the licence named here:
 
 4. Full forms of new words, made with the inflection rules of Ordbanken.
 
-The Nimble Newt build does not use the affix file, hyphenation patterns or thesaurus of that package, which come from the
-spell-norwegian project under the GNU GPL version 2. The file nb_NO.aff in Nimble Newt was written for Nimble Newt (AGPL-3.0-only).
+5. Words of the spell-norwegian project (https://alioth.debian.org/projects/spell-norwegian/, the word list of the earlier
+   Norwegian dictionaries of LibreOffice and of the Debian package "norwegian"). The README of the LibreOffice package does not
+   name this source for the word list (it names the project only for the affix file, hyphenation and thesaurus), but the list
+   contains it: comparing the list with the Ordbanken full forms (Språkbanken release 2022-02-01) and with the previous
+   LibreOffice list (version 2.2, which is spell-norwegian's) shows that 90,751 of the 708,615 entries are not Ordbanken full
+   forms, and that 85,939 of those are exact stems of spell-norwegian's list (among them malformed forms that Ordbanken does
+   not produce, local place and family names, and compounds that Ordbanken does not have).
+   Copyright (C) 2000 Rune Kleveland and (C) 2005-2006 the spell-norwegian maintainers.
+   Licence: GNU General Public License, version 2 or (at your option) any later version.
+   Nimble Newt uses this part under version 3 of the licence, which the "any later version" allows. The text of version 3 is
+   below. The AGPL-3.0, the licence of Nimble Newt, allows a work to be combined with one under the GPL version 3 (section 13 of
+   both licences). The word list as a whole is distributed on these terms, together with the attributions for the sources
+   above. Its source form is the file itself: nb_NO.dic.gz decompresses to the plain text file named above.
+
+The Nimble Newt build does not use the affix file, hyphenation patterns or thesaurus of that package (GNU GPL version 2 or any
+later version, from the spell-norwegian project). The file nb_NO.aff in Nimble Newt was written for Nimble Newt (AGPL-3.0-only).
 
 The licence "CLARIN PUB +BY" (https://www.kielipankki.fi/wp-content/uploads/CLARIN_PUB_BY_en.html), in full:
 
@@ -45,5 +59,11 @@ The licence "CLARIN PUB +BY" (https://www.kielipankki.fi/wp-content/uploads/CLAR
 
   General Use conditions
   BY: Attribution, i.e. acknowledgement of authorship, is required.
+
+  This license has been made in compliance with copyright agreements by WIPO - the World Intellectual Property
+  Organization. The rights granted in this license shall be so interpreted that in case applicable intellectual property
+  laws grant rights not mentioned in this license, they are also regarded as part of the rights to be licensed; the purpose
+  of this license is not to restrict any rights intended to be licensed within different legal systems. Additional rights to
+  the Resource may be agreed separately in writing.
 
   Persistent identifier for this license: http://urn.fi/urn:nbn:fi:lb-2019071721

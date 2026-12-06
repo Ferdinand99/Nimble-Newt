@@ -31,7 +31,7 @@ and that the switch in the settings turns it all off and on again.
 
 ## Spell checking
 
-`spell.spec.ts` uses the same real front end and stand-in backend, with a tiny list of misspelled words (the real checker and its dictionaries are tested in Rust). It checks that misspelled words in a Markdown tab get a wavy underline that is really drawn and that the code in the Markdown is not sent, that the right-click menu offers corrections and **Add to dictionary**, that typing underlines a word after a pause and not on every key, that a code file is only checked when **Also check code** is on (and then only its comments), that the language is picked in the status bar and checking can be switched off for a tab, and that the switch in the settings turns it all off and on again.
+`spell.spec.ts` uses the same real front end and stand-in backend, with a tiny list of misspelled words (the real checker and its dictionaries are tested in Rust). It checks that misspelled words in a Markdown tab get a wavy underline that is really drawn and that the code in the Markdown is not sent, that the right-click menu offers corrections and **Add to dictionary**, that typing underlines a word after a pause and not on every key, that a code file is only checked when **Also check code** is on (and then only its comments), that the language is picked in the status bar and checking can be switched off for a tab, that an interface language without a dictionary checks nothing until one is picked in the status bar, and that the switch in the settings turns it all off and on again.
 
 ## Run it
 

@@ -992,6 +992,17 @@ export class Workspace {
     }
   }
 
+  /** Reads the file of an open tab again when the tab has no unsaved changes (a program of ours wrote the file). A tab with changes is left alone: the usual conflict message follows when it is saved. */
+  async reloadClean(path: string): Promise<void> {
+    const doc = this.docs.find((d) => d.path === path && this.stateOf(d) && !d.large);
+    if (!doc || this.isDirty(doc)) return;
+    try {
+      this.replaceContents(doc, await this.readFile(path));
+    } catch {
+      // The file is gone or unreadable: the external-change check says so.
+    }
+  }
+
   private replaceContents(doc: Doc, f: OpenedFile): void {
     const st = this.stateOf(doc);
     if (!st) return;

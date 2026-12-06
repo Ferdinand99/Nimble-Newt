@@ -1,5 +1,5 @@
 import { gitInfo } from "../app/git";
-import { languageEntries, languageName, spellPlan } from "../app/spell";
+import { languageEntries, languageName, spellPlan, spellStatus } from "../app/spell";
 import { toggleRecording } from "../app/macros";
 import { setView } from "../app/markdownView";
 import { workspace } from "../app/workspace";
@@ -47,7 +47,8 @@ export function initStatusbar(): StatusHandles {
     if (d) workspace.convertToEditorConfig(d);
   });
   convert.hidden = true;
-  // The spell checking dictionary of the active tab: shown while the tab is checked or has spell checking switched off by hand.
+  // The spell checking dictionary of the active tab: shown while the tab is checked, has spell checking switched off by hand,
+  // or would be checked but there is no dictionary for the interface language (then it says so, and a click picks one).
   const spell = item("spell", (b) => spellMenu(b));
   spell.hidden = true;
   // The Git branch of the active file: only reads what the repository says, nothing to click.
@@ -100,14 +101,12 @@ export function initStatusbar(): StatusHandles {
 
   const renderSpell = () => {
     const d = workspace.active;
+    const state = spellStatus(d);
     const plan = spellPlan(d);
-    if (!d || d.large || (!plan && d.spellLang !== "off")) {
-      spell.hidden = true;
-      return;
-    }
-    spell.hidden = false;
-    spell.textContent = plan ? languageName(plan.lang) : t("spell.statusOff");
-    spell.title = t("spell.statusTitle");
+    spell.hidden = state === "none";
+    if (spell.hidden) return;
+    spell.textContent = state === "on" && plan ? languageName(plan.lang) : t("spell.statusOff");
+    spell.title = t(state === "noDictionary" ? "spell.statusNoDictionary" : "spell.statusTitle");
   };
 
   const render = () => {

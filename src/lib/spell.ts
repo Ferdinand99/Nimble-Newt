@@ -1,9 +1,6 @@
 // Which tabs are spell checked, and in which language. The checking itself is in the backend (`crates/core/src/spell.rs`)
 // and the underlining in `src/editor/spellcheck.ts`; this file is the part that decides, so that it can be tested alone.
 
-/** The dictionary used when nothing else says which one: most Markdown and text in repositories is English. */
-export const SPELL_FALLBACK = "en-US";
-
 /** The editor languages whose text is prose. Everything else is code: only its comments and strings are checked, and only when the user asks. */
 const PROSE = new Set(["plaintext", "markdown"]);
 
@@ -21,19 +18,17 @@ export interface SpellPlan {
 }
 
 /**
- * The dictionary for a system or interface language tag ("nb", "no", "nn-NO", "en-GB", "de"): the one with that exact id
- * (ignoring case), else the first for the same base language, else English (US) (a language without a dictionary gets
- * English), else the first dictionary there is.
+ * The dictionary for a system or interface language tag ("nb", "no", "en-GB", "de"): the one with that exact id (ignoring
+ * case), else the first for the same base language, else none. "no" (Norwegian) is Bokmål, the Norwegian dictionary that
+ * ships; "nn" (Nynorsk) is not, and so has none: its words differ from Bokmål's and would be flagged.
  */
 export function dictionaryForTag(tag: string, available: readonly string[]): string | null {
   const l = tag.toLowerCase().replace(/_/g, "-");
   const exact = available.find((id) => id.toLowerCase() === l);
   if (exact) return exact;
   let base = l.split("-")[0];
-  if (base === "no" || base === "nn") base = "nb";
-  const same = available.find((id) => id.toLowerCase().split("-")[0] === base);
-  if (same) return same;
-  return available.includes(SPELL_FALLBACK) ? SPELL_FALLBACK : (available[0] ?? null);
+  if (base === "no") base = "nb";
+  return available.find((id) => id.toLowerCase().split("-")[0] === base) ?? null;
 }
 
 export interface PlanInput {
@@ -51,6 +46,19 @@ export interface PlanInput {
   docLang: string;
   /** The ids of the dictionaries that ship. */
   available: readonly string[];
+}
+
+/**
+ * What the status bar says about a tab: "on" (checked, the item names the dictionary), "tabOff" (switched off for this tab),
+ * "noDictionary" (it would be checked, but the setting is automatic and there is no dictionary for the interface language,
+ * so nothing is checked until one is picked) or "none" (not a tab that is checked, and no item).
+ */
+export type SpellStatus = "on" | "tabOff" | "noDictionary" | "none";
+
+export function statusFor(i: PlanInput): SpellStatus {
+  if (i.tabLang === "off") return "tabOff";
+  if (!i.enabled || (spellModeOf(i.docLang) === "code" && !i.code)) return "none";
+  return planFor(i) ? "on" : "noDictionary";
 }
 
 /** What to check in the tab, or `null` when nothing is checked. */

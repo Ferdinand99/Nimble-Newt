@@ -4,6 +4,7 @@
 // stops, so a big document costs no more than a small one.
 import { ensureSyntaxTree, language, syntaxTree, syntaxTreeAvailable } from "@codemirror/language";
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { getStyleTags, tags as t, type Tag } from "@lezer/highlight";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import type { SpellPlan } from "../lib/spell";
 
@@ -100,9 +101,15 @@ export function misspellings(state: EditorState): Misspelling[] {
 // ---- which text is checked --------------------------------------------------------------------------------------------
 
 /** The nodes of the Markdown syntax tree that are not prose. */
-const MARKDOWN_SKIP = new Set(["InlineCode", "FencedCode", "CodeBlock", "HTMLBlock", "HTMLTag", "CommentBlock", "Comment", "ProcessingInstruction", "ProcessingInstructionBlock", "URL"]);
-/** The nodes of a programming language's syntax tree whose text is for people: comments, strings and templates (legacy modes name them in lower case). */
-const CODE_KEEP = /comment|string|template/i;
+const MARKDOWN_SKIP = new Set(["InlineCode", "FencedCode", "CodeBlock", "HTMLBlock", "HTMLTag", "CommentBlock", "Comment", "ProcessingInstruction", "ProcessingInstructionBlock", "URL", "EmphasisMark"]);
+
+/** Whether a highlight tag is for text meant for people: a comment or a string (not a regular expression). */
+const isHumanText = (tag: Tag): boolean => (tag.set.includes(t.comment) || tag.set.includes(t.string)) && !tag.set.includes(t.regexp);
+/**
+ * Parts of a string that are code again: what is inside `${ }` in a template string, or in the braces of an f-string. Named
+ * by their nodes because the grammars give them no highlight tag.
+ */
+const CODE_IN_STRING = /^(Interpolation|FormatReplacement|Substitution|TemplateSubstitution)$/;
 
 /** Front matter at the very top of a Markdown file: `---` ... `---`, or TOML between `+++` lines. Returns where it ends. */
 export function frontMatterEnd(state: EditorState): number {
@@ -158,20 +165,28 @@ export function spellText(state: EditorState, from: number, to: number, plan: Sp
     });
     return blank(text, spans);
   }
+  // What the language's own highlighting calls a comment or a string. The names of the nodes are not used for that: PHP's
+  // top node is `Template`, and C++ has `TemplateDeclaration`, which are code.
   const keep: [number, number][] = [];
+  const holes: [number, number][] = [];
   const tree = ensureSyntaxTree(state, to, 50) ?? syntaxTree(state);
+  let inText = 0;
   tree.iterate({
     from,
     to,
     enter(n) {
-      if (!CODE_KEEP.test(n.name)) return;
+      if (inText && CODE_IN_STRING.test(n.name)) holes.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
+      if (!getStyleTags(n)?.tags.some(isHumanText)) return;
       keep.push([Math.max(n.from, from) - from, Math.min(n.to, to) - from]);
-      return false;
+      inText++;
+    },
+    leave(n) {
+      if (getStyleTags(n)?.tags.some(isHumanText)) inText--;
     },
   });
-  // Everything between the parts to keep is blanked.
+  // Everything between the parts to keep is blanked, and so is the code inside a string.
   keep.sort((x, y) => x[0] - y[0]);
-  const spans: [number, number][] = [];
+  const spans: [number, number][] = [...holes];
   let at = 0;
   for (const [a, b] of keep) {
     if (a > at) spans.push([at, a]);
@@ -191,6 +206,11 @@ export function checkRange(view: Pick<EditorView, "state" | "visibleRanges">): {
   if (to - from > SPELL_MAX_CHARS) {
     // A very long stretch (a minified file, one huge line): the part around the top of the screen, cut at a space.
     from = Math.max(from, vr[0].from - SPELL_MARGIN);
+    // Not in the middle of a word: when the start is inside one, it moves to the word after it.
+    if (from > doc.lineAt(from).from && /\S/.test(doc.sliceString(from - 1, from))) {
+      const gap = doc.sliceString(from, Math.min(doc.length, from + 200)).search(/\s/);
+      if (gap >= 0) from += gap + 1;
+    }
     to = Math.min(to, from + SPELL_MAX_CHARS);
     const cut = doc.sliceString(from, to).search(/\s\S*$/);
     if (cut > 0) to = from + cut;

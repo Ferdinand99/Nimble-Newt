@@ -232,3 +232,20 @@ test("the setting turns spell checking off, and back on", async ({ page, app }) 
   await sw.check();
   await expect(underlined(page).first()).toBeVisible();
 });
+
+test.describe("an interface language without a dictionary", () => {
+  test.use({ locale: "de-DE" });
+
+  test("nothing is checked until a dictionary is picked in the status bar", async ({ page, app }) => {
+    void app;
+    await expect(status(page)).toHaveText("Spelling off");
+    await expect(status(page)).toHaveAttribute("title", /no dictionary for the interface language/);
+    await page.waitForTimeout(700);
+    await expect(underlined(page)).toHaveCount(0);
+    expect(await calls(page, "spell_check")).toEqual([]);
+    await status(page).click();
+    await page.locator(".menu .menu-item").filter({ hasText: "English (US)" }).click();
+    await expect(underlined(page)).toHaveCount(2);
+    await expect(status(page)).toHaveText("English (US)");
+  });
+});

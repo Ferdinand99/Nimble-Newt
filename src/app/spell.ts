@@ -2,12 +2,12 @@
 // The backend (`crates/core/src/spell.rs`) judges the words and keeps the user's own words in a text file; the editor part
 // (`src/editor/spellcheck.ts`) asks it for the part of the text on screen. Nothing is downloaded: the dictionaries ship with the program.
 import type { EditorView } from "@codemirror/view";
-import { misspellingAt, recheck, spellExtension, type Misspelling } from "../editor/spellcheck";
+import { misspellingAt, recheck, spellExtension, spellField, type Misspelling } from "../editor/spellcheck";
 import { spellEffects } from "../editor/setup";
 import { api, errorMessage, type SpellLanguage } from "../lib/api";
 import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
-import { planFor, planKey, type SpellPlan } from "../lib/spell";
+import { planFor, planKey, statusFor, type PlanInput, type SpellPlan, type SpellStatus } from "../lib/spell";
 import { showMenu, type MenuEntry } from "../ui/menu";
 import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
@@ -33,10 +33,19 @@ export const spellLanguages = (): readonly SpellLanguage[] => languages;
 
 export const languageName = (id: string): string => languages.find((l) => l.id === id)?.name ?? id;
 
+function inputFor(doc: Doc): PlanInput {
+  const s = settings.value;
+  return { enabled: s.spellcheck, code: s.spellcheckCode, language: s.spellLanguage, uiTag: uiTag(), tabLang: doc.spellLang, docLang: doc.langId, available: languages.map((l) => l.id) };
+}
+
 /** What the tab should be checked with, from the settings and what the tab picked. */
 export function wantedPlan(doc: Doc): SpellPlan | null {
-  const s = settings.value;
-  return planFor({ enabled: s.spellcheck, code: s.spellcheckCode, language: s.spellLanguage, uiTag: uiTag(), tabLang: doc.spellLang, docLang: doc.langId, available: languages.map((l) => l.id) });
+  return planFor(inputFor(doc));
+}
+
+/** What the status bar shows for the tab (see `SpellStatus`). */
+export function spellStatus(doc: Doc | null): SpellStatus {
+  return doc && !doc.large && languages.length ? statusFor(inputFor(doc)) : "none";
 }
 
 /** Hooks checking into the workspace. Returns a function that undoes it (for tests). */
@@ -70,13 +79,17 @@ export function initSpell(workspace: Workspace): () => void {
     if (kind === "doc" || kind === "active" || kind === "tabs") sync(workspace.active);
   });
   settings.onChange((_s, changed) => {
-    if (!disposed && changed.some((k) => k === "spellcheck" || k === "spellcheckCode" || k === "spellLanguage" || k === "locale")) syncAll();
+    if (disposed || !changed.some((k) => k === "spellcheck" || k === "spellcheckCode" || k === "spellLanguage" || k === "locale")) return;
+    syncAll();
+    // The status bar can change without the plan changing (no dictionary for the interface language).
+    workspace.emit("spell");
   });
   void api
     .spellLanguages()
     .then((list) => {
       if (Array.isArray(list)) languages = list;
       syncAll();
+      workspace.emit("spell");
     })
     .catch(() => {});
   return () => {
@@ -84,6 +97,7 @@ export function initSpell(workspace: Workspace): () => void {
     off();
     ws = null;
     languages = [];
+    pending.clear();
   };
 }
 
@@ -103,6 +117,9 @@ function replaceWord(view: EditorView, hit: Misspelling, text: string): void {
   ws?.focus();
 }
 
+/** Questions for corrections that the backend is still working on, by language and word: asking again for the same word waits for the same answer. */
+const pending = new Map<string, Promise<string[]>>();
+
 const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   new Promise((resolve) => {
     const timer = setTimeout(() => resolve(fallback), ms);
@@ -119,8 +136,34 @@ const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   });
 
 async function suggestionsFor(lang: string, word: string): Promise<string[]> {
-  const list = await withTimeout(api.spellSuggest(lang, word), SUGGEST_TIMEOUT_MS, [] as string[]);
+  const key = `${lang}|${word}`;
+  let call = pending.get(key);
+  if (!call) {
+    // The entry stays until the backend is done, also when the menu gave up waiting: one question per word at a time.
+    const started = api.spellSuggest(lang, word);
+    const done = () => void pending.delete(key);
+    started.then(done, done);
+    pending.set(key, started);
+    call = started;
+  }
+  const list = await withTimeout(call, SUGGEST_TIMEOUT_MS, [] as string[]);
   return Array.isArray(list) ? list.filter((s) => typeof s === "string") : [];
+}
+
+/** Checks the text again in every editor that is spell checked in this language, and brings an open tab with the user's dictionary up to date. */
+async function refreshAfterChange(lang: string, file: boolean): Promise<void> {
+  if (!ws) return;
+  if (spellPlan(ws.active)?.lang === lang) ws.view.dispatch({ effects: recheck.of(null) });
+  const other = ws.secondary;
+  if (other?.state.field(spellField, false)) other.dispatch({ effects: recheck.of(null) });
+  // The other tabs are checked again when they are shown (their editors start checking at once).
+  if (file) {
+    try {
+      await ws.reloadClean(await api.spellUserDictionary(lang));
+    } catch {
+      // No dictionary file to show: nothing to update.
+    }
+  }
 }
 
 /** Adds the word to the user's dictionary (all tabs in that language stop underlining it) and checks the text again. */
@@ -129,6 +172,7 @@ export async function addToDictionary(view: EditorView, plan: SpellPlan, word: s
     await api.spellAdd(plan.lang, word);
     toast(t("spell.added", { word, language: languageName(plan.lang) }), "info");
     view.dispatch({ effects: recheck.of(null) });
+    await refreshAfterChange(plan.lang, true);
   } catch (e) {
     toast(t("spell.addFailed", { error: errorMessage(e) }), "error");
   }
@@ -138,6 +182,7 @@ async function ignoreWord(view: EditorView, plan: SpellPlan, word: string): Prom
   try {
     await api.spellIgnore(plan.lang, word);
     view.dispatch({ effects: recheck.of(null) });
+    await refreshAfterChange(plan.lang, false);
   } catch (e) {
     toast(errorMessage(e), "error");
   }

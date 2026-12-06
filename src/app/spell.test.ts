@@ -15,6 +15,8 @@ const spellCheck = vi.fn(async (lang: string, text: string): Promise<SpellReport
 const spellSuggest = vi.fn(async (_lang: string, word: string) => (word === "teh" ? ["the", "tech", "ten"] : []));
 const spellAdd = vi.fn(async (lang: string, word: string) => {
   bad[lang] = (bad[lang] ?? []).filter((w) => w !== word);
+  // The user's file in the stand-in "disk".
+  files[`/data/spelling/${lang}.txt`] = `${files[`/data/spelling/${lang}.txt`] ?? ""}${word}\n`;
   return true;
 });
 const spellIgnore = vi.fn(async () => {});
@@ -274,6 +276,66 @@ describe("spell checking in the workspace", () => {
     await spell.suggestAtCursor();
     expect(spellSuggest).toHaveBeenCalledWith("en-US", "teh");
     expect(ws.view.state.doc.toString()).toBe("plain the text\n");
+  });
+
+  it("checks nothing, by default, when there is no dictionary for the interface language, and says so in the status", async () => {
+    settings.set({ locale: "de" });
+    await ws.openPaths(["/n/b.txt"]);
+    await flush(50);
+    expect(spell.spellPlan(ws.active)).toBeNull();
+    expect(spell.spellStatus(ws.active)).toBe("noDictionary");
+    expect(words()).toEqual([]);
+    expect(spellCheck).not.toHaveBeenCalled();
+    // Picking a dictionary for the tab starts checking, and the status names it.
+    spell.setTabLanguage(ws.active!, "en-US");
+    await flush(50);
+    expect(spell.spellStatus(ws.active)).toBe("on");
+    expect(words()).toEqual(["teh"]);
+    // A dictionary in the settings does it for every tab.
+    spell.setTabLanguage(ws.active!, null);
+    await flush(50);
+    expect(words()).toEqual([]);
+    settings.set({ spellLanguage: "en-GB" });
+    await flush(50);
+    expect(spell.spellPlan(ws.active)?.lang).toBe("en-GB");
+    expect(words()).toEqual(["teh"]);
+  });
+
+  it("asks the backend once for the corrections of a word that is asked for again before the answer is in", async () => {
+    await ws.openPaths(["/n/b.txt"]);
+    await flush(50);
+    const hit = misspellings(ws.view.state)[0];
+    let answer!: (s: string[]) => void;
+    spellSuggest.mockImplementationOnce(() => new Promise<string[]>((r) => (answer = r)));
+    const first = spell.openWordMenu(ws.view, hit, 0, 0);
+    const second = spell.openWordMenu(ws.view, hit, 0, 0);
+    answer(["the"]);
+    await Promise.all([first, second]);
+    expect(spellSuggest).toHaveBeenCalledTimes(1);
+    expect(menus).toHaveLength(2);
+  });
+
+  it("brings the open tab with the user's dictionary up to date when a word is added, unless it has changes", async () => {
+    files["/data/spelling/en-US.txt"] = "first\n";
+    await ws.openPaths(["/data/spelling/en-US.txt", "/n/b.txt"]);
+    await flush(50);
+    ws.view.dispatch({ selection: { anchor: 8 } });
+    await spell.addWordAtCursor();
+    await flush(50);
+    const dict = ws.docs.find((d) => d.path === "/data/spelling/en-US.txt")!;
+    expect(ws.textOf(dict)).toBe("first\nteh\n");
+    expect(ws.isDirty(dict)).toBe(false);
+    // With unsaved changes in it, the tab is left alone.
+    await ws.activate(dict.id);
+    ws.view.dispatch({ changes: { from: 0, insert: "mine " } });
+    await ws.activate(ws.docs.find((d) => d.title === "b.txt")!.id);
+    await flush(50);
+    ws.view.dispatch({ changes: { from: 0, insert: "teh " } });
+    await flush(SPELL_DEBOUNCE_MS + 50);
+    ws.view.dispatch({ selection: { anchor: 1 } });
+    await spell.addWordAtCursor();
+    await flush(50);
+    expect(ws.textOf(dict).startsWith("mine first")).toBe(true);
   });
 
   it("opens the user's dictionary file of the language in a tab", async () => {

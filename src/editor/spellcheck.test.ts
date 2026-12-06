@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
+import { cpp } from "@codemirror/lang-cpp";
 import { javascript } from "@codemirror/lang-javascript";
 import { markdown } from "@codemirror/lang-markdown";
+import { php } from "@codemirror/lang-php";
 import { python } from "@codemirror/lang-python";
+import { StreamLanguage } from "@codemirror/language";
+import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { EditorState, StateEffect, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -73,6 +77,46 @@ describe("the text that is sent to the checker", () => {
     expect(text).toMatch(/a coment/);
     expect(text).not.toMatch(/print/);
   });
+  it("keeps only comments and strings in PHP, whose top node is called Template, and in C++ with templates", () => {
+    const phpDoc = '<?php\n// a coment\nfunction fetchTmp($ptr) { return strlen($ptr) . "helo wrld"; }\n?>';
+    const p = EditorState.create({ doc: phpDoc, extensions: [php()] });
+    const phpText = spellText(p, 0, p.doc.length, code);
+    expect(phpText).toMatch(/a coment/);
+    expect(phpText).toMatch(/helo wrld/);
+    expect(phpText).not.toMatch(/fetchTmp|strlen|ptr|function|return/);
+    const cppDoc = 'template <typename T> T maxval(T a, T b) { int tmp = a; return tmp; } // a coment\nconst char* s = "helo wrld";';
+    const c = EditorState.create({ doc: cppDoc, extensions: [cpp()] });
+    const cppText = spellText(c, 0, c.doc.length, code);
+    expect(cppText).toMatch(/a coment/);
+    expect(cppText).toMatch(/helo wrld/);
+    expect(cppText).not.toMatch(/typename|maxval|tmp|template|return/);
+  });
+  it("leaves out the code inside a template string, and a tag in front of one, and regular expressions", () => {
+    const doc = 'const a = html`helo ${tehValue} wrld`; const r = /abc+def/g; // fine';
+    const s = EditorState.create({ doc, extensions: [javascript()] });
+    const text = spellText(s, 0, s.doc.length, code);
+    expect(text).toMatch(/helo/);
+    expect(text).toMatch(/wrld/);
+    expect(text).toMatch(/fine/);
+    expect(text).not.toMatch(/tehValue|html|abc|def|const/);
+  });
+  it("finds the comments and strings of the language modes that were written as stream parsers", () => {
+    const doc = 'echo "helo wrld" # a coment\nls -la';
+    const s = EditorState.create({ doc, extensions: [StreamLanguage.define(shell)] });
+    const text = spellText(s, 0, s.doc.length, code);
+    expect(text).toMatch(/helo wrld/);
+    expect(text).toMatch(/a coment/);
+    expect(text).not.toMatch(/echo|ls|la/);
+  });
+  it("checks words in emphasis written with underscores", () => {
+    const s = md("some _teh_ and __recieve__ and *star* words");
+    const text = spellText(s, 0, s.doc.length, prose(true));
+    // The marks are spaces now, so the words are words (a word with an underscore in it is skipped as a name).
+    expect(text).not.toContain("_");
+    expect(text).not.toContain("*");
+    expect(text).toMatch(/ teh .*recieve /);
+    expect(text).toHaveLength(s.doc.length);
+  });
   it("is empty of words for code without comments and strings", () => {
     const s = EditorState.create({ doc: "let a = 1;\nlet b = a + 2;", extensions: [javascript()] });
     expect(spellText(s, 0, s.doc.length, code).trim()).toBe("");
@@ -99,6 +143,12 @@ describe("the part of the text that is checked", () => {
     const r = checkRange(view(doc, 0, 5000))!;
     expect(r.to - r.from).toBeLessThanOrEqual(SPELL_MAX_CHARS);
     expect(doc[r.to]).toBe(" ");
+  });
+  it("does not start in the middle of a word in one huge line", () => {
+    const doc = "wordy ".repeat(100_000);
+    const r = checkRange(view(doc, 30_001, 30_100))!;
+    expect(doc[r.from - 1] ?? " ").toBe(" ");
+    expect(doc.slice(r.from, r.from + 5)).toBe("wordy");
   });
   it("is nothing for an empty document", () => {
     expect(checkRange(view("", 0, 0))).toBeNull();
