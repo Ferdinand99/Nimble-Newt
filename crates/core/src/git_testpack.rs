@@ -17,7 +17,11 @@ fn crc32(data: &[u8]) -> u32 {
     for b in data {
         crc ^= u32::from(*b);
         for _ in 0..8 {
-            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
         }
     }
     !crc
@@ -155,7 +159,11 @@ pub(crate) fn craft(work: &Path, blob_hex: &str, content: &[u8], claimed: u64, d
     let name: String = pack_sum.iter().map(|b| format!("{b:02x}")).collect();
     std::fs::write(dir.join(format!("pack-{name}.pack")), pack).unwrap();
     std::fs::write(dir.join(format!("pack-{name}.idx")), idx).unwrap();
-    let loose = work.join(".git").join("objects").join(&blob_hex[..2]).join(&blob_hex[2..]);
+    let loose = work
+        .join(".git")
+        .join("objects")
+        .join(&blob_hex[..2])
+        .join(&blob_hex[2..]);
     if loose.exists() {
         let mut perm = std::fs::metadata(&loose).unwrap().permissions();
         #[allow(clippy::permissions_set_readonly_false)]

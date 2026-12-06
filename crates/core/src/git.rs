@@ -439,12 +439,16 @@ fn lookup_in_repo(
     };
     if head.is_unborn() {
         status.unborn = true;
-        status.branch = head.referent_name().map(|n| clean_name(&n.shorten().to_string()));
+        status.branch = head
+            .referent_name()
+            .map(|n| clean_name(&n.shorten().to_string()));
     } else if head.is_detached() {
         status.detached = true;
         status.branch = head.id().map(|id| short_id(id.detach()));
     } else {
-        status.branch = head.referent_name().map(|n| clean_name(&n.shorten().to_string()));
+        status.branch = head
+            .referent_name()
+            .map(|n| clean_name(&n.shorten().to_string()));
     }
     let Some(commit_id) = head.id().map(gix::Id::detach) else {
         return found(status); // no commit yet: nothing to compare with
@@ -600,7 +604,8 @@ impl GitCache {
         let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|e| e.path != path);
         drop(guard);
-        self.results.forget(&real_path(path).unwrap_or_else(|| path.to_path_buf()));
+        self.results
+            .forget(&real_path(path).unwrap_or_else(|| path.to_path_buf()));
     }
 
     /// Compares `text`, the text in the editor, with the `HEAD` version that [`GitCache::refresh`] found.
@@ -673,9 +678,10 @@ pub fn marks_between(head: &str, text: &str) -> Marks {
     if lines > 0
         && !head.is_empty()
         && head.ends_with('\n') != text.ends_with('\n')
-        && !marks
-            .iter()
-            .any(|m| matches!(m.kind, MarkKind::Added | MarkKind::Changed) && (m.line..m.line + m.len).contains(&lines))
+        && !marks.iter().any(|m| {
+            matches!(m.kind, MarkKind::Added | MarkKind::Changed)
+                && (m.line..m.line + m.len).contains(&lines)
+        })
     {
         marks.push(Mark {
             kind: MarkKind::Changed,
@@ -812,7 +818,10 @@ mod tests {
         assert!(cache.refresh(&lf, "UTF-8").state.has_markers());
         assert!(cache.marks(&lf, "one\r\ntwo\r\nthree\r\n").marks.is_empty());
         // A missing final line break is a change of the last line, as in Git.
-        assert_eq!(kinds(&cache.marks(&lf, "one\ntwo\nthree")), vec![(MarkKind::Changed, 3, 1)]);
+        assert_eq!(
+            kinds(&cache.marks(&lf, "one\ntwo\nthree")),
+            vec![(MarkKind::Changed, 3, 1)]
+        );
     }
 
     #[test]
@@ -1371,11 +1380,21 @@ mod hostile {
         // object may take, the delta is built in a buffer of that size.
         for (claimed, depth) in [(6u64 << 30, 1usize), (3u64 << 30, 3)] {
             let (_r, work) = repo_with_commit();
-            crate::git_testpack::craft(&work, &blob_of_a(&work), b"one\ntwo\nthree\n", claimed, depth);
+            crate::git_testpack::craft(
+                &work,
+                &blob_of_a(&work),
+                b"one\ntwo\nthree\n",
+                claimed,
+                depth,
+            );
             let t = Instant::now();
             let s = status_within(&work.join("a.txt"));
             assert_eq!(s.state, FileState::Broken, "{claimed} {depth}: {s:?}");
-            assert!(t.elapsed() < Duration::from_secs(5), "took {:?}", t.elapsed());
+            assert!(
+                t.elapsed() < Duration::from_secs(5),
+                "took {:?}",
+                t.elapsed()
+            );
         }
     }
 
@@ -1384,13 +1403,18 @@ mod hostile {
         let (_r, work) = repo_with_commit();
         let config = work.join(".git").join("config");
         let mut text = std::fs::read_to_string(&config).unwrap();
-        text.push_str("[gitoxide \"objects\"]\n\tallocLimit = 99999999999\n[core]\n\tuseReplaceRefs = true\n");
+        text.push_str(
+            "[gitoxide \"objects\"]\n\tallocLimit = 99999999999\n[core]\n\tuseReplaceRefs = true\n",
+        );
         std::fs::write(&config, text).unwrap();
         let Opened::Repo(repo) = open_repo(&work) else {
             panic!("the repository was not opened");
         };
         let c = repo.config_snapshot();
-        assert_eq!(c.integer("gitoxide.objects.allocLimit"), Some(ALLOC_LIMIT_BYTES as i64));
+        assert_eq!(
+            c.integer("gitoxide.objects.allocLimit"),
+            Some(ALLOC_LIMIT_BYTES as i64)
+        );
         assert_eq!(c.boolean("core.useReplaceRefs"), Some(false));
     }
 
@@ -1408,8 +1432,15 @@ mod hostile {
             sparse(&work.join(file), *len);
             let t = Instant::now();
             let s = status_within(&work.join("a.txt"));
-            assert!(!s.state.has_markers() && s.branch.is_none(), "{file}: {s:?}");
-            assert!(t.elapsed() < Duration::from_secs(10), "{file} took {:?}", t.elapsed());
+            assert!(
+                !s.state.has_markers() && s.branch.is_none(),
+                "{file}: {s:?}"
+            );
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "{file} took {:?}",
+                t.elapsed()
+            );
         }
         // A `.git` file, and a loose object, that are too big.
         let (_r, work) = repo_with_commit();
@@ -1419,7 +1450,10 @@ mod hostile {
         assert!(!status_within(&work.join("a.txt")).state.has_markers());
         let (_r, work) = repo_with_commit();
         let hex = blob_of_a(&work);
-        sparse(&work.join(".git/objects").join(&hex[..2]).join(&hex[2..]), 65 * 1024 * 1024);
+        sparse(
+            &work.join(".git/objects").join(&hex[..2]).join(&hex[2..]),
+            65 * 1024 * 1024,
+        );
         assert_eq!(status_within(&work.join("a.txt")).state, FileState::Broken);
     }
 
@@ -1493,14 +1527,21 @@ mod hostile {
         git(&other, &["init", "-q", "-b", "main"]);
         let alternates = work.join(".git/objects/info/alternates");
         std::fs::create_dir_all(alternates.parent().unwrap()).unwrap();
-        std::fs::write(&alternates, format!("{}\n", other.join(".git/objects").display())).unwrap();
+        std::fs::write(
+            &alternates,
+            format!("{}\n", other.join(".git/objects").display()),
+        )
+        .unwrap();
         let s = status_within(&work.join("a.txt"));
         assert_eq!(s, GitStatus::none(FileState::Refused));
         // Even an alternates file that says nothing useful is not followed, but an empty one is no redirect.
         std::fs::write(&alternates, "").unwrap();
         assert_eq!(status_within(&work.join("a.txt")).state, FileState::Tracked);
         std::fs::write(&alternates, "\n").unwrap();
-        assert_eq!(status_within(&work.join("a.txt")), GitStatus::none(FileState::Refused));
+        assert_eq!(
+            status_within(&work.join("a.txt")),
+            GitStatus::none(FileState::Refused)
+        );
     }
 
     #[test]
@@ -1559,7 +1600,11 @@ mod hostile {
         let dir = work.parent().unwrap().join("tree");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "one\nTWO\nthree\n").unwrap();
-        std::fs::write(dir.join(".git"), format!("gitdir: {}\n", work.join(".git").display())).unwrap();
+        std::fs::write(
+            dir.join(".git"),
+            format!("gitdir: {}\n", work.join(".git").display()),
+        )
+        .unwrap();
         // The repository's own work tree is `work`; the file is in `tree`, which it does not contain.
         let s = status_within(&dir.join("a.txt"));
         assert_eq!(s.branch.as_deref(), Some("main"));
@@ -1568,7 +1613,10 @@ mod hostile {
         std::fs::create_dir(&rel).unwrap();
         std::fs::write(rel.join(".git"), "gitdir: ../work/.git\n").unwrap();
         std::fs::write(rel.join("a.txt"), "x\n").unwrap();
-        assert_eq!(status_within(&rel.join("a.txt")).branch.as_deref(), Some("main"));
+        assert_eq!(
+            status_within(&rel.join("a.txt")).branch.as_deref(),
+            Some("main")
+        );
     }
 
     #[test]
@@ -1602,28 +1650,52 @@ mod hostile {
         std::fs::write(work.join("aB.txt"), "2\n").unwrap();
         commit_all(&work, "two");
         std::fs::write(work.join("AB.txt"), "3\n").unwrap();
-        assert_eq!(lenient.refresh(&work.join("AB.txt"), "UTF-8").state, FileState::Untracked);
+        assert_eq!(
+            lenient.refresh(&work.join("AB.txt"), "UTF-8").state,
+            FileState::Untracked
+        );
     }
 
     #[test]
     fn a_missing_final_line_break_is_a_change_of_the_last_line_like_in_git() {
         let kinds = |m: &Marks| m.marks.iter().map(|m| (m.kind, m.line)).collect::<Vec<_>>();
-        assert_eq!(kinds(&marks_between("a\nb\n", "a\nb")), vec![(MarkKind::Changed, 2)]);
-        assert_eq!(kinds(&marks_between("a\nb", "a\nb\n")), vec![(MarkKind::Changed, 2)]);
+        assert_eq!(
+            kinds(&marks_between("a\nb\n", "a\nb")),
+            vec![(MarkKind::Changed, 2)]
+        );
+        assert_eq!(
+            kinds(&marks_between("a\nb", "a\nb\n")),
+            vec![(MarkKind::Changed, 2)]
+        );
         assert!(marks_between("a\nb", "a\nb").marks.is_empty());
         assert!(marks_between("a\nb\n", "a\nb\n").marks.is_empty());
         // Already marked: not marked twice. Empty texts have no last line.
-        assert_eq!(kinds(&marks_between("a\nb\n", "a\nX")), vec![(MarkKind::Changed, 2)]);
-        assert!(marks_between("", "a").marks.iter().all(|m| m.kind == MarkKind::Added));
-        assert!(marks_between("a\n", "").marks.iter().all(|m| m.kind == MarkKind::Removed));
+        assert_eq!(
+            kinds(&marks_between("a\nb\n", "a\nX")),
+            vec![(MarkKind::Changed, 2)]
+        );
+        assert!(marks_between("", "a")
+            .marks
+            .iter()
+            .all(|m| m.kind == MarkKind::Added));
+        assert!(marks_between("a\n", "")
+            .marks
+            .iter()
+            .all(|m| m.kind == MarkKind::Removed));
     }
 
     #[test]
     fn a_branch_name_is_shown_without_characters_that_change_how_text_is_drawn() {
         assert_eq!(clean_name("feature/x"), "feature/x");
-        assert_eq!(clean_name("a\u{202E}b\u{2066}c\u{200B}d\u{7}e\u{FEFF}"), "abcde");
+        assert_eq!(
+            clean_name("a\u{202E}b\u{2066}c\u{200B}d\u{7}e\u{FEFF}"),
+            "abcde"
+        );
         assert_eq!(clean_name("blåbær-日本"), "blåbær-日本");
-        assert_eq!(clean_name(&"x".repeat(500)).chars().count(), MAX_BRANCH_CHARS);
+        assert_eq!(
+            clean_name(&"x".repeat(500)).chars().count(),
+            MAX_BRANCH_CHARS
+        );
     }
 
     #[test]

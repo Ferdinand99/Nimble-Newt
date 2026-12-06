@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FAKES: [&str; 11] = [
-    "git", "ssh", "editor", "pager", "askpass", "helper", "gpg", "monitor", "filter", "diff", "hook",
+    "git", "ssh", "editor", "pager", "askpass", "helper", "gpg", "monitor", "filter", "diff",
+    "hook",
 ];
 
 /// The log of the fakes: next to the `bin` folder they live in.
@@ -148,12 +149,25 @@ fn build(base: &Path) {
     );
     fs::write(repo.join(".git").join("config"), &config).unwrap();
     fs::write(home.join(".gitconfig"), &config).unwrap();
-    fs::write(repo.join(".gitattributes"), "* filter=x diff=x merge=x text eol=crlf\n").unwrap();
-    for h in ["post-checkout", "post-commit", "pre-commit", "fsmonitor-watchman"] {
+    fs::write(
+        repo.join(".gitattributes"),
+        "* filter=x diff=x merge=x text eol=crlf\n",
+    )
+    .unwrap();
+    for h in [
+        "post-checkout",
+        "post-commit",
+        "pre-commit",
+        "fsmonitor-watchman",
+    ] {
         for dir in [repo.join(".git").join("hooks"), base.join("hooks")] {
             fs::create_dir_all(&dir).unwrap();
             fs::write(dir.join(h), "#!/bin/sh\nexit 1\n").unwrap();
-            fs::write(dir.join(format!("{h}.cmd")), format!("@echo %~f0 >> \"{}\"\r\n", log.display())).unwrap();
+            fs::write(
+                dir.join(format!("{h}.cmd")),
+                format!("@echo %~f0 >> \"{}\"\r\n", log.display()),
+            )
+            .unwrap();
         }
     }
     fs::write(repo.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
@@ -209,7 +223,11 @@ fn run_test() {
     for round in 0..3 {
         let file = repo.join("a.txt");
         let status = cache.refresh(&file, "UTF-8");
-        assert_eq!(status.state, FileState::Tracked, "round {round}: {status:?}");
+        assert_eq!(
+            status.state,
+            FileState::Tracked,
+            "round {round}: {status:?}"
+        );
         assert_eq!(status.branch.as_deref(), Some("main"));
         let m = cache.marks(&file, "one\nTWO\nthree\nfour\n");
         let kinds: Vec<_> = m.marks.iter().map(|m| (m.kind, m.line)).collect();

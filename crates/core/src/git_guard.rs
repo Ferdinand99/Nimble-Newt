@@ -235,12 +235,10 @@ fn check_git_dir(dir: &Path, stamp: &mut Stamp) -> Result<(), Reject> {
     }
     // The folder that holds the shared files (a linked work tree names it in `commondir`).
     let common = match read_stamped(&dir.join("commondir"), SMALL, stamp)? {
-        Some(bytes) => {
-            match text_path(&bytes) {
-                Some(line) => resolve(dir, &line)?,
-                None => dir.to_path_buf(),
-            }
-        }
+        Some(bytes) => match text_path(&bytes) {
+            Some(line) => resolve(dir, &line)?,
+            None => dir.to_path_buf(),
+        },
         None => dir.to_path_buf(),
     };
     check_head(dir, &common, stamp)?;
@@ -300,7 +298,9 @@ fn valid_ref_name(name: &str) -> bool {
         && name.len() < 1024
         && !name.contains("..")
         && !name.contains(['\0', '\\', ':'])
-        && !name.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+        && !name
+            .split('/')
+            .any(|c| c.is_empty() || c == "." || c == "..")
 }
 
 /// The values of `worktree = ...` lines of a configuration file (any section: a false match only costs a refusal
@@ -369,7 +369,16 @@ mod tests {
         ] {
             assert!(looks_remote(s), "{s}");
         }
-        for s in ["/home/x/.git", r"C:\x\.git", "../x", "x/y", "", "/", "C:/x", "///"] {
+        for s in [
+            "/home/x/.git",
+            r"C:\x\.git",
+            "../x",
+            "x/y",
+            "",
+            "/",
+            "C:/x",
+            "///",
+        ] {
             // `///` is the same as `/` for most programs but is refused to stay on the safe side.
             assert_eq!(looks_remote(s), s == "///", "{s}");
         }
