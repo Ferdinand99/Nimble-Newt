@@ -6,6 +6,7 @@ import { accelFor, ChordMatcher, COMMAND_DEFS, matchesAccel, type CommandDef } f
 import { openPalette, runCommand } from "./app/commands";
 import { loadFolderState } from "./app/folderState";
 import { initGit } from "./app/git";
+import { initSpell } from "./app/spell";
 import { restoreFolderPanel } from "./app/panels";
 import { onUpdateAvailable, showAvailable, startAutoUpdates } from "./app/updater";
 import { workspace } from "./app/workspace";
@@ -72,6 +73,7 @@ async function boot(): Promise<void> {
   const status = initStatusbar();
   initMenuState();
   initGit(workspace);
+  initSpell(workspace);
 
   mark("mounted");
   // Show the window as soon as theme and chrome are in place; restoring tabs overlaps with the OS mapping it.

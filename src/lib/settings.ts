@@ -19,6 +19,12 @@ export interface Settings {
   editorconfig: boolean;
   /** Mark lines that changed against the last Git commit in the margin and show the branch in the status bar. */
   gitMarkers: boolean;
+  /** Underline misspelled words in Markdown and plain text. */
+  spellcheck: boolean;
+  /** Also check the comments and strings of source code. */
+  spellcheckCode: boolean;
+  /** The dictionary for tabs that have not picked one: "auto" follows the interface language. */
+  spellLanguage: string;
   autoUpdate: boolean;
 }
 
@@ -37,6 +43,9 @@ export const DEFAULTS: Settings = {
   restoreSession: true,
   editorconfig: true,
   gitMarkers: true,
+  spellcheck: true,
+  spellcheckCode: false,
+  spellLanguage: "auto",
   autoUpdate: true,
 };
 
@@ -64,6 +73,10 @@ export function normalize(raw: unknown): Settings {
     restoreSession: bool(r.restoreSession, DEFAULTS.restoreSession),
     editorconfig: bool(r.editorconfig, DEFAULTS.editorconfig),
     gitMarkers: bool(r.gitMarkers, DEFAULTS.gitMarkers),
+    spellcheck: bool(r.spellcheck, DEFAULTS.spellcheck),
+    spellcheckCode: bool(r.spellcheckCode, DEFAULTS.spellcheckCode),
+    // A dictionary id such as "en-US" or "nb"; one that is not shipped is dealt with where it is used.
+    spellLanguage: typeof r.spellLanguage === "string" && /^(auto|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?)$/.test(r.spellLanguage) ? r.spellLanguage : DEFAULTS.spellLanguage,
     autoUpdate: bool(r.autoUpdate, DEFAULTS.autoUpdate),
   };
 }

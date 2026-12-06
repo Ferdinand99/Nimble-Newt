@@ -5,3 +5,6 @@ THIRD-PARTY-NOTICES text eol=lf
 legal/* text eol=lf
 notices-extra.json text eol=lf
 about.toml text eol=lf
+*.gz binary
+crates/core/dictionaries/**/*.aff text eol=lf
+crates/core/dictionaries/**/LICENSE.txt text eol=lf

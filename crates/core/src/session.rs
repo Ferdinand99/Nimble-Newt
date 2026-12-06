@@ -35,6 +35,10 @@ pub struct TabMeta {
     /// converted and not saved; "Compare with Saved Version" needs it after a restart. Older sessions lack it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub disk_encoding: Option<TextEncoding>,
+    /// The spell checking language the user picked for the tab: a dictionary id, or "off". Without it the tab follows
+    /// the setting. Added in 0.5: older sessions lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_lang: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -336,6 +340,32 @@ mod tests {
             "selectionAnchor":0,"selectionHead":0,"scrollTop":0.0,"scrollLeft":0.0,"savedMtimeMs":1}],"active":"a"}"#;
         std::fs::write(dir.path().join("session.json"), old).unwrap();
         assert_eq!(s.load().tabs[0].meta.disk_encoding, None);
+    }
+
+    #[test]
+    fn the_spell_language_of_a_tab_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        let mut t = tab("a", Some("/p/notes.md"), false);
+        t.spell_lang = Some("nb".into());
+        s.write_meta(&SessionMeta {
+            tabs: vec![t],
+            active: Some("a".into()),
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        assert!(raw.contains("\"spellLang\": \"nb\""), "{raw}");
+        assert_eq!(s.load().tabs[0].meta.spell_lang.as_deref(), Some("nb"));
+        // A tab without a choice writes nothing, and a session from before the field has none.
+        let t = tab("a", Some("/p/notes.md"), false);
+        s.write_meta(&SessionMeta {
+            tabs: vec![t],
+            active: Some("a".into()),
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        assert!(!raw.contains("spellLang"), "{raw}");
+        assert_eq!(s.load().tabs[0].meta.spell_lang, None);
     }
 
     #[test]

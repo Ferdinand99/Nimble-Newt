@@ -1,0 +1,14 @@
+# Affix file for nb_NO.dic (Norwegian Bokmål word list), written for Nimble Newt and licensed under the AGPL-3.0-only
+# like the rest of the program. It is not a copy or a derivative of the affix file of the spell-norwegian project: the
+# word list is a list of whole word forms and needs no rules. Compound words are handled by the program (spell.rs).
+SET UTF-8
+
+# Letters in the order of how common they are in the word list, for suggestions.
+TRY enrstailkogdmpuvfbjhøyåæcézwxôqèüäêñçöëàòìï
+
+# The Norwegian keyboard, for suggestions that swap a key for the one next to it.
+KEY qwertyuiopå|asdfghjkløæ|zxcvbnm
+
+# A typographic apostrophe is the same as the plain one.
+ICONV 1
+ICONV ’ '
