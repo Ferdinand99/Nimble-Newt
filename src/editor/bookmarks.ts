@@ -11,7 +11,7 @@ class BookmarkMarker extends GutterMarker {
 }
 const marker = new BookmarkMarker();
 
-const toggleEffect = StateEffect.define<number>(); // line start position
+const toggleEffect = StateEffect.define<number>({ map: (pos, changes) => changes.mapPos(pos) }); // a position in the line to toggle
 const setEffect = StateEffect.define<number[]>(); // 1-based line numbers
 const clearEffect = StateEffect.define<null>();
 

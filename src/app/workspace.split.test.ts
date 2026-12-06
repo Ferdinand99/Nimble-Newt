@@ -2,7 +2,8 @@
 // Two tabs side by side, both editable: which tab is on which side, what follows the focus, one text for a tab shown twice,
 // and that no unsaved text is lost when tabs are saved, closed, reloaded or restored from the session.
 import { undo } from "@codemirror/commands";
-import { EditorView } from "@codemirror/view";
+import { StateEffect, Text } from "@codemirror/state";
+import { EditorView, ViewPlugin } from "@codemirror/view";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RestoredTab, SessionMeta } from "../lib/api";
 
@@ -791,12 +792,119 @@ describe("two different tabs side by side", () => {
       expect({ primary: P(), copy: C() }).toEqual({ primary: "aかb", copy: "aかb" });
     });
 
-    it("a difference of equal length between the two texts is found and put right, and the key is kept", async () => {
+    it("a difference of equal length between the two texts is found by the full check a moment later and put right; the key is kept", async () => {
       const copy = await shared("alpha");
       copy.setState(copy.state.update({ changes: { from: 0, to: 1, insert: "Z" } }).state);
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       type(copy, 5, "!");
+      expect(P()).toBe("alpha!");
+      await vi.waitFor(() => expect(C()).toBe("alpha!"), { timeout: 2000 });
+      expect(P()).toBe("alpha!");
+      warn.mockRestore();
+    });
+
+    it("per key only the sizes of the two texts are compared; the full comparison runs once, after the last key", async () => {
+      const copy = await shared("alpha\nbeta\n");
+      const eq = vi.spyOn(Text.prototype, "eq");
+      for (let i = 0; i < 30; i++) type(i % 2 ? copy : workspace.primary, 1, "x");
+      expect(eq).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(eq).toHaveBeenCalled(), { timeout: 2000 });
+      const calls = eq.mock.calls.length;
+      expect(calls).toBeLessThan(5);
+      eq.mockRestore();
+      expect(C()).toBe(P());
+    });
+
+    it("the real editor's newer text is never overwritten: a bookmark toggled in a copy that is behind is mapped, and nothing is lost", async () => {
+      const copy = await shared("old line one\nold line two\n");
+      const older = copy.state;
+      workspace.updateState(workspace.active!, { changes: { from: 0, to: workspace.primary.state.doc.length, insert: "NEW" } });
+      copy.setState(older);
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(() => toggleBookmarkAt(copy, 20)).not.toThrow();
       await tick();
-      expect({ primary: P(), copy: C() }).toEqual({ primary: "alpha!", copy: "alpha!" });
+      expect(err).not.toHaveBeenCalled();
+      err.mockRestore();
+      expect({ primary: P(), copy: C() }).toEqual({ primary: "NEW", copy: "NEW" });
+      expect(toasts.filter((m) => m.includes("Recovered") || m.includes("out of step"))).toEqual([]);
+    });
+
+    it("a bookmark toggled in a copy that is behind lands on the line the user saw", async () => {
+      const copy = await shared("a\nb\nc\n");
+      const older = copy.state;
+      workspace.updateState(workspace.active!, { changes: { from: 0, insert: "NEW\n" } });
+      copy.setState(older);
+      toggleBookmarkAt(copy, 2);
+      await tick();
+      const st = workspace.primary.state;
+      expect({ primary: P(), marked: bookmarkedLines(st).map((n) => st.doc.line(n).text) }).toEqual({ primary: "NEW\na\nb\nc\n", marked: ["b"] });
+    });
+
+    it("after a rebase the copy's cursor is after the key typed, so the next key follows it; Undo takes back only the keys", async () => {
+      const copy = await shared("alpha");
+      copy.setState(copy.state.update({ changes: { from: 0, insert: "zzz" } }).state);
+      copy.dispatch({ changes: { from: 0, insert: "k" }, selection: { anchor: 1 }, userEvent: "input.type" });
+      const head = copy.state.selection.main.head;
+      copy.dispatch({ changes: { from: head, insert: "m" }, selection: { anchor: head + 1 }, userEvent: "input.type" });
+      await tick();
+      expect({ head, p: P(), c: C() }).toEqual({ head: 1, p: "kmalpha", c: "kmalpha" });
+      undo(workspace.primary);
+      expect(P()).toBe("alpha");
+      expect(C()).toBe("alpha");
+    });
+
+    it("when a change of the copy cannot be put on the real editor, the real editor stays as it is and the typed text is kept in a new tab", async () => {
+      const copy = await shared("alpha beta\n");
+      workspace.updateState(workspace.active!, { changes: { from: 0, insert: "NEWER " } });
+      const real = workspace.primary;
+      const spy = vi.spyOn(real, "dispatch").mockImplementationOnce(() => {
+        throw new RangeError("cannot");
+      });
+      const err = vi.spyOn(console, "error").mockImplementation(() => {});
+      type(copy, 0, "k");
+      spy.mockRestore();
+      err.mockRestore();
+      await tick();
+      expect(P()).toBe("NEWER alpha beta\n");
+      expect(C()).toBe("NEWER alpha beta\n");
+      const recovered = workspace.docs.find((d) => d.title.startsWith("Recovered text from"));
+      expect(recovered).toBeDefined();
+      expect(workspace.textOf(recovered!)).toContain("k");
+      expect(toasts.some((m) => m.includes("kept in the tab"))).toBe(true);
+    });
+
+    it("a change reaching the real editor while the copy is in its own update does not make the resync recurse", async () => {
+      const copy = await shared("alpha");
+      let armed = false;
+      copy.dispatch({
+        effects: StateEffect.appendConfig.of(
+          ViewPlugin.define(() => ({
+            update(u: { docChanged: boolean }) {
+              if (armed && u.docChanged) {
+                armed = false;
+                workspace.primary.dispatch({ changes: { from: 0, insert: "P" } });
+              }
+            },
+          })),
+        ),
+      });
+      const proto = Object.getPrototypeOf(workspace) as Record<string, (...a: unknown[]) => unknown>;
+      const orig = proto.resyncCopy;
+      let calls = 0;
+      proto.resyncCopy = function (this: unknown, ...a: unknown[]) {
+        calls++;
+        return orig.apply(this, a);
+      };
+      armed = true;
+      try {
+        type(copy, 5, "k");
+        const syncCalls = calls;
+        await tick(50);
+        expect(syncCalls).toBeLessThan(6);
+      } finally {
+        proto.resyncCopy = orig;
+      }
+      expect({ primary: P(), copy: C() }).toEqual({ primary: "Palphak", copy: "Palphak" });
     });
 
     it("a difference of other length: the key is rebased onto the real editor's text, not dropped", async () => {

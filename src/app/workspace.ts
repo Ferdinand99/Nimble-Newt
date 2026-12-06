@@ -114,8 +114,11 @@ export class Workspace {
   private refillGen = 0;
   /** How long moving a tab waits for a side that is still reading its tab. */
   busyTimeoutMs = 5000;
-  /** What the real editor changed that the copy did not get (a pass-on that failed), as changes from the copy's text; `null` when the copy is up to date. */
-  private missed: ChangeSet | null = null;
+  /** The copy is made equal to the real editor when this is set (a resync is queued): once, however often it is asked for. */
+  private resyncQueued = false;
+  private resyncing = false;
+  /** Compares the two texts in full a moment after the last change, while a tab is on both sides (per key only their sizes are compared). */
+  private readonly verifyCopy = debounce(() => this.verifyCopyNow(), 300);
   recent: string[] = [];
   private closed: { path: string }[] = [];
   private listeners = new Set<Listener>();
@@ -324,31 +327,68 @@ export class Workspace {
     return d ? ChangeSet.of(d, from.length) : ChangeSet.empty(from.length);
   }
 
+  /** Different size or number of lines: the two texts differ, and this costs nothing to find out. */
+  private shapeDiffers(a: Text, b: Text): boolean {
+    return a.length !== b.length || a.lines !== b.lines;
+  }
+
+  /** The full comparison of the two views of a tab, run a little after the last change: a difference that the cheap check cannot see is put right. */
+  private verifyCopyNow(): void {
+    const copy = this.secondary;
+    if (!this.mirror || !copy || copy.state.doc.eq(this.primary.state.doc)) return;
+    console.warn("nimble-newt: the two views of a tab differed, the second was made equal to the first");
+    this.resyncCopy();
+  }
+
+  private queueResync(): void {
+    if (this.resyncQueued) return;
+    this.resyncQueued = true;
+    queueMicrotask(() => {
+      this.resyncQueued = false;
+      this.resyncCopy();
+    });
+  }
+
   /**
-   * Makes the copy equal to the real editor again, should the two ever differ: by passing on the difference (the copy's cursor, folds
-   * and search stay), or by taking the real editor's state when that fails. A copy that is in the middle of an update is done later.
+   * Makes the copy equal to the real editor, which is the one source of the text and is never written from the copy: by passing on the
+   * difference (the copy's cursor, folds and search stay), or by taking the real editor's state when that fails. A copy that is in the
+   * middle of an update, or a resync that is already running, queues it for just after.
    */
   private resyncCopy(): void {
     const copy = this.secondary;
-    if (!this.mirror || !copy) {
-      this.missed = null;
-      return;
-    }
+    if (!this.mirror || !copy) return;
+    if (this.resyncing) return this.queueResync();
+    this.resyncing = true;
     try {
-      const diff = this.diffChanges(copy.state.doc, this.primary.state.doc);
+      const target = this.primary.state.doc;
+      const diff = this.diffChanges(copy.state.doc, target);
       if (!diff.empty) copy.dispatch({ changes: diff, annotations: syncAnnotation.of(true), filter: false });
-      this.missed = null;
+      // A copy that was in the middle of an update refuses the dispatch without saying so.
+      if (!copy.state.doc.eq(target)) throw new RangeError("the copy did not take the difference");
     } catch {
       try {
         const head = Math.min(copy.state.selection.main.head, this.primary.state.doc.length);
         copy.setState(this.primary.state.update({ selection: EditorSelection.cursor(head) }).state);
         copy.dispatch({ effects: StateEffect.appendConfig.of(this.copyExtras()) });
-        this.missed = null;
       } catch {
-        // The copy is in the middle of an update: the next change from it is rebased onto the real editor's text, and this is done afterwards.
-        queueMicrotask(() => this.resyncCopy());
+        this.queueResync();
       }
+    } finally {
+      this.resyncing = false;
     }
+  }
+
+  /**
+   * A change of the copy that could not be put on the real editor's text (which never happens as far as is known) is kept in a new
+   * tab, and the user is told. The real editor is not touched.
+   */
+  private recover(text: string): void {
+    const from = this.docs.find((d) => d.id === this.sideDoc[0]);
+    const name = from?.title ?? "";
+    const doc = this.newDoc(text, false);
+    doc.title = t("split.recovered", { name });
+    toast(t("split.recoveredNotice", { name, recovered: doc.title }), "warning", 10000);
+    this.emit("tabs");
   }
 
   /** Undo or Redo: the text and its history are in the real editor; the view that has the focus follows the change. */
@@ -380,7 +420,6 @@ export class Workspace {
       second.setState(this.primary.state);
       this.sideDoc[1] = first.id;
       this.mirror = true;
-      this.missed = null;
       second.dispatch({ effects: StateEffect.appendConfig.of(this.copyExtras()) });
       return true;
     }
@@ -403,7 +442,7 @@ export class Workspace {
     const wasFirst = keep && this.sideDoc[0] === keep.id;
     this.secondary = null;
     this.mirror = false;
-    this.missed = null;
+    this.verifyCopy.cancel();
     this.focusSide = 0;
     this.sideDoc = [keep ? keep.id : null, null];
     this.pendingFor = [null, null];
@@ -485,7 +524,7 @@ export class Workspace {
         this.secondary.setState(st.update({ selection: this.secondary.state.selection }).state);
       }
       this.mirror = false;
-      this.missed = null;
+      this.verifyCopy.cancel();
       return;
     }
     if (!doc || doc.large) return;
@@ -602,45 +641,52 @@ export class Workspace {
       view.update(trs as Transaction[]);
     } catch {
       // Something changed the copy while the real editor was told (a listener): the real editor has the change, so the copy is made equal to it.
-      if (this.mirror) this.resyncCopy();
+      if (this.mirror) this.queueResync();
       else throw new Error("the second editor could not be updated");
     }
   }
 
   /**
    * What the copy of a tab does passes to the real editor first, as the copy made it (no filter or input rule runs on it again). Returns
-   * `true` when the copy was made equal to the real editor instead, because it had missed changes: its change was then rebased
-   * onto the real editor's text, so what was typed is kept at the place the user saw.
+   * `true` when the copy was made equal to the real editor instead, because the texts differed: the change was then rebased onto the
+   * real editor's text, so what was typed is kept at the place the user saw. The real editor's text is never replaced by the copy's.
    */
   private passCopyChanges(trs: readonly Transaction[]): boolean {
     const own = trs.filter((tr) => !tr.annotation(syncAnnotation) && (tr.docChanged || bookmarkEffects(tr).length));
     if (!own.length) return false;
     const real = this.primary;
     const copyDoc = own[0].startState.doc;
-    let behind = this.missed;
-    // Equal texts are the rule; compare by content, so that a difference of unknown origin is found too.
-    if (!behind && !copyDoc.eq(real.state.doc)) behind = this.diffChanges(copyDoc, real.state.doc);
-    const userEvent = own.find((tr) => tr.docChanged)?.annotation(Transaction.userEvent) ?? "input";
-    const effects = own.flatMap((tr) => bookmarkEffects(tr));
+    this.verifyCopy();
+    // Equal texts are the rule. A text of another size is found at once; one of the same size by the full check a moment later.
+    const behind = this.shapeDiffers(copyDoc, real.state.doc) ? this.diffChanges(copyDoc, real.state.doc) : null;
+    const first = own.find((tr) => tr.docChanged);
+    const userEvent = first?.annotation(Transaction.userEvent) ?? "input";
     try {
       if (behind) {
         let mine = ChangeSet.empty(copyDoc.length);
         for (const tr of own) if (tr.docChanged) mine = mine.compose(tr.changes);
+        // The bookmarks follow the rebase too: their places are in the copy's text.
+        const effects = StateEffect.mapEffects(
+          own.flatMap((tr) => bookmarkEffects(tr)),
+          behind.map(mine),
+        );
         real.dispatch({ changes: mine.map(behind), effects, userEvent, annotations: syncAnnotation.of(true), filter: false });
-        this.missed = null;
+        const head = behind.map(mine).mapPos(own[own.length - 1].state.selection.main.head, 1);
         this.resyncCopy();
+        // The cursor goes after what was typed, so the next key follows it.
+        this.secondary?.dispatch({ selection: EditorSelection.cursor(Math.min(head, this.secondary.state.doc.length)) });
         return true;
       }
       for (const tr of own) {
         real.dispatch({ changes: tr.docChanged ? tr.changes : undefined, effects: bookmarkEffects(tr), userEvent: tr.docChanged ? (tr.annotation(Transaction.userEvent) ?? "input") : undefined, annotations: syncAnnotation.of(true), filter: false });
       }
     } catch (e) {
-      // The change could not be put on the real editor's text: the copy's text is the one the user saw, so the real editor takes it.
-      console.error("nimble-newt: the two views of a tab differed", e);
-      const after = own[own.length - 1].state.doc;
-      real.dispatch({ changes: this.diffChanges(real.state.doc, after), annotations: syncAnnotation.of(true), filter: false });
-      this.missed = null;
-      this.resyncCopy();
+      // The change could not be put on the real editor's text: the real editor stays as it is, the copy is made equal to it, and the text
+      // the user typed in the copy is kept in a new tab.
+      console.error("nimble-newt: a change of the second view could not be applied to the first", e);
+      const after = own[own.length - 1].state.doc.toString();
+      this.recover(after);
+      this.queueResync();
       return true;
     }
     return false;
@@ -649,21 +695,16 @@ export class Workspace {
   /** What the real editor did (and the copy did not do) goes to the copy; a copy that cannot take it is made equal to the real editor. */
   private passRealChanges(u: ViewUpdate): void {
     const copy = this.secondary!;
+    this.verifyCopy();
     for (const tr of u.transactions) {
       const effects = bookmarkEffects(tr);
       if (tr.annotation(syncAnnotation) || (!tr.docChanged && !effects.length)) continue;
-      if (this.missed) {
-        // The copy is already behind: what it still has to get is remembered until it is made equal.
-        if (tr.docChanged) this.missed = this.missed.compose(tr.changes);
-        continue;
-      }
       // The copy must have the text this change starts from; if not, it is made equal to the real editor instead of the change being applied to a wrong text.
-      const inSync = !tr.docChanged || copy.state.doc.eq(tr.startState.doc);
+      const inSync = !tr.docChanged || !this.shapeDiffers(copy.state.doc, tr.startState.doc);
       try {
         if (!inSync) throw new RangeError("the copy differs");
         copy.dispatch({ changes: tr.docChanged ? tr.changes : undefined, effects, annotations: syncAnnotation.of(true), filter: false });
       } catch {
-        this.missed = inSync && tr.docChanged ? tr.changes : null;
         this.resyncCopy();
         break;
       }
