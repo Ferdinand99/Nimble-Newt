@@ -33,6 +33,40 @@ pub struct WriteResult {
     pub lossy: bool,
 }
 
+/// What a path is right now, told apart from "cannot say": a file that is gone is not the same as one we may not look at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FileStatus {
+    /// There is something at the path; `mtimeMs` is its modification time.
+    Exists {
+        #[serde(rename = "mtimeMs")]
+        mtime_ms: i64,
+    },
+    /// Nothing is there (the file or a folder above it is gone).
+    Missing,
+    /// The path could not be looked at (access denied, a share that is offline, ...).
+    Error { message: String },
+}
+
+pub fn status(path: &Path) -> FileStatus {
+    match std::fs::metadata(path) {
+        Ok(_) => FileStatus::Exists {
+            mtime_ms: mtime_ms(path).unwrap_or(0),
+        },
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            FileStatus::Missing
+        }
+        Err(e) => FileStatus::Error {
+            message: e.to_string(),
+        },
+    }
+}
+
 pub fn mtime_ms(path: &Path) -> Option<i64> {
     let m = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(match m.duration_since(UNIX_EPOCH) {
@@ -328,6 +362,34 @@ mod tests {
         assert_eq!(o.encoding, TextEncoding::Utf16Le);
         assert_eq!(o.eol, Eol::Crlf);
         assert!(o.mtime_ms > 0);
+    }
+
+    #[test]
+    fn status_tells_a_missing_file_from_one_that_cannot_be_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        assert_eq!(status(&p), FileStatus::Missing);
+        // A folder above the path is a file: there is nothing at the path.
+        std::fs::write(&p, "x").unwrap();
+        assert_eq!(status(&p.join("below.txt")), FileStatus::Missing);
+        match status(&p) {
+            FileStatus::Exists { mtime_ms } => assert!(mtime_ms > 0),
+            other => panic!("{other:?}"),
+        }
+        // A path that cannot be looked at is an error, not "deleted".
+        assert!(matches!(
+            status(Path::new("bad\0name")),
+            FileStatus::Error { .. }
+        ));
+        let json = serde_json::to_string(&status(&p)).unwrap();
+        assert!(
+            json.starts_with("{\"kind\":\"exists\",\"mtimeMs\":"),
+            "{json}"
+        );
+        assert_eq!(
+            serde_json::to_string(&FileStatus::Missing).unwrap(),
+            "{\"kind\":\"missing\"}"
+        );
     }
 
     #[test]

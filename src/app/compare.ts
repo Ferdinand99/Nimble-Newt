@@ -3,7 +3,7 @@ import { EditorState, type Extension } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { editorExtensions } from "../editor/setup";
-import { api, errorMessage, type Comparison, type DiffOptions, type Hunk } from "../lib/api";
+import { api, errorMessage, type Comparison, type DiffOptions, type FileStatus, type Hunk } from "../lib/api";
 import { debounce, h, icon } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { basename, type Indent } from "../lib/logic";
@@ -73,19 +73,23 @@ interface SideBySide {
   b: Pane;
   /** No diff markers, no apply buttons: two tabs next to each other. */
   plain?: boolean;
-  /** Something the user must know about the comparison, shown above it. */
-  notice?: string;
+  /** Things the user must know about the comparison, shown above it. */
+  notices?: string[];
   /** Apply buttons move changes only from the left side to the right one (the left side is not a tab). */
   oneWay?: boolean;
+  /** No apply buttons at all (the left side cannot be trusted). */
+  noApply?: boolean;
 }
 
 const READ_ONLY: Extension = [EditorState.readOnly.of(true), EditorView.editable.of(false)];
 
 function sideBySide(spec: SideBySide): void {
+  // One comparison at a time: a second one started while the first is still being set up replaces it, never piles up.
+  closeCompare();
   const opts = { plain: spec.plain };
   const m = mount(spec.title);
   m.root.classList.toggle("plain", !!opts.plain);
-  if (spec.notice) m.root.insertBefore(noticeBox(spec.notice), m.body);
+  if (spec.notices?.length) m.root.insertBefore(noticeBox(spec.notices), m.body);
   let direction: "a-to-b" | "b-to-a" = "a-to-b";
 
   const syncA = debounce(() => spec.a.onEdit?.(view.a.state.doc.toString()), 250);
@@ -107,7 +111,7 @@ function sideBySide(spec: SideBySide): void {
     a: pane(spec.a, syncA),
     b: pane(spec.b, syncB),
     parent: m.body,
-    revertControls: opts.plain ? undefined : direction,
+    revertControls: opts.plain || spec.noApply ? undefined : direction,
     highlightChanges: !opts.plain,
     gutter: !opts.plain,
     collapseUnchanged: opts.plain ? undefined : { margin: 3, minSize: 6 },
@@ -128,7 +132,7 @@ function sideBySide(spec: SideBySide): void {
     view.b.focus();
   };
   m.bar.append(
-    ...(opts.plain ? [] : [button(t("compare.previous"), "arrow-up", prev), button(t("compare.next"), "arrow-down", next), ...(spec.oneWay ? [] : [dirBtn])]),
+    ...(opts.plain ? [] : [button(t("compare.previous"), "arrow-up", prev), button(t("compare.next"), "arrow-down", next), ...(spec.oneWay || spec.noApply ? [] : [dirBtn])]),
     h("button", { class: "btn btn-sm btn-primary", type: "button", onclick: closeCompare }, t(opts.plain ? "split.closeTabs" : "compare.close")),
   );
   if (opts.plain) m.stats.textContent = "";
@@ -165,21 +169,23 @@ export async function compareTabs(a: Doc, b: Doc, opts: { plain?: boolean } = {}
 
 interface HunkSource {
   title: string;
-  /** Something the user must know about the comparison, shown above it. */
-  notice?: string;
+  /** Things the user must know about the comparison, shown above it. */
+  notices?: string[];
   /** Names of the two sides; "First" and "Second" when missing. */
   sides?: [string, string];
   comparison: Comparison;
   preview(side: "a" | "b", start: number, len: number): Promise<string[]>;
-  jump?(side: "a" | "b", line: number): void | Promise<void>;
+  /** `line` is the 1-based first line of the block on `side`; `hunk` has both positions. */
+  jump?(side: "a" | "b", line: number, hunk: Hunk): void | Promise<void>;
 }
 
-const noticeBox = (text: string): HTMLElement => h("div", { class: "compare-notice", role: "status" }, icon("alert"), h("span", {}, text));
+const noticeBox = (texts: string[]): HTMLElement =>
+  h("div", { class: "compare-notice", role: "status" }, icon("alert"), h("div", { class: "compare-notice-text" }, ...texts.map((x) => h("p", {}, x))));
 
 function showHunks(src: HunkSource): void {
   closeCompare();
   const m = mount(src.title);
-  if (src.notice) m.root.insertBefore(noticeBox(src.notice), m.body);
+  if (src.notices?.length) m.root.insertBefore(noticeBox(src.notices), m.body);
   const [nameA, nameB] = src.sides ?? [t("compare.sideA"), t("compare.sideB")];
   const c = src.comparison;
   m.stats.textContent = c.identical ? t("compare.identical") : t("compare.largeSummary", { hunks: c.hunks.length, added: c.addedLines, removed: c.removedLines }) + (c.timedOut ? ` ${t("compare.timedOut")}` : "");
@@ -210,7 +216,7 @@ function showHunks(src: HunkSource): void {
       h("span", { class: `hunk-kind ${hk.kind}` }, KIND[hk.kind]), " ", h("span", { class: "muted" }, `A ${hk.aStart + 1} · B ${hk.bStart + 1}`));
     const li = h("li", {}, btn);
     btn.addEventListener("click", () => void choose(hk, btn));
-    btn.addEventListener("dblclick", () => void src.jump?.(hk.kind === "added" ? "b" : "a", (hk.kind === "added" ? hk.bStart : hk.aStart) + 1));
+    btn.addEventListener("dblclick", () => void src.jump?.(hk.kind === "added" ? "b" : "a", (hk.kind === "added" ? hk.bStart : hk.aStart) + 1, hk));
     list.append(li);
     if (i === 0) void choose(hk, btn);
   });
@@ -245,56 +251,89 @@ async function compareLarge(titleA: string, titleB: string, ta: string, tb: stri
   }
 }
 
-/** What is on disk for a tab, with a notice when that is not what the tab was opened from. `null` when it could not be read. */
-async function savedVersion(doc: Doc): Promise<{ text: string; notice?: string } | null> {
-  const path = doc.path!;
-  const eol = settings.value.defaultEol;
-  const [mtime] = await api.fileMtimes([path]).catch(() => [undefined]);
-  if (mtime === null) {
-    // The best "saved version" left is the text from when the tab last read or wrote the file.
-    return { text: doc.savedDoc ? doc.savedDoc.toString() : "", notice: t("compare.deleted") };
-  }
-  try {
-    // The tab's own encoding, unless it was changed since the file was read (then the file on disk still has the old one).
-    let f = doc.forceDirty ? await api.openFile(path, eol) : await api.openFileAs(path, doc.encoding, eol);
-    if (f.lossy && !doc.forceDirty) f = await api.openFile(path, eol);
-    const changed = doc.savedMtime !== null && f.mtimeMs !== doc.savedMtime;
-    return { text: f.text.replace(/\r\n?/g, "\n"), notice: changed ? t("compare.changedOnDisk") : undefined };
-  } catch (e) {
-    toast(`${doc.title}: ${errorMessage(e)}`, "error");
-    return null;
-  }
+interface SavedVersion {
+  text: string;
+  notices: string[];
+  /** The file could not be read cleanly with the encoding it was opened with: the text has damaged characters. */
+  lossy: boolean;
 }
 
 /**
+ * What is on disk for a tab, with notices for everything that makes it differ from what the tab started from: the file
+ * changed or is gone, a line ending or encoding that the tab would write differently. `null` when it could not be read
+ * (the user has been told why).
+ *
+ * The file is read with the encoding it had when the tab last read or wrote it (`diskEncoding`: detected when the file
+ * was opened, or the one chosen with "Reopen with"), not with the tab's own encoding, which "Convert to" may have
+ * changed since.
+ */
+async function savedVersion(doc: Doc): Promise<SavedVersion | null> {
+  const path = doc.path!;
+  const status = await api.fileStatus(path).catch((e): FileStatus => ({ kind: "error", message: errorMessage(e) }));
+  if (status.kind === "missing") {
+    // The best "saved version" left is the text from when the tab last read or wrote the file.
+    return { text: doc.savedDoc ? doc.savedDoc.toString() : "", notices: [t("compare.deleted")], lossy: false };
+  }
+  if (status.kind === "error") {
+    toast(t("compare.readFailed", { name: doc.title, error: status.message }), "error");
+    return null;
+  }
+  let f;
+  try {
+    f = await api.openFileAs(path, doc.diskEncoding, settings.value.defaultEol);
+  } catch (e) {
+    toast(t("compare.readFailed", { name: doc.title, error: errorMessage(e) }), "error");
+    return null;
+  }
+  const notices: string[] = [];
+  if (doc.savedMtime !== null && f.mtimeMs !== doc.savedMtime) notices.push(t("compare.changedOnDisk"));
+  if (f.lossy) notices.push(t("compare.lossy", { encoding: doc.diskEncoding }));
+  if (/[\r\n]/.test(f.text) && f.eol !== doc.eol) notices.push(t("compare.eolDiffers", { disk: f.eol, tab: doc.eol }));
+  if (doc.encoding !== doc.diskEncoding) notices.push(t("compare.encodingDiffers", { disk: doc.diskEncoding, tab: doc.encoding }));
+  return { text: f.text.replace(/\r\n?/g, "\n"), notices, lossy: f.lossy };
+}
+
+/** Bumped by every run of {@link compareWithSaved}, so that a run that was overtaken by a newer one stops. */
+let savedRun = 0;
+
+/**
  * Compares the active tab with the file on disk: the file on the left (read only), the tab on the right. The apply
- * buttons copy a change from the file into the tab, so nothing is written to disk until the tab is saved.
+ * buttons copy a change from the file into the tab, so nothing is written to disk until the tab is saved. Running it
+ * again while a run is still reading replaces that run, and the comparison on screen is always the one `closeCompare`
+ * closes.
  */
 export async function compareWithSaved(): Promise<void> {
   const doc = workspace.active;
   if (!doc) return;
   if (!doc.path) return void toast(t("compare.needsFile"), "info");
   if (doc.large) return void toast(t("large.notAvailable"), "info");
+  const run = ++savedRun;
+  const stale = () => run !== savedRun || workspace.active !== doc;
   closeCompare();
-  if (!(await workspace.ensureLoaded(doc))) return;
+  if (!(await workspace.ensureLoaded(doc)) || stale()) return;
   const saved = await savedVersion(doc);
-  if (!saved || workspace.active !== doc) return;
+  if (!saved || stale()) return;
   const buffer = workspace.textOf(doc);
   const title = `${doc.title}  ·  ${t("compare.onDisk")}  ↔  ${t("compare.inEditor")}`;
   if (saved.text.length > LARGE_CHARS || buffer.length > LARGE_CHARS) {
-    return compareLarge(doc.title, doc.title, saved.text, buffer, undefined, doc, { title: `${title}  (${t("compare.largeMode")})`, notice: saved.notice, sides: [t("compare.onDisk"), t("compare.inEditor")],
-      jump: async (_side, line) => {
+    return compareLarge(doc.title, doc.title, saved.text, buffer, undefined, doc, {
+      title: `${title}  (${t("compare.largeMode")})`,
+      notices: saved.notices,
+      sides: [t("compare.onDisk"), t("compare.inEditor")],
+      // Both sides' lines are positions in their own text; the editor shows the right one.
+      jump: async (_side, _line, hunk) => {
         closeCompare();
-        workspace.goTo(line, 0);
+        workspace.goTo(hunk.bStart + 1, 0);
       },
     });
   }
   const language = await workspace.languageExtensionFor(doc);
-  if (workspace.active !== doc) return;
+  if (stale()) return;
   sideBySide({
     title,
-    notice: saved.notice,
+    notices: saved.notices,
     oneWay: true,
+    noApply: saved.lossy,
     a: { text: saved.text, language, indent: doc.indent },
     b: { text: buffer, language, indent: doc.indent, onEdit: (text) => workspace.applyText(doc, text) },
   });

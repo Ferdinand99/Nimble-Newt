@@ -42,7 +42,10 @@ function tauriStub(): void {
     file_meta: (a) => ({ size: disk[a.path as string]?.text.length ?? 0, large: false }),
     open_file: (a) => read(a.path as string),
     open_file_as: (a) => read(a.path as string),
-    file_mtimes: (a) => (a.paths as string[]).map((p) => disk[p]?.mtimeMs ?? null),
+    // The periodic check for outside changes never sees one, so it cannot reload the tab or ask about it while a test runs;
+    // the comparison asks `file_status` and reads the file, and sees the real "disk".
+    file_mtimes: (a) => (a.paths as string[]).map(() => 1),
+    file_status: (a) => (disk[a.path as string] ? { kind: "exists", mtimeMs: disk[a.path as string]!.mtimeMs } : { kind: "missing" }),
     ext_list: () => ({ extensions: [], problems: [] }),
     app_ready: () => false,
     "plugin:event|listen": () => next++,
@@ -110,19 +113,33 @@ const right = (page: Page) => page.locator(".cm-mergeViewEditors > div").last().
 const lines = (loc: Locator) => loc.locator(".cm-line").allTextContents();
 const bufferText = (page: Page) => page.locator("#editor .cm-line").allTextContents();
 
-async function runFromPalette(page: Page, query: string): Promise<boolean> {
+/** Opens the palette from the editor and types `query`; waits for the list to show either items or "no results". */
+async function searchPalette(page: Page, query: string): Promise<void> {
   const m = await mod(page);
-  // Keys go to the editor, and the app ignores the same command twice within 80 ms.
+  // Keys go to the editor: wait until it has the focus instead of sleeping.
   await page.locator(".cm-content").click();
-  await page.waitForTimeout(150);
+  await expect(page.locator("#editor .cm-editor.cm-focused")).toBeVisible();
   await page.keyboard.press(`${m}+Shift+P`);
   const input = page.locator(".palette-input");
   await expect(input).toBeVisible();
   await input.fill(query);
-  const found = (await page.locator(".palette-item").count()) > 0;
-  if (found) await page.keyboard.press("Enter");
-  else await page.keyboard.press("Escape");
-  return found;
+  await expect(page.locator(".palette-item, .palette-empty").first()).toBeVisible();
+}
+
+/** Runs a command that the palette must offer. */
+async function runFromPalette(page: Page, query: string): Promise<void> {
+  await searchPalette(page, query);
+  await expect(page.locator(".palette-item").first()).toBeVisible();
+  await page.keyboard.press("Enter");
+}
+
+/** Checks that the palette does not offer a command, then closes it. */
+async function expectNotInPalette(page: Page, query: string): Promise<void> {
+  await searchPalette(page, query);
+  await expect(page.locator(".palette-item")).toHaveCount(0);
+  await expect(page.locator(".palette-empty")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".palette-input")).toBeHidden();
 }
 
 test("compares the file on disk with the buffer; the apply button changes the buffer only", async ({ page, app }) => {
@@ -130,7 +147,7 @@ test("compares the file on disk with the buffer; the apply button changes the bu
   await page.locator(".cm-line", { hasText: "two" }).click();
   await page.keyboard.press("End");
   await page.keyboard.type("!!");
-  expect(await runFromPalette(page, "Compare with Saved")).toBe(true);
+  await runFromPalette(page, "Compare with Saved");
   await expect(left(page)).toBeVisible();
   expect(await lines(left(page))).toEqual(["one", "two", "three", ""]);
   expect(await lines(right(page))).toEqual(["one", "two!!", "three", ""]);
@@ -152,10 +169,10 @@ test("an untitled tab does not offer the command, and the menu entry is greyed o
   await page.locator(".tab", { hasText: "Untitled" }).click();
   await expect(page.locator(".cm-content")).toContainText("scratch");
   await expect.poll(async () => (await calls(page, "set_menu_item_enabled")).at(-1)).toEqual({ id: "compare.saved", enabled: false });
-  expect(await runFromPalette(page, "Compare with Saved")).toBe(false);
+  await expectNotInPalette(page, "Compare with Saved");
   await page.locator(".tab", { hasText: "a.txt" }).click();
   await expect.poll(async () => (await calls(page, "set_menu_item_enabled")).at(-1)).toEqual({ id: "compare.saved", enabled: true });
-  expect(await runFromPalette(page, "Compare with Saved")).toBe(true);
+  await runFromPalette(page, "Compare with Saved");
   await expect(left(page)).toBeVisible();
 });
 
@@ -164,7 +181,7 @@ test("says so when the file changed on disk, and when it is gone", async ({ page
   await page.evaluate(() => {
     (window as unknown as { __nn: { disk: Record<string, unknown> } }).__nn.disk["/work/p/a.txt"] = { text: "one\nTWO from another program\nthree\n", mtimeMs: 2 };
   });
-  expect(await runFromPalette(page, "Compare with Saved")).toBe(true);
+  await runFromPalette(page, "Compare with Saved");
   await expect(page.locator(".compare-notice")).toContainText("changed on disk");
   expect(await lines(left(page))).toEqual(["one", "TWO from another program", "three", ""]);
   await page.locator(".compare-bar button", { hasText: "Close" }).click();
@@ -172,7 +189,7 @@ test("says so when the file changed on disk, and when it is gone", async ({ page
   await page.evaluate(() => {
     (window as unknown as { __nn: { disk: Record<string, unknown> } }).__nn.disk["/work/p/a.txt"] = null;
   });
-  expect(await runFromPalette(page, "Compare with Saved")).toBe(true);
+  await runFromPalette(page, "Compare with Saved");
   await expect(page.locator(".compare-notice")).toContainText("no longer exists on disk");
   expect(await lines(left(page))).toEqual(["one", "two", "three", ""]);
 });

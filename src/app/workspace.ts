@@ -32,6 +32,8 @@ export interface Doc {
   /** Content equal to what is on disk; `null` for tabs that were never saved. */
   savedDoc: Text | null;
   savedMtime: number | null;
+  /** The encoding the file on disk has: as it was detected or chosen when the tab last read the file, or the tab's encoding when it last wrote it. Not changed by "Convert to". */
+  diskEncoding: Encoding;
   /** Set when only metadata (encoding, line ending, external edit) makes the tab differ from disk. */
   forceDirty: boolean;
   missing: boolean;
@@ -243,6 +245,7 @@ export class Workspace {
       state,
       savedDoc: p.savedDoc !== undefined ? p.savedDoc : path ? state.doc : null,
       savedMtime: p.savedMtime ?? null,
+      diskEncoding: p.diskEncoding ?? p.encoding ?? s.defaultEncoding,
       forceDirty: p.forceDirty ?? false,
       missing: false,
       anchor: p.anchor ?? 0,
@@ -364,6 +367,7 @@ export class Workspace {
       if (doc.bookmarks.length) doc.state = doc.state.update({ effects: setBookmarkEffect(doc.bookmarks) }).state;
       doc.savedDoc = doc.state.doc;
       doc.encoding = f.encoding;
+      doc.diskEncoding = f.encoding;
       doc.eol = f.eol;
       doc.savedMtime = f.mtimeMs;
     } catch (e) {
@@ -632,6 +636,7 @@ export class Workspace {
       const r = await api.saveFile(doc.path, snapshot.toString(), doc.encoding, doc.eol, expectedMtime(doc, skipCheck), allowLossy);
       doc.savedDoc = snapshot;
       doc.savedMtime = r.mtimeMs;
+      doc.diskEncoding = doc.encoding;
       doc.forceDirty = false;
       doc.missing = false;
       if (r.lossy) toast(t("toast.lossySave", { encoding: doc.encoding }), "warning");
@@ -827,6 +832,7 @@ export class Workspace {
     if (!st) return;
     this.updateState(doc, { changes: { from: 0, to: st.doc.length, insert: f.text }, selection: { anchor: Math.min(st.selection.main.head, f.text.length) } });
     doc.encoding = f.encoding;
+    doc.diskEncoding = f.encoding;
     doc.eol = f.eol;
     doc.savedDoc = this.stateOf(doc)!.doc;
     doc.savedMtime = f.mtimeMs;

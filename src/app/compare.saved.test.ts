@@ -3,13 +3,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const toasts: string[] = [];
-let disk: Record<string, { text: string; mtimeMs: number; lossy?: boolean } | null> = {};
-const openFile = vi.fn(async (path: string, _eol: string) => {
+let disk: Record<string, { text: string; mtimeMs: number; lossy?: boolean; eol?: string } | null> = {};
+/** Paths that cannot be looked at (access denied), and paths that can be looked at but not read. */
+let statusErrors: Record<string, string> = {};
+let readErrors: Record<string, string> = {};
+const openFileAs = vi.fn(async (path: string, enc: string, _eol: string) => {
   const f = disk[path];
+  if (readErrors[path]) throw readErrors[path];
   if (!f) throw new Error("not found");
-  return { path, text: f.text, encoding: "UTF-8", eol: "LF", lossy: !!f.lossy, mtimeMs: f.mtimeMs, size: f.text.length };
+  return { path, text: f.text, encoding: enc, eol: f.eol ?? "LF", lossy: !!f.lossy, mtimeMs: f.mtimeMs, size: f.text.length };
 });
-const openFileAs = vi.fn(async (path: string, enc: string, eol: string) => ({ ...(await openFile(path, eol)), encoding: enc }));
 const compareText = vi.fn(async (a: string, b: string) => {
   const la = a.split("\n");
   const lb = b.split("\n");
@@ -31,7 +34,8 @@ vi.mock("../lib/api", async (importOriginal) => {
       docWrite: vi.fn(async () => {}),
       fileMeta: vi.fn(async () => ({ size: 10, large: false })),
       fileMtimes: vi.fn(async (paths: string[]) => paths.map((p) => disk[p]?.mtimeMs ?? null)),
-      openFile: (path: string, eol: string) => openFile(path, eol),
+      fileStatus: vi.fn(async (path: string) => (statusErrors[path] ? { kind: "error", message: statusErrors[path] } : disk[path] ? { kind: "exists", mtimeMs: disk[path]!.mtimeMs } : { kind: "missing" })),
+      openFile: (path: string, eol: string) => openFileAs(path, "UTF-8", eol),
       openFileAs: (path: string, enc: string, eol: string) => openFileAs(path, enc, eol),
       compareText: (a: string, b: string) => compareText(a, b),
       mdForget: vi.fn(async () => {}),
@@ -59,7 +63,8 @@ describe("Compare with Saved Version", () => {
   beforeEach(async () => {
     toasts.length = 0;
     disk = {};
-    openFile.mockClear();
+    statusErrors = {};
+    readErrors = {};
     openFileAs.mockClear();
     compareText.mockClear();
     closeCompare();
@@ -79,7 +84,7 @@ describe("Compare with Saved Version", () => {
     await compareWithSaved();
     expect(isComparing()).toBe(false);
     expect(toasts).toEqual([expect.stringContaining("no saved version")]);
-    expect(openFile).not.toHaveBeenCalled();
+    expect(openFileAs).not.toHaveBeenCalled();
   });
 
   it("shows the file on disk on the left, read only, and the buffer on the right", async () => {
@@ -136,21 +141,68 @@ describe("Compare with Saved Version", () => {
     expect(text(right())).toBe("edited kept\n");
   });
 
-  it("reads the file with the encoding of the tab, and detects it again when that gives wrong text or was changed", async () => {
+  it("reads the file with the encoding it had when the tab read it, whatever the tab was converted to since", async () => {
     await openTab("x\n");
+    workspace.setEncoding(workspace.active!, "Windows-1252");
+    expect(workspace.active!.diskEncoding).toBe("UTF-8");
     await compareWithSaved();
     expect(openFileAs).toHaveBeenCalledWith(PATH, "UTF-8", expect.anything());
-    closeCompare();
-    openFile.mockClear();
-    disk[PATH] = { text: "x\n", mtimeMs: 1, lossy: true };
+    // The tab would write another encoding than the file has: said above the comparison.
+    expect(document.querySelector(".compare-notice")?.textContent).toContain("The file on disk is UTF-8, the tab is set to Windows-1252");
+  });
+
+  it("a line ending that the tab would write differently is said above the comparison", async () => {
+    disk[PATH] = { text: "a\r\nb\r\n", mtimeMs: 1, eol: "CRLF" };
+    await workspace.openPaths([PATH]);
+    workspace.setEol(workspace.active!, "LF");
     await compareWithSaved();
-    expect(openFile).toHaveBeenCalledTimes(2);
-    closeCompare();
+    expect(document.querySelector(".compare-notice")?.textContent).toContain("CRLF line endings, the tab has LF");
+    expect(document.querySelector(".compare-notice")?.textContent).toContain("changes every line");
+  });
+
+  it("damaged text on disk is said, and the apply buttons are switched off", async () => {
+    disk[PATH] = { text: "caf\ufffd\nline\n", mtimeMs: 1, lossy: true };
+    await workspace.openPaths([PATH]);
+    workspace.view.dispatch({ changes: { from: 0, insert: "new " } });
+    await compareWithSaved();
+    expect(document.querySelector(".compare-notice")?.textContent).toContain("not valid UTF-8");
+    expect(document.querySelector(".compare-notice")?.textContent).toContain("apply buttons are switched off");
+    expect(text(left())).toContain("\ufffd");
+    await new Promise((r) => setTimeout(r, 50));
+    expect(document.querySelector(".cm-merge-revert")).toBeNull();
+    // The tab itself is as it was.
+    expect(text(right())).toBe("new caf\ufffd\nline\n");
+  });
+
+  it("a file that cannot be read says why and opens no comparison", async () => {
+    await openTab("x\n");
+    readErrors[PATH] = "invalid data";
+    await compareWithSaved();
+    expect(isComparing()).toBe(false);
+    expect(toasts.at(-1)).toContain("Could not read a.txt from disk: invalid data");
+  });
+
+  it("a file that cannot be looked at (access denied) is not called deleted", async () => {
+    await openTab("x\n");
+    statusErrors[PATH] = "Access is denied. (os error 5)";
     openFileAs.mockClear();
-    workspace.setEncoding(workspace.active!, "Windows-1252");
-    disk[PATH] = { text: "x\n", mtimeMs: 1 };
     await compareWithSaved();
+    expect(isComparing()).toBe(false);
+    expect(toasts.at(-1)).toContain("Access is denied");
+    expect(document.querySelector(".compare-notice")).toBeNull();
     expect(openFileAs).not.toHaveBeenCalled();
+  });
+
+  it("running the command twice leaves one comparison, and it closes", async () => {
+    await openTab("one\ntwo\n");
+    workspace.view.dispatch({ changes: { from: 0, insert: "x" } });
+    await Promise.all([compareWithSaved(), compareWithSaved(), compareWithSaved()]);
+    await compareWithSaved();
+    expect(document.querySelectorAll(".compare")).toHaveLength(1);
+    expect(document.querySelectorAll(".cm-mergeView")).toHaveLength(1);
+    closeCompare();
+    expect(document.querySelectorAll(".compare")).toHaveLength(0);
+    expect(isComparing()).toBe(false);
   });
 
   it("uses the Rust diff and a list of changed blocks for large files", async () => {
@@ -163,6 +215,24 @@ describe("Compare with Saved Version", () => {
     expect(compareText.mock.calls[0][0]).toBe(big);
     expect(document.querySelector(".cm-mergeView")).toBeNull();
     expect(document.querySelector(".hunk-side-title")?.textContent).toContain("On disk");
+  });
+
+  it("double-clicking a removed block in the large-file list jumps to its place in the editor, not to a line number of the file", async () => {
+    const big = "line of text to make the file large\n".repeat(60_000);
+    await openTab(big);
+    // Lines 10 to 12 are removed from the tab: on disk they are lines 10 to 12, in the tab the block sits at line 10.
+    const lines = big.split("\n");
+    const doc = workspace.active!;
+    const from = lines.slice(0, 9).join("\n").length + 1;
+    const to = lines.slice(0, 12).join("\n").length + 1;
+    workspace.view.dispatch({ changes: { from, to } });
+    compareText.mockResolvedValueOnce({ hunks: [{ kind: "removed", aStart: 40_000, aLen: 3, bStart: 9, bLen: 0 }], aLines: 60_001, bLines: 59_998, addedLines: 0, removedLines: 3, identical: false, timedOut: false } as never);
+    await compareWithSaved();
+    await vi.waitFor(() => expect(document.querySelector(".hunk-item")).not.toBeNull());
+    document.querySelector(".hunk-item")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await vi.waitFor(() => expect(isComparing()).toBe(false));
+    expect(workspace.view.state.doc.lineAt(workspace.view.state.selection.main.head).number).toBe(10);
+    expect(workspace.active).toBe(doc);
   });
 
   it("a text with Windows line endings on disk is compared as lines", async () => {

@@ -2,16 +2,18 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "next/**"]
   pull_request:
     branches: [main, "next/**"]
   workflow_dispatch:
 
 # Pull requests are checked by the pull_request event only, so a push to a PR branch runs CI
-# once (two events would cancel each other and show up as failed checks). A newer push cancels
-# the older run. Feature branches without a PR can be checked with "Run workflow".
+# once. The push event is for main and the integration branches (next/**): it checks the tree after
+# every merge. Both events have their own concurrency group, so a push to next/0.5 and the pull
+# request from next/0.5 to main do not cancel each other. A newer push cancels the older run of the
+# same kind. Feature branches without a PR can be checked with "Run workflow".
 concurrency:
-  group: ci-${{ github.head_ref || github.ref_name }}
+  group: ci-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:

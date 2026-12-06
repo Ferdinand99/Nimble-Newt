@@ -149,7 +149,7 @@ impl Ctx<'_> {
     }
 
     fn item(&self, id: &str, accel: Option<&str>) -> tauri::Result<tauri::menu::MenuItem<Wry>> {
-        let mut b = MenuItemBuilder::with_id(id, self.l(id)).enabled(!self.disabled.contains(id));
+        let mut b = MenuItemBuilder::with_id(id, self.l(id)).enabled(is_enabled(id, self.disabled));
         if let Some(a) = accel {
             b = b.accelerator(a);
         }
@@ -290,6 +290,29 @@ pub fn build(
     menu.build()
 }
 
+/// The entries that depend on the active tab and that the front end may grey out. Nothing else can be disabled: not
+/// Save, not Quit, and the set the backend keeps cannot grow without limit.
+pub const TAB_DEPENDENT: &[&str] = &["compare.saved"];
+
+/// Records in `disabled` that `id` is greyed out (`enabled == false`) or not. `false` when `id` is not one of
+/// [`TAB_DEPENDENT`], and then nothing changes.
+pub fn record_enabled(disabled: &mut HashSet<String>, id: &str, enabled: bool) -> bool {
+    if !TAB_DEPENDENT.contains(&id) {
+        return false;
+    }
+    if enabled {
+        disabled.remove(id);
+    } else {
+        disabled.insert(id.to_owned());
+    }
+    true
+}
+
+/// Whether the entry `id` is shown enabled in a menu built with `disabled`.
+fn is_enabled(id: &str, disabled: &HashSet<String>) -> bool {
+    !disabled.contains(id)
+}
+
 /// Greys out (or enables again) the entry `id` of the menu that is showing. The caller keeps the set of disabled ids
 /// and passes it to [`build`], so a menu that is rebuilt (a new language, new extension commands) keeps the state.
 pub fn set_item_enabled(app: &AppHandle, id: &str, enabled: bool) {
@@ -361,6 +384,37 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_tab_dependent_entries_can_be_greyed_out() {
+        let spec: Spec = serde_json::from_str(COMMANDS).unwrap();
+        for id in TAB_DEPENDENT {
+            assert!(
+                spec.commands.iter().any(|c| c.id == *id),
+                "{id} is not a command"
+            );
+        }
+        let mut set = HashSet::new();
+        assert!(record_enabled(&mut set, "compare.saved", false));
+        assert!(!is_enabled("compare.saved", &set));
+        assert!(record_enabled(&mut set, "compare.saved", true));
+        assert!(is_enabled("compare.saved", &set));
+        // Anything else is refused and leaves the set alone.
+        for id in [
+            "file.save",
+            "file.quit",
+            "app.settings",
+            "",
+            "compare.saved ",
+        ] {
+            assert!(!record_enabled(&mut set, id, false), "{id}");
+        }
+        assert!(set.is_empty());
+        // A menu built with the set shows the entry greyed out, and the others as before.
+        assert!(record_enabled(&mut set, "compare.saved", false));
+        assert!(is_enabled("file.save", &set));
+        assert!(!is_enabled("compare.saved", &set));
     }
 
     #[test]

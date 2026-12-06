@@ -134,6 +134,12 @@ async fn save_file(
     })
 }
 
+/// Whether a path exists, is gone, or cannot be looked at (and why): "deleted" is only for a file that is gone.
+#[tauri::command]
+async fn file_status(path: String) -> fileio::FileStatus {
+    fileio::status(Path::new(&path))
+}
+
 /// Modification time per path in ms, `None` when the file is gone. Used for external-change detection.
 #[tauri::command]
 async fn file_mtimes(paths: Vec<String>) -> Vec<Option<i64>> {
@@ -669,16 +675,12 @@ fn set_menu_item_enabled(
     disabled: State<'_, DisabledMenuItems>,
     id: String,
     enabled: bool,
-) {
-    {
-        let mut set = disabled.0.lock().unwrap();
-        if enabled {
-            set.remove(&id);
-        } else {
-            set.insert(id.clone());
-        }
+) -> CmdResult<()> {
+    if !menu::record_enabled(&mut disabled.0.lock().unwrap(), &id, enabled) {
+        return Err(format!("{id} is not a menu entry that can be greyed out"));
     }
     menu::set_item_enabled(&app, &id, enabled);
+    Ok(())
 }
 
 // ---- extensions ----------------------------------------------------------------------------
@@ -1203,6 +1205,7 @@ pub fn run() {
             open_file_as,
             save_file,
             file_mtimes,
+            file_status,
             session_load,
             session_save,
             buffer_write,

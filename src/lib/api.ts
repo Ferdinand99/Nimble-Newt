@@ -28,6 +28,7 @@ export interface WriteResult {
   mtimeMs: number;
   lossy: boolean;
 }
+export type FileStatus = { kind: "exists"; mtimeMs: number } | { kind: "missing" } | { kind: "error"; message: string };
 export interface TabMeta {
   id: string;
   path: string | null;
@@ -247,6 +248,8 @@ export const api = {
   openFileAs: (path: string, encoding: Encoding, defaultEol: Eol) => invoke<OpenedFile>("open_file_as", { path, encoding, defaultEol }),
   saveFile: (path: string, text: string, encoding: Encoding, eol: Eol, expectedMtimeMs: number | null, allowLossy = false) => invoke<WriteResult>("save_file", { path, text, encoding, eol, expectedMtimeMs, allowLossy }),
   fileMtimes: (paths: string[]) => invoke<(number | null)[]>("file_mtimes", { paths }),
+  /** Whether a path exists, is gone, or could not be looked at (access denied and the like). */
+  fileStatus: (path: string) => invoke<FileStatus>("file_status", { path }),
   sessionLoad: () => invoke<RestoredSession>("session_load"),
   sessionSave: (meta: SessionMeta) => invoke<void>("session_save", { meta }),
   bufferWrite: (id: string, text: string) => invoke<void>("buffer_write", { id, text }),
