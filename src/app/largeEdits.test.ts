@@ -8,9 +8,9 @@ let answer: Choice = "cancel";
 const sheets: Opts[] = [];
 const saved: string[] = [];
 let saveOk: Record<string, boolean> = {};
-type FakeDoc = { id: string; large: { edit: { generation: number; changes: number; usedBytes: number; canUndo: boolean; canRedo: boolean } } | null; dirty: boolean };
+type FakeDoc = { id: string; large: { edit: { generation: number; changes: number; revision: number; usedBytes: number; canUndo: boolean; canRedo: boolean } } | null; dirty: boolean };
 let docs: FakeDoc[] = [];
-const LARGE = (changes = 1): FakeDoc["large"] => ({ edit: { generation: 1, changes, usedBytes: 10, canUndo: true, canRedo: false } });
+const LARGE = (revision = 1, changes = 1): FakeDoc["large"] => ({ edit: { generation: 1, changes, revision, usedBytes: 10, canUndo: true, canRedo: false } });
 
 vi.mock("../ui/dialog", () => ({
   openSheet: async (o: Opts) => {
@@ -102,12 +102,30 @@ describe("confirmLargeEdits", () => {
     expect(await confirmLargeEdits(dropped)).toBe(true);
     expect(sheets).toHaveLength(1);
     // Edited while the other sheet was open: asked again, and the answer counts.
-    a.large = LARGE(2);
+    a.large = LARGE(2, 2);
     expect(await confirmLargeEdits(dropped)).toBe(false);
     expect(sheets).toHaveLength(2);
     // Without the map every call asks.
     expect(await confirmLargeEdits()).toBe(false);
     expect(sheets).toHaveLength(3);
+  });
+
+  it("asks again after undo and a different edit of the same size (the counts are the same, the revision is not)", async () => {
+    const a: FakeDoc = { id: "a", large: LARGE(10, 1), dirty: true };
+    docs = [a];
+    const dropped: Dropped = new Map();
+    answer = "discard";
+    expect(await confirmLargeEdits(dropped)).toBe(true);
+    expect(sheets).toHaveLength(1);
+    // Undo (nothing left), then another edit: one step and the same number of bytes as before, but not the same edits.
+    a.large = LARGE(11, 0);
+    a.dirty = false;
+    a.large = LARGE(12, 1);
+    a.dirty = true;
+    expect(a.large?.edit.changes).toBe(1);
+    answer = "cancel";
+    expect(await confirmLargeEdits(dropped)).toBe(false);
+    expect(sheets).toHaveLength(2);
   });
 
   it("goes on without saving on Don't Save", async () => {

@@ -3,14 +3,15 @@ import { t } from "../lib/i18n";
 import { openSheet } from "../ui/dialog";
 import { workspace, type Doc } from "./workspace";
 
-/** Large files whose edits the user chose to drop, with what their edits looked like then. */
+/** Large files whose edits the user chose to drop, with the revision of their edits then. */
 export type DroppedEdits = Map<Doc, string>;
 
-/** Changes when the edits of a large file change (any edit, undo or redo moves one of these). */
-const fingerprint = (d: Doc): string => {
-  const e = d.large?.edit;
-  return e ? `${e.generation}:${e.changes}:${e.usedBytes}:${e.canUndo}:${e.canRedo}` : "";
-};
+/**
+ * The revision of the edits of a large file: the backend hands out a new number for every edit, undo and redo (and for a new
+ * set of edits), never twice, so the same number means the very same edits. (Counting steps and bytes is not enough: undo
+ * and a different edit of the same size end up with the same counts.)
+ */
+const fingerprint = (d: Doc): string => String(d.large?.edit.revision ?? "");
 
 /**
  * The session keeps unsaved text, but not the edits of a large file (they refer to one exact version of it). Anything

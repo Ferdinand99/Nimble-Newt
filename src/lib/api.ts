@@ -295,6 +295,8 @@ export interface LargeEditState {
   canUndo: boolean;
   canRedo: boolean;
   changes: number;
+  /** New after every edit, undo and redo (and for a new set of edits), 0 without edits: the same number means the same edits. */
+  revision: number;
   usedBytes: number;
   limitBytes: number;
   saving: boolean;

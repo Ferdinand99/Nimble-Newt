@@ -722,6 +722,36 @@ fn editing_waits_for_the_index_and_reports_its_state() {
 }
 
 #[test]
+fn every_edit_undo_and_redo_gets_a_new_revision_that_never_comes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "f.txt", b"a\nb\nc\n");
+    let d = open(&path, opts(4, 1), None);
+    assert_eq!(d.edit_state().revision, 0, "no edits, no revision");
+    let mut seen = vec![d.edit(0, 1, vec!["x".into()]).unwrap()];
+    // Undo, then a different edit of the same size: the counts (one step, the same bytes) are as before, the revision is not.
+    seen.push(d.undo().unwrap().unwrap().state);
+    seen.push(d.edit(0, 1, vec!["y".into()]).unwrap());
+    assert_eq!(seen[0].changes, seen[2].changes);
+    assert_eq!(seen[0].used_bytes, seen[2].used_bytes);
+    assert_eq!(seen[0].can_undo, seen[2].can_undo);
+    assert_eq!(seen[0].can_redo, seen[2].can_redo);
+    // Undo and redo move it too, and the state read without a change says the same.
+    seen.push(d.undo().unwrap().unwrap().state);
+    seen.push(d.redo().unwrap().unwrap().state);
+    assert_eq!(d.edit_state().revision, seen[4].revision);
+    let mut revisions: Vec<u64> = seen.iter().map(|s| s.revision).collect();
+    revisions.sort_unstable();
+    revisions.dedup();
+    assert_eq!(revisions.len(), seen.len(), "{seen:?}");
+    assert!(seen.iter().all(|s| s.revision > 0));
+    // It is in what the viewer is sent.
+    assert_eq!(
+        serde_json::to_value(&seen[0]).unwrap()["revision"],
+        seen[0].revision
+    );
+}
+
+#[test]
 fn typed_text_must_fit_the_encoding_and_hold_no_line_break() {
     let dir = tempfile::tempdir().unwrap();
     let path = write(dir.path(), "f.txt", b"caf\xE9\nb\n");
