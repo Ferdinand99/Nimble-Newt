@@ -32,9 +32,9 @@ describe("worker bootstrap", () => {
   it("defines a frozen nimble v1 and then reports ready", () => {
     const { self, nimble, sent } = runWorkerBootstrap();
     expect(nimble.version).toBe(1);
-    expect(Object.keys(nimble).sort()).toEqual(["clipboard", "commands", "editor", "storage", "ui", "version"]);
+    expect(Object.keys(nimble).sort()).toEqual(["clipboard", "commands", "editor", "panel", "storage", "ui", "version"]);
     expect(Object.isFrozen(nimble)).toBe(true);
-    for (const k of ["commands", "editor", "ui", "clipboard", "storage"]) expect(Object.isFrozen(nimble[k]), k).toBe(true);
+    for (const k of ["commands", "editor", "ui", "clipboard", "panel", "storage"]) expect(Object.isFrozen(nimble[k]), k).toBe(true);
     expect(() => {
       (self as Record<string, unknown>).nimble = {};
     }).toThrow();
@@ -115,6 +115,24 @@ describe("worker bootstrap", () => {
       { id: 1, error: "boom" },
       { id: 2, error: "No handler registered for nothing" },
     ]);
+  });
+
+  it("sends panel calls, and runs the panel handler for the app's $panel command (which no extension can register itself)", async () => {
+    const { fire, nimble, sent, flush } = runWorkerBootstrap();
+    void nimble.panel.setContent(5);
+    const seen: unknown[] = [];
+    void nimble.panel.onEvent(async (ev: unknown) => void seen.push(ev));
+    expect(sent().slice(1).map(({ id: _id, ...rest }) => rest)).toEqual([
+      { method: "panel.setContent", params: { html: "5" } },
+      { method: "panel.listen", params: {} },
+    ]);
+    fire("message", { data: { id: 7, method: "command.run", params: { command: "$panel", context: { type: "click", action: "go" } } } });
+    await flush();
+    expect(seen).toEqual([{ type: "click", action: "go" }]);
+    expect(sent().at(-1)).toEqual({ id: 7, result: null });
+    expect(() => nimble.panel.onEvent("x")).toThrow(TypeError);
+    // `commands.register("$panel", ...)` is refused by the app (command ids start with a letter), so the name is the app's.
+    expect(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test("$panel")).toBe(false);
   });
 
   it("rejects a handler that is not a function", () => {

@@ -6,14 +6,13 @@
 // the status bar, the shortcuts, the view each tab remembers, and the safety rules: no script runs, no remote image
 // loads before "Show images", links never navigate the window.
 
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Page } from "@playwright/test";
-import { build } from "vite";
+import { appDist } from "./appBuild";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const APP_CSP = (JSON.parse(readFileSync(join(root, "src-tauri/tauri.conf.json"), "utf8")) as { app: { security: { csp: string } } }).app.security.csp;
@@ -133,8 +132,8 @@ const test = base.extend<{ app: App }, { built: { dir: string; server: Server; u
   built: [
     // eslint-disable-next-line no-empty-pattern
     async ({}, use) => {
-      const dir = mkdtempSync(join(tmpdir(), "nn-md-e2e-"));
-      await build({ root, configFile: join(root, "vite.config.ts"), logLevel: "error", build: { outDir: dir, emptyOutDir: true } });
+      // Built once for all specs (globalSetup.ts).
+      const dir = appDist();
       const server = createServer((req, res) => {
         const path = normalize(decodeURIComponent((req.url ?? "/").split("?")[0])).replace(/^(\.\.[/\\])+/, "");
         const file = join(dir, path === "/" || path === "\\" ? "index.html" : path);
@@ -148,7 +147,6 @@ const test = base.extend<{ app: App }, { built: { dir: string; server: Server; u
       await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
       await use({ dir, server, url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/` });
       await new Promise<void>((r) => server.close(() => r()));
-      rmSync(dir, { recursive: true, force: true });
     },
     { scope: "worker", timeout: 240_000 },
   ],

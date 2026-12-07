@@ -2,11 +2,13 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
 import { h } from "../lib/dom";
 import { sandboxDocument } from "./document";
-import { checkEvent, checkReply, checkRequest, LIMITS, RateLimiter, type Permission } from "./protocol";
+import { checkEvent, checkReply, checkRequest, LIMITS, PANEL_COMMAND, RateLimiter, type Permission } from "./protocol";
 import { TimerGroup } from "./timers";
 
-/** Method prefixes that need a running command: they read or change what the user sees and works on. */
-const ACTS_FOR_THE_USER = ["ui.", "editor.", "clipboard."];
+/** Method prefixes that need a running command: they read or change what the user sees and works on. `panel.setContent`
+ * changes what the user sees too; `panel.listen` only names the handler for the panel's events, which an extension does
+ * at start-up, so it is not in the list. */
+const ACTS_FOR_THE_USER = ["ui.", "editor.", "clipboard.", "panel.setContent"];
 /** Calls that change the document or the clipboard. Refused while a dialog of the extension is open: the command clocks
  * stand still then, and a command that awaits its own dialog sends nothing else meanwhile. */
 const WRITES = ["editor.replaceSelection", "editor.insertText", "editor.replaceAll", "clipboard.writeText"];
@@ -48,6 +50,10 @@ export class Sandbox {
   }
   hasCommand(local: string): boolean {
     return this.registered.has(local);
+  }
+  /** A command (or an event of a panel) is being run: the extension may act for the user. */
+  get busy(): boolean {
+    return this.pending.size > 0;
   }
 
   /** Creates the iframe and waits until the worker bootstrap reports ready. */
@@ -131,6 +137,11 @@ export class Sandbox {
     try {
       if (checked.req.method === "commands.register") {
         this.registered.add(String(checked.req.params.id));
+        return this.reply(id, null);
+      }
+      // The extension has a handler for its panel's events (see PANEL_COMMAND): the app can start it from now on.
+      if (checked.req.method === "panel.listen") {
+        this.registered.add(PANEL_COMMAND);
         return this.reply(id, null);
       }
       this.reply(id, await this.handle(checked.req.method, checked.req.params));

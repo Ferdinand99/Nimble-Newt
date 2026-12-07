@@ -22,10 +22,44 @@ sha1 = "0.11"
 sha2 = "0.11"
 toml = "1.1"
 memchr = "2"
+# CRC-32 of a large file while it is indexed, checked again when an edited large file is saved (largeedit.rs).
+crc32fast = "1"
 # Only the plain engines are used; the default `simd-unsafe` feature would add unsafe code that is not needed.
 base64 = { version = "0.23", default-features = false, features = ["std"] }
 url = "2"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
+ec4rs = "1.2"
+# Spell checking (spell.rs): a Hunspell-compatible checker (MPL-2.0), and the decoder for the bundled word lists (gzip).
+spellbook = "0.4"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# Reads the branch and the HEAD version of a file (git.rs), and nothing else. Only `sha1` is enabled: no network transport,
+# credential helper, attributes or filters, status, diff or merge, so no feature that starts a program is compiled in.
+gix = { version = "0.91", default-features = false, features = ["sha1"] }
+# Verifies the signature of the extension catalogue's index (catalog.rs). The crate the updater plugin uses for its own signatures,
+# so it is already part of the app.
+minisign-verify = "0.3"
+# Only for the test key of catalog::testkit (feature `testkit`, and the tests of this crate); never part of the app.
+ring = { version = "0.17", optional = true }
+
+# For opening a configuration file without waiting for a writer when something swapped in a pipe (editorconfig.rs), and for
+# the free space on a drive before an edited large file is saved (largeedit/sys.rs).
+# Already a dependency of the app through other crates.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Saving an edited large file (largeedit/sys.rs): free space on the drive, replacing the open original by handle, flushing
+# the folder and the identity of a file. Already a dependency of the app through other crates.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[features]
+testkit = ["dep:ring"]
 
 [dev-dependencies]
 tempfile = "3"
+ring = "0.17"
+
+# Has its own `main`: a copy of the program under the name `git.exe` (and so on) is the fake that must never be started.
+[[test]]
+name = "git_no_spawn_windows"
+harness = false

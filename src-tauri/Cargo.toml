@@ -36,3 +36,6 @@ open = "=5.4.5"
 
 [dev-dependencies]
 tempfile = "3"
+# The test key of the catalogue tests (a key that exists only while the tests run).
+nimble-core = { path = "../crates/core", features = ["testkit"] }
+sha2 = "0.11"

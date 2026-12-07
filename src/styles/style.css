@@ -622,6 +622,10 @@ dialog {
   color: #fff;
   outline: none;
 }
+.menu-item:disabled {
+  color: var(--muted);
+  pointer-events: none;
+}
 .menu-item[aria-checked="true"]::after {
   content: "✓";
   font-weight: 700;
@@ -844,6 +848,61 @@ dialog {
 .workspace .cm-editor .cm-bookmark-gutter {
   width: 18px;
   cursor: pointer;
+}
+/* Git change markers (src/editor/gitGutter.ts): a bar for added (green) and changed (blue) lines, a small red
+   triangle where lines were removed. The shapes differ as well as the colours. */
+.workspace .cm-editor .cm-git-gutter {
+  width: 7px;
+}
+.workspace .cm-editor .cm-git-gutter .cm-gutterElement {
+  padding: 0 2px 0 0;
+}
+.cm-git-mark {
+  display: block;
+  position: relative;
+  width: 3px;
+  height: 100%;
+  margin-inline-start: 2px;
+  border-radius: 1px;
+}
+.cm-git-added {
+  background: var(--ok);
+}
+.cm-git-changed {
+  background: var(--info);
+}
+.cm-git-removed,
+.cm-git-removedEnd {
+  background: none;
+  overflow: visible;
+}
+.cm-git-removed::before,
+.cm-git-removedEnd::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: -2px;
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 4px 0 4px 6px;
+  border-color: transparent transparent transparent var(--bad);
+}
+.cm-git-removed::before {
+  top: -1px;
+}
+.cm-git-removedEnd::before {
+  bottom: -1px;
+}
+.status-git {
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: normal;
+}
+.status-git:hover {
+  background: none;
+  color: inherit;
 }
 .workspace .cm-editor .cm-hl {
   border-radius: 2px;
@@ -1150,6 +1209,11 @@ dialog {
 .status-update {
   background: var(--brand-fill);
   color: var(--brand);
+  font-weight: 600;
+}
+.editorconfig-convert {
+  background: var(--warn-fill);
+  color: var(--warn-text);
   font-weight: 600;
 }
 .status-rec {

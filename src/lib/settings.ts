@@ -15,6 +15,16 @@ export interface Settings {
   defaultEncoding: Encoding;
   defaultEol: Eol;
   restoreSession: boolean;
+  /** Follow `.editorconfig` files: indentation, line ending and encoding on open, trailing whitespace and final newline on save. */
+  editorconfig: boolean;
+  /** Mark lines that changed against the last Git commit in the margin and show the branch in the status bar. */
+  gitMarkers: boolean;
+  /** Underline misspelled words in Markdown and plain text. */
+  spellcheck: boolean;
+  /** Also check the comments and strings of source code. */
+  spellcheckCode: boolean;
+  /** The dictionary for tabs that have not picked one: "auto" follows the interface language. */
+  spellLanguage: string;
   autoUpdate: boolean;
 }
 
@@ -31,6 +41,11 @@ export const DEFAULTS: Settings = {
   defaultEncoding: "UTF-8",
   defaultEol: /Windows/.test(navigator.userAgent) ? "CRLF" : "LF",
   restoreSession: true,
+  editorconfig: true,
+  gitMarkers: true,
+  spellcheck: true,
+  spellcheckCode: false,
+  spellLanguage: "auto",
   autoUpdate: true,
 };
 
@@ -56,6 +71,12 @@ export function normalize(raw: unknown): Settings {
     defaultEncoding: typeof r.defaultEncoding === "string" && /^[A-Za-z0-9_. :-]{2,32}$/.test(r.defaultEncoding) ? r.defaultEncoding : DEFAULTS.defaultEncoding,
     defaultEol: pick(r.defaultEol, ["LF", "CRLF", "CR"], DEFAULTS.defaultEol),
     restoreSession: bool(r.restoreSession, DEFAULTS.restoreSession),
+    editorconfig: bool(r.editorconfig, DEFAULTS.editorconfig),
+    gitMarkers: bool(r.gitMarkers, DEFAULTS.gitMarkers),
+    spellcheck: bool(r.spellcheck, DEFAULTS.spellcheck),
+    spellcheckCode: bool(r.spellcheckCode, DEFAULTS.spellcheckCode),
+    // A dictionary id such as "en-US" or "nb"; one that is not shipped is dealt with where it is used.
+    spellLanguage: typeof r.spellLanguage === "string" && /^(auto|[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})?)$/.test(r.spellLanguage) ? r.spellLanguage : DEFAULTS.spellLanguage,
     autoUpdate: bool(r.autoUpdate, DEFAULTS.autoUpdate),
   };
 }
@@ -77,6 +98,10 @@ class Store {
 
   onChange(fn: Listener): void {
     this.listeners.add(fn);
+  }
+
+  offChange(fn: Listener): void {
+    this.listeners.delete(fn);
   }
 
   set(patch: Partial<Settings>): void {

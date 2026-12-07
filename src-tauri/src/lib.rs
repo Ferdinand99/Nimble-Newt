@@ -1,6 +1,7 @@
 //! Tauri shell around `nimble-core`: commands, native menu, file associations,
 //! single-instance forwarding and the updater.
 
+mod catalog;
 mod mdfetch;
 mod menu;
 mod sandbox;
@@ -8,13 +9,16 @@ mod sandbox;
 use nimble_core::encoding::TextEncoding;
 use nimble_core::eol::Eol;
 use nimble_core::fileio::{self, OpenedFile, WriteResult};
+use nimble_core::git::{GitCache, GitStatus, Marks as GitMarks};
 use nimble_core::mdassets::DocGate;
 use nimble_core::search::{self, ReplaceReport, SearchOptions, SearchReport};
 use nimble_core::session::{RestoredSession, SessionMeta, SessionStore};
+use nimble_core::spell::{self, LanguageInfo, Report as SpellReport, SpellChecker};
 use nimble_core::update::{self, UpdateErrorKind};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -64,15 +68,130 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 
 // ---- files ---------------------------------------------------------------
 
+/// With `editorconfig`, the `.editorconfig` files that apply to the file are read as well (read only) and what they say
+/// is returned in the result. The line ending and encoding in the result are always the ones the file has: the front end
+/// decides what to do when the config asks for others, and never converts an existing file without the user.
 #[tauri::command]
 async fn open_file(
     gate: State<'_, DocGate>,
     path: String,
     default_eol: Eol,
+    editorconfig: Option<bool>,
 ) -> CmdResult<OpenedFile> {
-    let f = fileio::read(Path::new(&path), default_eol).map_err(err)?;
+    let ec = editorconfig
+        .unwrap_or(false)
+        .then(|| nimble_core::editorconfig::resolve(Path::new(&path)));
+    let mut f = fileio::read(Path::new(&path), default_eol).map_err(err)?;
+    f.editorconfig = ec;
     register_doc(&gate, &path, &f.path);
     Ok(f)
+}
+
+/// What the `.editorconfig` files say about `path` right now. Asked for before a save, because the files may have
+/// changed since the tab was opened.
+#[tauri::command]
+async fn editorconfig_for(path: String) -> nimble_core::editorconfig::Resolved {
+    nimble_core::editorconfig::resolve(Path::new(&path))
+}
+
+// ---- git: branch name and change markers (read only, see nimble_core::git) ---------------------------
+
+/// Looks the file up in its repository: the branch for the status bar, and whether markers can be shown. The `HEAD`
+/// version of the file is kept for `git_marks`. Reads the repository files only, and never starts a program.
+#[tauri::command]
+async fn git_refresh(
+    cache: State<'_, Arc<GitCache>>,
+    path: String,
+    encoding: String,
+) -> CmdResult<GitStatus> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.refresh(Path::new(&path), &encoding)).await
+}
+
+/// The markers for the text in the editor against the `HEAD` version that `git_refresh` found.
+#[tauri::command]
+async fn git_marks(
+    cache: State<'_, Arc<GitCache>>,
+    path: String,
+    text: String,
+) -> CmdResult<GitMarks> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.marks(Path::new(&path), &text)).await
+}
+
+/// A tab was closed (or git markers were switched off): forget the file's `HEAD` version.
+#[tauri::command]
+async fn git_forget(cache: State<'_, Arc<GitCache>>, path: String) -> CmdResult<()> {
+    let cache = cache.inner().clone();
+    blocking(move || cache.forget(Path::new(&path))).await
+}
+
+// ---- spell checking (read only, the word lists are inside the program, see nimble_core::spell) -----------------
+
+/// The dictionaries that ship with the program.
+#[tauri::command]
+fn spell_languages() -> Vec<LanguageInfo> {
+    spell::languages()
+}
+
+/// The misspelled words of a text, in UTF-16 positions. The first call for a language decodes its word list.
+#[tauri::command]
+async fn spell_check(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    text: String,
+) -> CmdResult<SpellReport> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.check(&lang, &text).map_err(err)).await?
+}
+
+/// Corrections for one word.
+#[tauri::command]
+async fn spell_suggest(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    word: String,
+) -> CmdResult<Vec<String>> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.suggest(&lang, &word).map_err(err)).await?
+}
+
+/// Adds a word to the user's dictionary of a language (a text file in the data folder). `false`: it was there.
+#[tauri::command]
+async fn spell_add(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    word: String,
+) -> CmdResult<bool> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.add_word(&lang, &word).map_err(err)).await?
+}
+
+/// Accepts a word until the program is closed.
+#[tauri::command]
+async fn spell_ignore(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+    word: String,
+) -> CmdResult<()> {
+    let checker = checker.inner().clone();
+    blocking(move || checker.ignore_word(&lang, &word).map_err(err)).await?
+}
+
+/// The file with the user's words of a language (created empty when there is none), for opening it in a tab.
+#[tauri::command]
+async fn spell_user_dictionary(
+    checker: State<'_, Arc<SpellChecker>>,
+    lang: String,
+) -> CmdResult<String> {
+    let checker = checker.inner().clone();
+    blocking(move || {
+        checker
+            .user_dictionary_path(&lang)
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(err)
+    })
+    .await?
 }
 
 /// Remembers a file the editor opened or saved, so the Markdown view may load its images and links.
@@ -131,6 +250,12 @@ async fn save_file(
         },
         message: e.to_string(),
     })
+}
+
+/// Whether a path exists, is gone, or cannot be looked at (and why): "deleted" is only for a file that is gone.
+#[tauri::command]
+async fn file_status(path: String) -> fileio::FileStatus {
+    fileio::status(Path::new(&path))
 }
 
 /// Modification time per path in ms, `None` when the file is gone. Used for external-change detection.
@@ -240,48 +365,43 @@ async fn find_files(
 }
 
 // ---- large files ---------------------------------------------------------------
+//
+// The commands are in nimble_core::largeedit::registry (the end-to-end check runs the same code through
+// crates/core/examples/lf_bridge.rs); here they only move to a blocking thread.
 
-use nimble_core::largefile::{
-    self, CancelRegistry, Direction, Hit, IndexOptions, IndexStatus, LargeFile, LargeQuery,
-    LinesChunk, OpenInfo, SearchPos,
+use nimble_core::largeedit::registry::{Failure as LargeFailure, Opened as LargeOpened, Registry};
+use nimble_core::largeedit::{
+    DiskState, EditLine, EditState, Replaced, ReplacedAll, Saved, Undone,
 };
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use nimble_core::largefile::{Direction, Hit, IndexStatus, LargeQuery, LinesChunk, SearchPos};
 
-struct LargeHandle {
-    file: Arc<LargeFile>,
-    /// One cancellation flag per running search / count, by the id the viewer picked.
-    ops: CancelRegistry,
-    /// Stops the background indexer.
-    closed: Arc<AtomicBool>,
-}
+type LargeFiles = Arc<Registry>;
 
-#[derive(Default)]
-struct LargeFiles(Mutex<(u64, std::collections::HashMap<u64, Arc<LargeHandle>>)>);
-
-impl LargeFiles {
-    fn get(&self, id: u64) -> CmdResult<Arc<LargeHandle>> {
-        self.0
-            .lock()
-            .unwrap()
-            .1
-            .get(&id)
-            .cloned()
-            .ok_or_else(|| "the file is no longer open".to_string())
+/// Runs `f` on the registry on a blocking thread.
+async fn large<T: Send + 'static, E: Send + 'static>(
+    files: &State<'_, LargeFiles>,
+    f: impl FnOnce(&Registry) -> Result<T, E> + Send + 'static,
+    join: impl FnOnce(String) -> E,
+) -> Result<T, E> {
+    let r = files.inner().clone();
+    match tauri::async_runtime::spawn_blocking(move || f(&r)).await {
+        Ok(v) => v,
+        Err(e) => Err(join(e.to_string())),
     }
 }
 
-/// Indexes in the background until the whole file is done or the viewer closed. Does nothing while
-/// an indexer is already running for this file.
-fn spawn_indexer(h: &LargeHandle) {
-    let _ = h.file.spawn_indexer(h.closed.clone());
+fn other(message: String) -> LargeFailure {
+    LargeFailure {
+        kind: "other",
+        message,
+    }
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct FileMeta {
     size: u64,
-    /// Above the limit for normal editing: such files open in the read-only large-file viewer.
+    /// Above the limit for normal editing: such files open in the large-file viewer.
     large: bool,
 }
 
@@ -296,46 +416,18 @@ async fn file_meta(path: String) -> CmdResult<FileMeta> {
     })
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct LargeOpened {
-    id: u64,
-    info: OpenInfo,
-    status: IndexStatus,
-}
-
 #[tauri::command]
 async fn lf_open(
     files: State<'_, LargeFiles>,
     path: String,
     encoding: Option<TextEncoding>,
 ) -> CmdResult<LargeOpened> {
-    let (file, info) = tauri::async_runtime::spawn_blocking(move || {
-        LargeFile::open_with(Path::new(&path), IndexOptions::default(), encoding)
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)?;
-    let status = file.status();
-    let handle = Arc::new(LargeHandle {
-        file: Arc::new(file),
-        ops: CancelRegistry::default(),
-        closed: Arc::default(),
-    });
-    let id = {
-        let mut g = files.0.lock().unwrap();
-        g.0 += 1;
-        let id = g.0;
-        g.1.insert(id, handle.clone());
-        id
-    };
-    spawn_indexer(&handle);
-    Ok(LargeOpened { id, info, status })
+    large(&files, move |r| r.open(&path, encoding), |e| e).await
 }
 
 #[tauri::command]
 async fn lf_status(files: State<'_, LargeFiles>, id: u64) -> CmdResult<IndexStatus> {
-    Ok(files.get(id)?.file.status())
+    files.status(id)
 }
 
 #[tauri::command]
@@ -346,14 +438,7 @@ async fn lf_read(
     count: usize,
     max_chars: usize,
 ) -> CmdResult<LinesChunk> {
-    let h = files.get(id)?;
-    tauri::async_runtime::spawn_blocking(move || {
-        h.file
-            .read_lines(first, count.min(500), max_chars.clamp(80, 20_000))
-    })
-    .await
-    .map_err(err)?
-    .map_err(err)
+    large(&files, move |r| r.read(id, first, count, max_chars), |e| e).await
 }
 
 #[tauri::command]
@@ -365,21 +450,12 @@ async fn lf_search(
     direction: Direction,
     op: u64,
 ) -> CmdResult<Option<Hit>> {
-    let h = files.get(id)?;
-    let cancel = h.ops.begin(op);
-    let r = tauri::async_runtime::spawn_blocking(move || {
-        let r = h.file.search(&query, from, direction, &cancel);
-        h.ops.end(op);
-        r
-    })
-    .await;
-    r.map_err(err)?.map_err(|e| {
-        if largefile::is_cancelled(&e) {
-            largefile::CANCELLED.to_string()
-        } else {
-            e.to_string()
-        }
-    })
+    large(
+        &files,
+        move |r| r.search(id, &query, from, direction, op),
+        |e| e,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -389,55 +465,166 @@ async fn lf_count(
     query: LargeQuery,
     op: u64,
 ) -> CmdResult<u64> {
-    let h = files.get(id)?;
-    let cancel = h.ops.begin(op);
-    let r = tauri::async_runtime::spawn_blocking(move || {
-        let r = h.file.count_matches(&query, &cancel, &mut |_| {});
-        h.ops.end(op);
-        r
-    })
-    .await;
-    r.map_err(err)?.map_err(|e| {
-        if largefile::is_cancelled(&e) {
-            largefile::CANCELLED.to_string()
-        } else {
-            e.to_string()
-        }
-    })
+    large(&files, move |r| r.count(id, &query, op), |e| e).await
 }
 
-/// Stops the search or count `op` of this file; without `op`, all that run now.
+/// Stops the search, count, replace or save `op` of this file; without `op`, all that run now.
 #[tauri::command]
 fn lf_cancel(files: State<'_, LargeFiles>, id: u64, op: Option<u64>) {
-    if let Ok(h) = files.get(id) {
-        match op {
-            Some(op) => h.ops.cancel(op),
-            None => h.ops.cancel_all(),
-        }
-    }
+    files.cancel(id, op);
 }
 
-/// Picks up appended data (follow mode) and restarts the indexer for the new part.
+/// Picks up appended data (follow mode) and restarts the indexer for the new part. Refused while the file has edits.
 #[tauri::command]
 async fn lf_refresh(files: State<'_, LargeFiles>, id: u64) -> CmdResult<IndexStatus> {
-    let h = files.get(id)?;
-    let h2 = h.clone();
-    let st = tauri::async_runtime::spawn_blocking(move || h2.file.refresh())
-        .await
-        .map_err(err)?
-        .map_err(err)?;
-    if !st.done {
-        spawn_indexer(&h);
-    }
-    Ok(st)
+    large(&files, move |r| r.refresh(id), |e| e).await
 }
 
 #[tauri::command]
 fn lf_close(files: State<'_, LargeFiles>, id: u64) {
-    if let Some(h) = files.0.lock().unwrap().1.remove(&id) {
-        h.closed.store(true, Ordering::Relaxed);
-        h.ops.cancel_all();
+    files.close(id);
+}
+
+#[tauri::command]
+async fn lf_edit_state(files: State<'_, LargeFiles>, id: u64) -> CmdResult<EditState> {
+    files.edit_state(id)
+}
+
+/// The text of a line for editing, and whether it can be edited.
+#[tauri::command]
+async fn lf_line(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    line: u64,
+) -> Result<EditLine, LargeFailure> {
+    large(&files, move |r| r.line(id, line), other).await
+}
+
+/// Replaces lines `[first, first + count)` with `lines` (one undo step). `generation` is the one of the viewer's edit
+/// state: an edit made on lines of a version of the file that was read again since is refused.
+#[tauri::command]
+async fn lf_edit(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    generation: Option<u64>,
+    first: u64,
+    count: u64,
+    lines: Vec<String>,
+) -> Result<EditState, LargeFailure> {
+    large(
+        &files,
+        move |r| r.edit(id, generation, first, count, lines),
+        other,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn lf_undo(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    generation: Option<u64>,
+    redo: bool,
+) -> Result<Option<Undone>, LargeFailure> {
+    large(&files, move |r| r.undo(id, generation, redo), other).await
+}
+
+#[tauri::command]
+async fn lf_replace(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    generation: Option<u64>,
+    query: LargeQuery,
+    line: u64,
+    column: usize,
+    replacement: String,
+) -> Result<Replaced, LargeFailure> {
+    large(
+        &files,
+        move |r| r.replace(id, generation, &query, line, column, &replacement),
+        other,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn lf_replace_all(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    generation: Option<u64>,
+    query: LargeQuery,
+    replacement: String,
+    op: u64,
+) -> Result<ReplacedAll, LargeFailure> {
+    large(
+        &files,
+        move |r| r.replace_all(id, generation, &query, &replacement, op),
+        other,
+    )
+    .await
+}
+
+/// Saves the edits: to the file itself, or with `path` to another file (Save As; the tab then shows that file). Without
+/// `force`, a file that changed on disk is not overwritten (kind "conflict").
+#[tauri::command]
+async fn lf_save(
+    gate: State<'_, DocGate>,
+    files: State<'_, LargeFiles>,
+    id: u64,
+    generation: Option<u64>,
+    path: Option<String>,
+    force: bool,
+    op: u64,
+) -> Result<Saved, LargeFailure> {
+    let to = path.clone();
+    let s = large(
+        &files,
+        move |r| r.save(id, generation, to.as_deref(), force, op),
+        other,
+    )
+    .await?;
+    if let Some(p) = &path {
+        register_doc(&gate, p, &s.info.path);
     }
+    Ok(s)
+}
+
+/// Bytes written so far and in all by the save that runs now.
+#[tauri::command]
+fn lf_save_progress(files: State<'_, LargeFiles>, id: u64) -> CmdResult<(u64, u64)> {
+    files.save_progress(id)
+}
+
+/// Whether the file on disk is still the one that was opened, last saved or last read again.
+#[tauri::command]
+async fn lf_check(files: State<'_, LargeFiles>, id: u64) -> CmdResult<DiskState> {
+    large(&files, move |r| r.check(id), |e| e).await
+}
+
+/// Writes the edits as text (each changed region with its line range in the opened version and the new text) to `path`.
+#[tauri::command]
+async fn lf_export_text(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    path: String,
+) -> Result<u64, LargeFailure> {
+    large(&files, move |r| r.export_text(id, &path), other).await
+}
+
+/// Writes the edits as a patch (an `ed` script against the file as it was opened, with a `.base.txt` note) to `path`.
+#[tauri::command]
+async fn lf_export_patch(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    path: String,
+    replace_note: Option<bool>,
+) -> Result<u64, LargeFailure> {
+    large(
+        &files,
+        move |r| r.export_patch(id, &path, replace_note.unwrap_or(false)),
+        other,
+    )
+    .await
 }
 
 // ---- hashes -------------------------------------------------------------------
@@ -646,9 +833,33 @@ fn set_locale(app: AppHandle, locale: String) -> CmdResult<()> {
         .lock()
         .unwrap()
         .clone_from(&locale);
-    let m =
-        menu::build(&app, &locale, &app.state::<MenuExtras>().0.lock().unwrap()).map_err(err)?;
+    let m = menu::build(
+        &app,
+        &locale,
+        &app.state::<MenuExtras>().0.lock().unwrap(),
+        &app.state::<DisabledMenuItems>().0.lock().unwrap(),
+    )
+    .map_err(err)?;
     app.set_menu(m).map_err(err)?;
+    Ok(())
+}
+
+/// Menu entries that are greyed out because they do not apply to the active tab (for example "Compare with Saved
+/// Version" in a tab without a file). Kept here so that a rebuilt menu shows them the same way.
+#[derive(Default)]
+struct DisabledMenuItems(Mutex<HashSet<String>>);
+
+#[tauri::command]
+fn set_menu_item_enabled(
+    app: AppHandle,
+    disabled: State<'_, DisabledMenuItems>,
+    id: String,
+    enabled: bool,
+) -> CmdResult<()> {
+    if !menu::record_enabled(&mut disabled.0.lock().unwrap(), &id, enabled) {
+        return Err(format!("{id} is not a menu entry that can be greyed out"));
+    }
+    menu::set_item_enabled(&app, &id, enabled);
     Ok(())
 }
 
@@ -826,6 +1037,51 @@ async fn ext_install(
     blocking(move || ext_install_path(&store, &path, allow_same, &expected).map_err(err)).await?
 }
 
+// ---- the extension catalogue (see `catalog.rs` for what the app requests and when) ---------------------------
+
+/// Opens the catalogue: fetches the signed index (the one network request the user asked for), verifies it and lists it.
+#[tauri::command]
+async fn catalog_open(
+    state: State<'_, catalog::CatalogState>,
+) -> Result<catalog::Listing, catalog::Failure> {
+    state.open(env!("CARGO_PKG_VERSION")).await
+}
+
+/// Downloads one entry of the open catalogue and reviews it like a package from a file. The page names an id and a
+/// version of the index that is open; it never supplies an address.
+#[tauri::command]
+async fn catalog_prepare(
+    state: State<'_, catalog::CatalogState>,
+    store: State<'_, nimble_core::extensions::ExtensionStore>,
+    id: String,
+    version: String,
+) -> Result<catalog::Prepared, catalog::Failure> {
+    state
+        .prepare(store.inner(), &id, &version, env!("CARGO_PKG_VERSION"))
+        .await
+}
+
+/// Deletes a package that `catalog_prepare` downloaded (installed, or the user said no).
+#[tauri::command]
+fn catalog_discard(state: State<'_, catalog::CatalogState>, path: String) {
+    state.discard(&path);
+}
+
+/// Whether CI pointed this build at a catalogue on this computer (`NIMBLE_CATALOG_SELFTEST`, `test-hooks` builds only), so
+/// the self-test also runs the catalogue. A normal build answers `false`.
+#[tauri::command]
+fn catalog_selftest_enabled(state: State<'_, catalog::CatalogState>) -> bool {
+    #[cfg(feature = "test-hooks")]
+    {
+        state.is_selftest()
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = state;
+        false
+    }
+}
+
 #[tauri::command]
 fn ext_remove(
     store: State<'_, nimble_core::extensions::ExtensionStore>,
@@ -882,8 +1138,14 @@ fn ext_storage_remove(
 }
 
 #[tauri::command]
-fn sandbox_stage(docs: State<'_, sandbox::SandboxDocs>, html: String) -> String {
-    docs.stage(html)
+fn sandbox_stage(
+    docs: State<'_, sandbox::SandboxDocs>,
+    html: String,
+    kind: Option<String>,
+) -> CmdResult<String> {
+    let kind = sandbox::DocKind::parse(kind.as_deref())
+        .ok_or_else(|| "unknown kind of sandbox document".to_string())?;
+    Ok(docs.stage(html, kind))
 }
 
 #[tauri::command]
@@ -903,7 +1165,13 @@ fn set_extension_menu(
     items: Vec<menu::Extra>,
 ) -> CmdResult<()> {
     *extras.0.lock().unwrap() = items;
-    let m = menu::build(&app, &locale, &extras.0.lock().unwrap()).map_err(err)?;
+    let m = menu::build(
+        &app,
+        &locale,
+        &extras.0.lock().unwrap(),
+        &app.state::<DisabledMenuItems>().0.lock().unwrap(),
+    )
+    .map_err(err)?;
     app.set_menu(m).map_err(err)?;
     Ok(())
 }
@@ -1117,8 +1385,10 @@ pub fn run() {
         .manage(Pending::default())
         .manage(PendingUpdate::default())
         .manage(CompareCache::default())
+        .manage(Arc::new(GitCache::default()))
         .manage(LargeFiles::default())
         .manage(MenuExtras::default())
+        .manage(DisabledMenuItems::default())
         .manage(DocGate::default())
         .manage(UiLocale::default())
         .manage(sandbox::SandboxDocs::default())
@@ -1132,13 +1402,20 @@ pub fn run() {
             app.manage(nimble_core::extensions::ExtensionStore::new(
                 dir.join("extensions"),
             ));
+            #[cfg(feature = "test-hooks")]
+            let catalog_policy =
+                catalog::Policy::from_selftest_env().unwrap_or_else(catalog::Policy::app);
+            #[cfg(not(feature = "test-hooks"))]
+            let catalog_policy = catalog::Policy::app();
+            app.manage(catalog::CatalogState::new(catalog_policy, &dir));
+            app.manage(Arc::new(SpellChecker::new(dir.join("spelling"))));
             app.manage(SessionStore::new(dir).map_err(|e| e.to_string())?);
             let args = existing_files(
                 std::env::args().skip(1),
                 std::env::current_dir().ok().as_deref(),
             );
             app.state::<Pending>().deliver(args);
-            app.set_menu(menu::build(app.handle(), "en", &[])?)?;
+            app.set_menu(menu::build(app.handle(), "en", &[], &HashSet::new())?)?;
             // The window starts hidden and the frontend shows it when ready. If the frontend never
             // gets that far, show it anyway so the user is not left with an invisible process.
             let handle = app.handle().clone();
@@ -1164,9 +1441,20 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             open_file,
+            editorconfig_for,
+            git_refresh,
+            git_marks,
+            git_forget,
+            spell_languages,
+            spell_check,
+            spell_suggest,
+            spell_add,
+            spell_ignore,
+            spell_user_dictionary,
             open_file_as,
             save_file,
             file_mtimes,
+            file_status,
             session_load,
             session_save,
             buffer_write,
@@ -1193,17 +1481,33 @@ pub fn run() {
             lf_cancel,
             lf_refresh,
             lf_close,
+            lf_edit_state,
+            lf_line,
+            lf_edit,
+            lf_undo,
+            lf_replace,
+            lf_replace_all,
+            lf_save,
+            lf_save_progress,
+            lf_check,
+            lf_export_patch,
+            lf_export_text,
             hash_text,
             hash_file,
             replace_in_folder,
             take_pending_paths,
             set_locale,
+            set_menu_item_enabled,
             set_extension_menu,
             sandbox_stage,
             sandbox_release,
             ext_list,
             ext_inspect,
             ext_install,
+            catalog_open,
+            catalog_prepare,
+            catalog_discard,
+            catalog_selftest_enabled,
             ext_remove,
             ext_set_enabled,
             ext_load,

@@ -286,6 +286,21 @@
    "id": "lang.userLanguages"
   },
   {
+   "id": "spell.toggle"
+  },
+  {
+   "id": "spell.language"
+  },
+  {
+   "id": "spell.suggest"
+  },
+  {
+   "id": "spell.add"
+  },
+  {
+   "id": "spell.openDictionary"
+  },
+  {
    "id": "edit.columnEdit"
   },
   {
@@ -407,6 +422,9 @@
    "id": "view.completion"
   },
   {
+   "id": "compare.saved"
+  },
+  {
    "id": "compare.withTab"
   },
   {
@@ -519,6 +537,13 @@
   },
   {
    "id": "view.splitTabs"
+  },
+  {
+   "id": "view.moveToOtherSide"
+  },
+  {
+   "id": "view.focusOtherSide",
+   "accel": "F6"
   },
   {
    "id": "app.extensions"
@@ -693,6 +718,8 @@
     "view.split",
     "view.splitBelow",
     "view.splitTabs",
+    "view.moveToOtherSide",
+    "view.focusOtherSide",
     "view.splitClose",
     "-",
     "view.zoomIn",
@@ -712,7 +739,18 @@
     "doc.eol",
     "doc.indent",
     "-",
-    "lang.userLanguages"
+    "lang.userLanguages",
+    "-",
+    {
+     "id": "language.spell",
+     "items": [
+      "spell.toggle",
+      "spell.language",
+      "spell.suggest",
+      "spell.add",
+      "spell.openDictionary"
+     ]
+    }
    ]
   },
   {
@@ -769,6 +807,7 @@
     {
      "id": "tools.compare",
      "items": [
+      "compare.saved",
       "compare.withTab",
       "compare.withFile",
       "compare.files",

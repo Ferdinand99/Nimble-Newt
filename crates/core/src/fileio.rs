@@ -23,6 +23,9 @@ pub struct OpenedFile {
     pub lossy: bool,
     pub mtime_ms: i64,
     pub size: u64,
+    /// What the `.editorconfig` files say about this file; only set when the caller asked for it (see the `open_file` command).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editorconfig: Option<crate::editorconfig::Resolved>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,6 +34,40 @@ pub struct WriteResult {
     pub mtime_ms: i64,
     /// Some characters could not be represented in the chosen encoding.
     pub lossy: bool,
+}
+
+/// What a path is right now, told apart from "cannot say": a file that is gone is not the same as one we may not look at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FileStatus {
+    /// There is something at the path; `mtimeMs` is its modification time.
+    Exists {
+        #[serde(rename = "mtimeMs")]
+        mtime_ms: i64,
+    },
+    /// Nothing is there (the file or a folder above it is gone).
+    Missing,
+    /// The path could not be looked at (access denied, a share that is offline, ...).
+    Error { message: String },
+}
+
+pub fn status(path: &Path) -> FileStatus {
+    match std::fs::metadata(path) {
+        Ok(_) => FileStatus::Exists {
+            mtime_ms: mtime_ms(path).unwrap_or(0),
+        },
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            FileStatus::Missing
+        }
+        Err(e) => FileStatus::Error {
+            message: e.to_string(),
+        },
+    }
 }
 
 pub fn mtime_ms(path: &Path) -> Option<i64> {
@@ -99,6 +136,7 @@ pub fn read(path: &Path, default_eol: Eol) -> Result<OpenedFile> {
         lossy: d.lossy,
         mtime_ms: mtime_ms(path).unwrap_or(0),
         size: meta.len(),
+        editorconfig: None,
     })
 }
 
@@ -116,6 +154,7 @@ pub fn read_as(path: &Path, enc: TextEncoding, default_eol: Eol) -> Result<Opene
         lossy,
         mtime_ms: mtime_ms(path).unwrap_or(0),
         size: bytes.len() as u64,
+        editorconfig: None,
     })
 }
 
@@ -234,6 +273,15 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
 /// Creates a new, empty temporary file next to the target under an unpredictable name.
 /// `create_new` fails if anything exists at the name, links included, and never follows one.
 fn create_temp(dir: &Path, name: &str, private: bool) -> Option<(std::fs::File, PathBuf)> {
+    create_temp_in(dir, name, private).ok()
+}
+
+/// Like `create_temp`, with the reason when no temporary file could be made.
+pub(crate) fn create_temp_in(
+    dir: &Path,
+    name: &str,
+    private: bool,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
     // Keep the whole file name well below the usual 255 byte limit.
     let stem: String = name.chars().take(64).collect();
     for _ in 0..16 {
@@ -242,12 +290,15 @@ fn create_temp(dir: &Path, name: &str, private: bool) -> Option<(std::fs::File, 
         options.write(true).create_new(true);
         restrict_options(&mut options, private);
         match options.open(&tmp) {
-            Ok(f) => return Some((f, tmp)),
+            Ok(f) => return Ok((f, tmp)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
+            Err(e) => return Err(e),
         }
     }
-    None
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free name for a temporary file",
+    ))
 }
 
 /// 64 random bits: `RandomState` is seeded by the operating system for every instance.
@@ -328,6 +379,34 @@ mod tests {
         assert_eq!(o.encoding, TextEncoding::Utf16Le);
         assert_eq!(o.eol, Eol::Crlf);
         assert!(o.mtime_ms > 0);
+    }
+
+    #[test]
+    fn status_tells_a_missing_file_from_one_that_cannot_be_looked_at() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        assert_eq!(status(&p), FileStatus::Missing);
+        // A folder above the path is a file: there is nothing at the path.
+        std::fs::write(&p, "x").unwrap();
+        assert_eq!(status(&p.join("below.txt")), FileStatus::Missing);
+        match status(&p) {
+            FileStatus::Exists { mtime_ms } => assert!(mtime_ms > 0),
+            other => panic!("{other:?}"),
+        }
+        // A path that cannot be looked at is an error, not "deleted".
+        assert!(matches!(
+            status(Path::new("bad\0name")),
+            FileStatus::Error { .. }
+        ));
+        let json = serde_json::to_string(&status(&p)).unwrap();
+        assert!(
+            json.starts_with("{\"kind\":\"exists\",\"mtimeMs\":"),
+            "{json}"
+        );
+        assert_eq!(
+            serde_json::to_string(&FileStatus::Missing).unwrap(),
+            "{\"kind\":\"missing\"}"
+        );
     }
 
     #[test]

@@ -31,6 +31,31 @@ pub struct TabMeta {
     /// and the frontend treats anything it does not know as "edit".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub md_view: Option<String>,
+    /// The encoding the file on disk has, as the tab last read or wrote it. It differs from `encoding` for a tab that was
+    /// converted and not saved; "Compare with Saved Version" needs it after a restart. Older sessions lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_encoding: Option<TextEncoding>,
+    /// The spell checking language the user picked for the tab: a dictionary id, or "off". Without it the tab follows
+    /// the setting. Added in 0.5: older sessions lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spell_lang: Option<String>,
+}
+
+/// The two sides of the split view. Added in 0.5: older sessions lack it, and the front end checks every field against the
+/// tabs before it uses them, so a session that was edited by hand opens as a single editor.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SplitMeta {
+    /// "right" (side by side) or "below" (stacked).
+    pub orientation: String,
+    /// The tab on the left or top side; the same id on both sides means two views of one tab.
+    pub first: String,
+    pub second: String,
+    /// The side that has the focus: 0 for `first`, 1 for `second`.
+    pub focus: u8,
+    /// The share of the space the first side has, in percent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -38,6 +63,20 @@ pub struct TabMeta {
 pub struct SessionMeta {
     pub tabs: Vec<TabMeta>,
     pub active: Option<String>,
+    /// A split of the wrong shape is left out; it never makes the tabs and their unsaved text unreadable.
+    #[serde(
+        default,
+        deserialize_with = "lenient_split",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub split: Option<SplitMeta>,
+}
+
+fn lenient_split<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<SplitMeta>, D::Error> {
+    let v = <Option<serde_json::Value> as Deserialize>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// A restored tab: metadata plus the unsaved text when the tab was dirty or untitled.
@@ -53,6 +92,8 @@ pub struct RestoredTab {
 pub struct RestoredSession {
     pub tabs: Vec<RestoredTab>,
     pub active: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub split: Option<SplitMeta>,
 }
 
 pub struct SessionStore {
@@ -164,7 +205,17 @@ impl SessionStore {
             tabs.push(RestoredTab { meta: t, buffer });
         }
         let active = meta.active.filter(|a| tabs.iter().any(|t| &t.meta.id == a));
-        RestoredSession { tabs, active }
+        // Both sides must name tabs that were restored; anything else is dropped here rather than trusted.
+        let split = meta.split.filter(|s| {
+            [&s.first, &s.second]
+                .iter()
+                .all(|id| tabs.iter().any(|t| &t.meta.id == *id))
+        });
+        RestoredSession {
+            tabs,
+            active,
+            split,
+        }
     }
 
     /// Small JSON documents owned by the frontend (settings, recent files).
@@ -224,6 +275,7 @@ mod tests {
                     tab("t3", Some("/tmp/y.txt"), false),
                 ],
                 active: Some("t2".into()),
+                ..Default::default()
             })
             .unwrap();
         }
@@ -246,6 +298,7 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![tab("kept", None, true)],
             active: None,
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(s.read_buffer("gone").unwrap(), None);
@@ -267,6 +320,7 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![tab("a", None, true)],
             active: Some("a".into()),
+            ..Default::default()
         })
         .unwrap();
         let r = s.load();
@@ -311,6 +365,59 @@ mod tests {
     }
 
     #[test]
+    fn the_disk_encoding_of_a_converted_tab_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        let mut t = tab("a", Some("/p/a.txt"), true);
+        t.encoding = Some(TextEncoding::Windows1252);
+        t.disk_encoding = Some(TextEncoding::Utf8);
+        s.write_meta(&SessionMeta {
+            tabs: vec![t.clone()],
+            active: Some("a".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        assert!(raw.contains("\"diskEncoding\": \"UTF-8\""), "{raw}");
+        let loaded = &s.load().tabs[0].meta;
+        assert_eq!(loaded.encoding, Some(TextEncoding::Windows1252));
+        assert_eq!(loaded.disk_encoding, Some(TextEncoding::Utf8));
+        // A session written before the field existed has none.
+        let old = r#"{"tabs":[{"id":"a","path":"/p","title":"p","encoding":"UTF-8","eol":"LF","language":null,"dirty":false,
+            "selectionAnchor":0,"selectionHead":0,"scrollTop":0.0,"scrollLeft":0.0,"savedMtimeMs":1}],"active":"a"}"#;
+        std::fs::write(dir.path().join("session.json"), old).unwrap();
+        assert_eq!(s.load().tabs[0].meta.disk_encoding, None);
+    }
+
+    #[test]
+    fn the_spell_language_of_a_tab_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        let mut t = tab("a", Some("/p/notes.md"), false);
+        t.spell_lang = Some("nb".into());
+        s.write_meta(&SessionMeta {
+            tabs: vec![t],
+            active: Some("a".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        assert!(raw.contains("\"spellLang\": \"nb\""), "{raw}");
+        assert_eq!(s.load().tabs[0].meta.spell_lang.as_deref(), Some("nb"));
+        // A tab without a choice writes nothing, and a session from before the field has none.
+        let t = tab("a", Some("/p/notes.md"), false);
+        s.write_meta(&SessionMeta {
+            tabs: vec![t],
+            active: Some("a".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
+        assert!(!raw.contains("spellLang"), "{raw}");
+        assert_eq!(s.load().tabs[0].meta.spell_lang, None);
+    }
+
+    #[test]
     fn markdown_view_round_trips_as_md_view() {
         let dir = tempfile::tempdir().unwrap();
         let s = SessionStore::new(dir.path()).unwrap();
@@ -319,6 +426,7 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![t.clone()],
             active: Some("a".into()),
+            ..Default::default()
         })
         .unwrap();
         let raw = std::fs::read_to_string(dir.path().join("session.json")).unwrap();
@@ -335,6 +443,7 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![t],
             active: Some("a".into()),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(s.load().tabs[0].meta.bookmarks, vec![2, 40]);
@@ -353,6 +462,7 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![tab("t1", None, true)],
             active: Some("t1".into()),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(mode(&root), 0o700);
@@ -373,6 +483,7 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![tab("t1", None, true)],
             active: Some("t1".into()),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(
@@ -414,8 +525,88 @@ mod tests {
         s.write_meta(&SessionMeta {
             tabs: vec![t.clone()],
             active: Some("a".into()),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(s.load().tabs[0].meta, t);
+    }
+
+    fn split(first: &str, second: &str) -> SplitMeta {
+        SplitMeta {
+            orientation: "right".into(),
+            first: first.into(),
+            second: second.into(),
+            focus: 1,
+            ratio: Some(40.0),
+        }
+    }
+
+    #[test]
+    fn the_two_sides_of_a_split_round_trip_with_unsaved_text_on_both() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        s.write_buffer("a", "left, not saved").unwrap();
+        s.write_buffer("b", "right, not saved").unwrap();
+        s.write_meta(&SessionMeta {
+            tabs: vec![
+                tab("a", Some("/p/a.txt"), true),
+                tab("b", Some("/p/b.txt"), true),
+            ],
+            active: Some("b".into()),
+            split: Some(split("a", "b")),
+        })
+        .unwrap();
+        let r = SessionStore::new(dir.path()).unwrap().load();
+        assert_eq!(r.split, Some(split("a", "b")));
+        let b = buffers_of(&r);
+        assert_eq!((b["a"], b["b"]), ("left, not saved", "right, not saved"));
+    }
+
+    #[test]
+    fn a_split_that_names_a_tab_that_is_gone_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        s.write_meta(&SessionMeta {
+            tabs: vec![tab("a", Some("/p/a.txt"), false)],
+            active: Some("a".into()),
+            split: Some(split("a", "gone")),
+        })
+        .unwrap();
+        let r = s.load();
+        assert_eq!(r.tabs.len(), 1);
+        assert_eq!(r.split, None);
+    }
+
+    #[test]
+    fn two_views_of_one_tab_are_a_valid_split() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        s.write_meta(&SessionMeta {
+            tabs: vec![tab("a", Some("/p/a.txt"), false)],
+            active: Some("a".into()),
+            split: Some(split("a", "a")),
+        })
+        .unwrap();
+        assert_eq!(s.load().split, Some(split("a", "a")));
+    }
+
+    #[test]
+    fn sessions_without_a_split_and_a_broken_split_still_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = SessionStore::new(dir.path()).unwrap();
+        // What 0.4 wrote: no `split`.
+        let old = r#"{"tabs":[{"id":"a","path":"/p","title":"p","encoding":"UTF-8","eol":"LF","language":null,"dirty":false,
+            "selectionAnchor":0,"selectionHead":0,"scrollTop":0.0,"scrollLeft":0.0,"savedMtimeMs":1}],"active":"a"}"#;
+        std::fs::write(dir.path().join("session.json"), old).unwrap();
+        let r = s.load();
+        assert_eq!((r.tabs.len(), r.split), (1, None));
+        // A split of the wrong shape is left out; the tabs are still restored.
+        let broken = old.replace(
+            "\"active\":\"a\"",
+            "\"active\":\"a\",\"split\":{\"orientation\":5}",
+        );
+        std::fs::write(dir.path().join("session.json"), broken).unwrap();
+        let r = s.load();
+        assert_eq!((r.tabs.len(), r.split), (1, None));
     }
 }

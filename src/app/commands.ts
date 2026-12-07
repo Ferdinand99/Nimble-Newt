@@ -22,13 +22,20 @@ import { toast } from "../ui/toast";
 import { extensionCommands, isExtensionCommand } from "../ext/registry";
 import { COMMAND_DEFS, MACRO_COMMANDS, MACRO_NOT_RECORDED, shortcutLabel } from "./commandDefs";
 import { mdCommand } from "./markdownView";
+import { commandAvailable } from "../lib/availability";
 import { allowedInReadView, effectiveMdView } from "../lib/mdView";
 import * as macros from "./macros";
 import { checkForUpdates } from "./updater";
+import { closeSplit, focusOtherSide, moveToOtherSide, showTwoTabs, toggleSplit } from "./split";
 import { workspace } from "./workspace";
 import { LANGUAGES } from "../lib/languages";
 
 const view = (): EditorView => workspace.focusedView();
+const history = (cmd: (v: EditorView) => boolean) => (): boolean => {
+  const ok = workspace.runHistory(cmd);
+  workspace.focus();
+  return ok;
+};
 const cm = (cmd: (v: EditorView) => boolean) => (): boolean => {
   const ok = cmd(view());
   workspace.focus();
@@ -142,8 +149,9 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "file.close": () => void (active() && workspace.close(active()!.id)),
   "file.closeOthers": () => void (active() && workspace.closeOthers(active()!.id)),
   "file.reopenClosed": () => workspace.reopenClosed(),
-  "edit.undo": cm(undo),
-  "edit.redo": cm(redo),
+  // With two views of one tab the text and its history are in the first editor, whichever view has the focus.
+  "edit.undo": () => (workspace.largeViewer() ? workspace.largeViewer()!.undo(false) : history(undo)()),
+  "edit.redo": () => (workspace.largeViewer() ? workspace.largeViewer()!.undo(true) : history(redo)()),
   "edit.selectAll": cm(selectAll),
   "edit.find": () => {
     const lv = workspace.largeViewer();
@@ -151,13 +159,18 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
     requestReplaceRow(false);
     openSearchPanel(view());
   },
-  "edit.replace": () => { requestReplaceRow(true); openSearchPanel(view()); },
+  "edit.replace": () => {
+    const lv = workspace.largeViewer();
+    if (lv) return lv.showFind(true);
+    requestReplaceRow(true);
+    openSearchPanel(view());
+  },
   "edit.findNext": () => (workspace.largeViewer() ? workspace.largeViewer()!.find("forward") : cm(findNext)()),
   "edit.findPrev": () => (workspace.largeViewer() ? workspace.largeViewer()!.find("backward") : cm(findPrevious)()),
   "edit.findInFiles": () => import("../ui/fif").then((m) => m.openFindInFiles()),
   "edit.gotoLine": gotoLine,
   "edit.duplicateLine": cm(copyLineDown),
-  "edit.deleteLine": cm(deleteLine),
+  "edit.deleteLine": () => (workspace.largeViewer() ? workspace.largeViewer()!.deleteLine() : cm(deleteLine)()),
   "edit.moveLineUp": cm(moveLineUp),
   "edit.moveLineDown": cm(moveLineDown),
   "edit.toggleComment": cm(toggleComment),
@@ -178,10 +191,12 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "view.zoomReset": () => zoom(null),
   "view.folder": () => toggleFolder(),
   "file.openFolder": () => openFolder(),
-  "view.split": () => import("./split").then((m) => m.toggleSplit("right")),
-  "view.splitBelow": () => import("./split").then((m) => m.toggleSplit("below")),
-  "view.splitTabs": () => import("./compare").then((m) => m.showTabsSideBySide()),
-  "view.splitClose": () => import("./split").then((m) => m.closeSplit()),
+  "view.split": () => toggleSplit("right"),
+  "view.splitBelow": () => toggleSplit("below"),
+  "view.splitTabs": () => showTwoTabs(),
+  "view.splitClose": () => closeSplit(),
+  "view.focusOtherSide": () => focusOtherSide(),
+  "view.moveToOtherSide": () => moveToOtherSide(),
   "view.outline": () => togglePanel("outline"),
   "view.nextTab": () => workspace.nextTab(1),
   "view.prevTab": () => workspace.nextTab(-1),
@@ -232,6 +247,7 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "highlight.4": highlight(4),
   "highlight.5": highlight(5),
   "highlight.clear": () => clearHighlights(view()),
+  "compare.saved": async () => (await import("./compare")).compareWithSaved(),
   "compare.withTab": async () => (await import("./compare")).compareWithTab(),
   "compare.withFile": async () => (await import("./compare")).compareWithFile(),
   "compare.files": async () => (await import("./compare")).compareTwoFiles(),
@@ -241,6 +257,11 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   ...Object.fromEntries(COMMAND_DEFS.filter((c) => c.id.startsWith("tools.") && c.id !== "tools.panel").map((c) => c.id).map((id) => [id, () => import("./toolsCommands").then((m) => m.runTool(id))])),
   "tools.panel": () => togglePanel("tools"),
   "lang.userLanguages": async () => (await import("../ui/userLanguages")).openLanguagesSheet(),
+  "spell.toggle": async () => (await import("./spell")).toggleSpellcheck(),
+  "spell.language": async () => (await import("./spell")).pickLanguage(),
+  "spell.suggest": async () => (await import("./spell")).suggestAtCursor(),
+  "spell.add": async () => (await import("./spell")).addWordAtCursor(),
+  "spell.openDictionary": async () => (await import("./spell")).openUserDictionary(),
   "markdown.toggleRead": () => mdCommand("toggleRead"),
   "markdown.toggleSplit": () => mdCommand("toggleSplit"),
   "markdown.edit": () => mdCommand("edit"),
@@ -251,7 +272,7 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
 };
 
 /** Commands that make sense for the read-only large-file viewer. */
-const LARGE_OK = /^(file\.|view\.|app\.|lang\.|compare\.files|doc\.follow|edit\.(find|findNext|findPrev|gotoLine)$|tools\.panel|tools\.hashFile|macro\.record)/;
+const LARGE_OK = /^(file\.|view\.|app\.|lang\.|compare\.files|doc\.follow|edit\.(find|findNext|findPrev|gotoLine|undo|redo|replace|deleteLine)$|tools\.panel|tools\.hashFile|macro\.record)/;
 
 let lastRun = { id: "", at: 0 };
 
@@ -280,7 +301,8 @@ export function runCommand(id: string): void {
 }
 
 export async function openPalette(): Promise<void> {
-  const items = COMMAND_DEFS.filter((c) => c.id !== "view.palette").map((c) => {
+  // Commands that do not apply to the active tab are left out (the native menu greys them out, see menuState.ts).
+  const items = COMMAND_DEFS.filter((c) => c.id !== "view.palette" && commandAvailable(c.id, workspace.active)).map((c) => {
     return { label: t(`cmd.${c.id}`), shortcut: shortcutLabel(c, isMac, formatShortcut), value: c.id };
   });
   for (const c of extensionCommands()) items.push({ label: c.title, shortcut: undefined, value: c.id });

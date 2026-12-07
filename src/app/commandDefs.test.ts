@@ -49,6 +49,28 @@ describe("matchesAccel", () => {
   });
 });
 
+describe("split view shortcuts", () => {
+  it("are F6 (focus the other side) and none for moving a tab (the palette, the tab's menu and dragging do it)", () => {
+    const focus = COMMAND_DEFS.find((c) => c.id === "view.focusOtherSide")!;
+    const move = COMMAND_DEFS.find((c) => c.id === "view.moveToOtherSide")!;
+    expect(focus.accel).toBe("F6");
+    expect(move.accel).toBeUndefined();
+    expect(move.chord).toBeUndefined();
+    expect(matchesAccel(ev({ key: "F6", code: "F6" }), "F6", false)).toBe(true);
+    // Shift+F6 is "the previous pane" elsewhere: it is not taken by anything.
+    expect(matchesAccel(ev({ key: "F6", code: "F6", shiftKey: true }), "F6", false)).toBe(false);
+    expect(COMMAND_DEFS.some((c) => c.accel === "Shift+F6")).toBe(false);
+  });
+
+  it("a Ctrl+Alt shortcut does nothing when the key is reported as AltGr with Ctrl and Alt (it types a character)", () => {
+    const press = { key: "r", code: "KeyR", ctrlKey: true, altKey: true };
+    expect(matchesAccel(ev({ ...press, getModifierState: () => false }), "CmdOrCtrl+Alt+R", false)).toBe(true);
+    expect(matchesAccel(ev({ ...press, getModifierState: (k: string) => k === "AltGraph" }), "CmdOrCtrl+Alt+R", false)).toBe(false);
+    // Shortcuts without Alt are not affected.
+    expect(matchesAccel(ev({ key: "s", code: "KeyS", ctrlKey: true, getModifierState: (k: string) => k === "AltGraph" }), "CmdOrCtrl+S", false)).toBe(true);
+  });
+});
+
 describe("Markdown view shortcuts", () => {
   const chordDefs = COMMAND_DEFS.filter((c) => c.chord);
   const always = () => true;

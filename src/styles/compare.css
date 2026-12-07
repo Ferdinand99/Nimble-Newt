@@ -158,9 +158,24 @@
   text-transform: uppercase;
 }
 
-.compare.plain .cm-changedLine,
-.compare.plain .cm-deletedChunk,
-.compare.plain .cm-deletedLine,
-.compare.plain .cm-insertedLine {
-  background: none;
+.compare-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--warn-fill);
+  color: var(--text);
+  font-size: 0.8125rem;
+}
+.compare-notice .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--warn-text);
+}
+.compare-notice-text p {
+  margin: 0;
+}
+.compare-notice-text p + p {
+  margin-top: 2px;
 }

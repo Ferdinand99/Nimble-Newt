@@ -1,3 +1,5 @@
+import { gitInfo } from "../app/git";
+import { languageEntries, languageName, spellPlan, spellStatus } from "../app/spell";
 import { toggleRecording } from "../app/macros";
 import { setView } from "../app/markdownView";
 import { workspace } from "../app/workspace";
@@ -5,12 +7,15 @@ import { recorder } from "../editor/macroRecorder";
 import { COMMON_ENCODINGS, EOLS } from "../lib/api";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
+import { isActive, pendingConversion } from "../lib/editorconfig";
+import { branchLabel, showsBranch } from "../lib/git";
 import { getLanguage, LANGUAGES } from "../lib/languages";
 import { formatShortcut } from "../lib/logic";
 import { isMac } from "../lib/dom";
 import { isMarkdownDoc, MD_VIEWS, type MdView } from "../lib/mdView";
 import { promptNumber } from "./dialog";
 import { pickEncoding } from "./encodingPick";
+import { openSettings } from "./settings";
 import { showMenu, type MenuEntry } from "./menu";
 import { quickPick } from "./palette";
 
@@ -33,6 +38,21 @@ export function initStatusbar(): StatusHandles {
   const lang = item("lang", () => void pickLanguage());
   const enc = item("enc", (b) => encodingMenu(b));
   const eol = item("eol", (b) => eolMenu(b));
+  // Shown while an .editorconfig file sets something for the file in the active tab.
+  const editorconfig = item("editorconfig", () => void openSettings());
+  editorconfig.hidden = true;
+  // Shown when the config asks for another line ending or encoding than the file has: the one way to convert an existing file.
+  const convert = item("editorconfig-convert", () => {
+    const d = workspace.active;
+    if (d) workspace.convertToEditorConfig(d);
+  });
+  convert.hidden = true;
+  // The spell checking dictionary of the active tab: shown while the tab is checked, has spell checking switched off by hand,
+  // or would be checked but there is no dictionary for the interface language (then it says so, and a click picks one).
+  const spell = item("spell", (b) => spellMenu(b));
+  spell.hidden = true;
+  // The Git branch of the active file: only reads what the repository says, nothing to click.
+  const git = h("span", { class: "status-item status-git", hidden: true });
   const rec = item("status-rec", () => toggleRecording());
   rec.hidden = true;
   const follow = item("status-update", () => {
@@ -54,7 +74,7 @@ export function initStatusbar(): StatusHandles {
     return b;
   });
   const md = h("div", { class: "segmented status-seg", role: "group", "aria-label": t("markdown.view"), hidden: true }, ...mdButtons);
-  bar.append(pos, sel, rec, follow, h("span", { class: "spacer" }), update, md, indent, lang, enc, eol);
+  bar.append(pos, sel, git, rec, follow, h("span", { class: "spacer" }), update, md, convert, editorconfig, indent, spell, lang, enc, eol);
 
   const renderMd = () => {
     const d = workspace.active;
@@ -67,14 +87,55 @@ export function initStatusbar(): StatusHandles {
     }
   };
 
+  const renderGit = () => {
+    const info = gitInfo(workspace.active);
+    if (!info || !showsBranch(info.status)) {
+      git.hidden = true;
+      return;
+    }
+    const [key, args] = branchLabel(info.status);
+    git.hidden = false;
+    git.textContent = t(key, args);
+    git.title = [t("git.branchTitle"), t(`git.state.${info.state}`)].join("\n");
+  };
+
+  const renderSpell = () => {
+    const d = workspace.active;
+    const state = spellStatus(d);
+    const plan = spellPlan(d);
+    spell.hidden = state === "none";
+    if (spell.hidden) return;
+    spell.textContent = state === "on" && plan ? languageName(plan.lang) : t("spell.statusOff");
+    spell.title = t(state === "noDictionary" ? "spell.statusNoDictionary" : "spell.statusTitle");
+  };
+
   const render = () => {
     const d = workspace.active;
     renderMd();
-    if (!d) return;
+    renderGit();
+    renderSpell();
+    if (!d) {
+      editorconfig.hidden = true;
+      convert.hidden = true;
+      return;
+    }
+    // Only for files the editor opened whole: the large-file viewer does not use .editorconfig.
+    const ec = d.large ? null : d.editorconfig;
+    editorconfig.hidden = !isActive(ec);
+    if (ec && !editorconfig.hidden) {
+      editorconfig.textContent = t("status.editorconfig");
+      editorconfig.title = [t("status.editorconfigTitle"), ...ec.files].join("\n");
+    }
+    const pending = ec ? pendingConversion(ec, d) : null;
+    convert.hidden = !pending;
+    if (pending) {
+      convert.textContent = t("status.editorconfigConvert", { what: [pending.eol?.want, pending.charset?.want].filter(Boolean).join(", ") });
+      convert.title = t("status.editorconfigConvertTitle");
+    }
     if (d.large?.viewer) {
       const v = d.large.viewer;
       pos.textContent = t("large.pos", { line: v.topLine.toLocaleString(), total: v.totalLines.toLocaleString() });
-      sel.textContent = t("large.readOnlyShort");
+      sel.textContent = d.large.edit.editable ? "" : t("large.readOnlyShort");
       indent.textContent = "";
       lang.textContent = "";
       enc.textContent = d.encoding;
@@ -158,6 +219,11 @@ export function initStatusbar(): StatusHandles {
         }) });
     }
     showMenu(entries, anchor);
+  };
+
+  const spellMenu = (anchor: HTMLElement) => {
+    const d = workspace.active;
+    if (d) showMenu(languageEntries(d), anchor);
   };
 
   const eolMenu = (anchor: HTMLElement) => {

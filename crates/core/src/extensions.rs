@@ -20,6 +20,7 @@ pub const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_PACKAGE_ENTRIES: usize = 200;
 pub const MAX_COMMANDS: usize = 50;
+pub const MAX_PANELS: usize = 4;
 pub const MAX_STORAGE_KEY: usize = 100;
 pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
 pub const MAX_STORAGE_TOTAL: u64 = 1024 * 1024;
@@ -60,6 +61,9 @@ pub enum Permission {
     ClipboardWrite,
     #[serde(rename = "storage")]
     Storage,
+    /// A side panel with HTML and CSS from the extension, shown in its own sandboxed frame.
+    #[serde(rename = "ui.panel")]
+    UiPanel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +89,14 @@ pub struct MenuItem {
     pub menu: MenuKind,
 }
 
+/// A side panel the user can open. The title is what the palette and the panel's header show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelDef {
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Contributes {
@@ -92,6 +104,8 @@ pub struct Contributes {
     pub commands: Vec<CommandDef>,
     #[serde(default)]
     pub menus: Vec<MenuItem>,
+    #[serde(default)]
+    pub panels: Vec<PanelDef>,
 }
 
 fn default_main() -> String {
@@ -195,7 +209,7 @@ fn is_windows_device_name(name: &str) -> bool {
             && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     if id.chars().count() > 64 || !id_re().is_match(id) {
         return bad("id must look like \"com.example.name\" (lowercase letters, digits, dots and dashes, at most 64 characters)");
     }
@@ -209,7 +223,61 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_text(field: &str, s: &str, min: usize, max: usize, allow_newline: bool) -> Result<()> {
+/// Characters that draw nothing, or that reorder or hide the text around them, and that no name, author, description or title needs:
+/// the soft hyphen, the Hangul and Khmer fillers, the Mongolian vowel separator, the zero-width space, the line and paragraph
+/// separators, the embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069), the word joiner and the invisible
+/// operators and the deprecated format characters (U+2060 to U+206F), the byte-order mark, the interlinear annotation marks and
+/// the language tags. A name that holds one can look like another name (`txt.exe` after a right-to-left override) or hide text.
+///
+/// **Not** refused, because ordinary text needs them: the zero-width non-joiner and joiner (U+200C, U+200D: Persian, Indic scripts,
+/// emoji sequences), the left-to-right and right-to-left marks (U+200E, U+200F) and the Arabic letter mark (U+061C: Hebrew, Arabic,
+/// Persian) and the Mongolian variation selectors (U+180B to U+180D). They can only reorder or join the text next to them, and a
+/// word that mixes alphabets is flagged for review instead.
+///
+/// Applied when an extension is **installed or reviewed** and in the catalogue. An extension that is already installed is read
+/// with the rules it was installed under (`parse_manifest(.., false)`): a stricter rule never makes an installed extension
+/// disappear. The same list is written in `tools/rules.mjs` of the catalogue repository and both are tested against
+/// `tests/data/catalogue-rules.json`.
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x115F
+            | 0x1160
+            | 0x17B4
+            | 0x17B5
+            | 0x180E
+            | 0x200B
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF9..=0xFFFB
+            | 0xE0000..=0xE007F
+    )
+}
+
+pub(crate) fn check_text(
+    field: &str,
+    s: &str,
+    min: usize,
+    max: usize,
+    allow_newline: bool,
+) -> Result<()> {
+    check_text_with(true, field, s, min, max, allow_newline)
+}
+
+/// [`check_text`], with the rule about invisible characters switched off when `strict` is false (the rules an extension that is
+/// already installed was installed under).
+fn check_text_with(
+    strict: bool,
+    field: &str,
+    s: &str,
+    min: usize,
+    max: usize,
+    allow_newline: bool,
+) -> Result<()> {
     let n = s.chars().count();
     if n < min || n > max {
         return if min == 0 {
@@ -222,6 +290,11 @@ fn check_text(field: &str, s: &str, min: usize, max: usize, allow_newline: bool)
         .any(|c| c.is_control() && !(allow_newline && c == '\n'))
     {
         return bad(format!("{field} must not contain control characters"));
+    }
+    if strict && s.chars().any(is_invisible) {
+        return bad(format!(
+            "{field} must not contain invisible or direction-changing characters"
+        ));
     }
     if min > 0 && s.trim().is_empty() {
         return bad(format!("{field} must not be blank"));
@@ -317,7 +390,7 @@ fn check_shortcut(s: &str) -> Result<()> {
 }
 
 /// Parses and checks every manifest rule except `minAppVersion`.
-fn parse_manifest(json: &str) -> Result<Manifest> {
+fn parse_manifest(json: &str, strict: bool) -> Result<Manifest> {
     if json.len() > MAX_MANIFEST_BYTES {
         return bad("manifest is too large (at most 16 KB)");
     }
@@ -331,7 +404,7 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
             });
             if !known {
                 return bad(format!(
-                    "permissions: unknown permission {p} (known: editor.read, editor.write, ui, clipboard.write, storage)"
+                    "permissions: unknown permission {p} (known: editor.read, editor.write, ui, ui.panel, clipboard.write, storage)"
                 ));
             }
         }
@@ -359,9 +432,9 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
             m.version
         ));
     }
-    check_text("name", &m.name, 1, 60, false)?;
-    check_text("description", &m.description, 0, 280, true)?;
-    check_text("author", &m.author, 0, 80, false)?;
+    check_text_with(strict, "name", &m.name, 1, 60, false)?;
+    check_text_with(strict, "description", &m.description, 0, 280, true)?;
+    check_text_with(strict, "author", &m.author, 0, 80, false)?;
     check_main(&m.main)?;
     let mut perms = HashSet::new();
     for p in &m.permissions {
@@ -385,7 +458,8 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
         if !ids.insert(c.id.as_str()) {
             return bad(format!("command id \"{}\" is used more than once", c.id));
         }
-        check_text(
+        check_text_with(
+            strict,
             &format!("title of command \"{}\"", c.id),
             &c.title,
             1,
@@ -395,6 +469,32 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
         if let Some(s) = &c.shortcut {
             check_shortcut(s)?;
         }
+    }
+    if m.contributes.panels.len() > MAX_PANELS {
+        return bad(format!("panels: at most {MAX_PANELS} panels are allowed"));
+    }
+    let mut panel_ids = HashSet::new();
+    for p in &m.contributes.panels {
+        if !command_re().is_match(&p.id) {
+            return bad(format!(
+                "panel id \"{}\" is invalid (a letter, then letters, digits, _ or -, at most 40 characters)",
+                p.id
+            ));
+        }
+        if !panel_ids.insert(p.id.as_str()) {
+            return bad(format!("panel id \"{}\" is used more than once", p.id));
+        }
+        check_text_with(
+            strict,
+            &format!("title of panel \"{}\"", p.id),
+            &p.title,
+            1,
+            60,
+            false,
+        )?;
+    }
+    if !m.contributes.panels.is_empty() && !perms.contains(&Permission::UiPanel) {
+        return bad("panels: an extension with panels needs the permission \"ui.panel\"");
     }
     for item in &m.contributes.menus {
         if !ids.contains(item.command.as_str()) {
@@ -410,7 +510,7 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
 /// Validates a manifest document against every rule of the design note and against the running
 /// app version (`minAppVersion`).
 pub fn validate_manifest(json: &str, app_version: &str) -> Result<Manifest> {
-    let m = parse_manifest(json)?;
+    let m = parse_manifest(json, true)?;
     if let Some(min) = &m.min_app_version {
         let min_v = semver::Version::parse(min).map_err(|_| {
             Error::Msg(format!(
@@ -911,7 +1011,8 @@ impl ExtensionStore {
         }
         let text = String::from_utf8(std::fs::read(&path)?)
             .map_err(|_| Error::Msg("manifest.json is not valid UTF-8".into()))?;
-        parse_manifest(&text)
+        // Read with the rules it was installed under: a stricter rule never makes an installed extension disappear.
+        parse_manifest(&text, false)
     }
 
     /// Installed extensions sorted by id, plus a human-readable line for every folder that was
@@ -1040,6 +1141,7 @@ impl ExtensionStore {
         let manifest = parse_manifest(
             std::str::from_utf8(manifest_bytes)
                 .map_err(|_| Error::Msg("manifest.json is not valid UTF-8".into()))?,
+            false,
         )?;
         if manifest.id != id {
             return bad("the manifest id does not match the folder name");
@@ -1464,6 +1566,73 @@ mod tests {
         (t, s)
     }
 
+    /// A stricter text rule (invisible characters, 0.5) must not make an extension that is already installed vanish or stop:
+    /// what is on disk was accepted under the rules of the version that installed it. The same manifest is refused when it is
+    /// reviewed for an install.
+    #[test]
+    fn an_extension_installed_under_an_older_text_rule_still_lists_and_starts() {
+        let (t, s) = store();
+        let dir = t.path().join("extensions").join("com.example.hello");
+        fs::create_dir_all(&dir).unwrap();
+        let mut m = manifest_json();
+        m["name"] = json!("Hello\u{200B}Old");
+        m["description"] = json!("flag \u{E0041} override \u{202E} done");
+        m["contributes"]["commands"][0]["title"] = json!("Say\u{2060}hi");
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        fs::write(
+            dir.join("main.js"),
+            "nimble.commands.register('sayHi', () => {});",
+        )
+        .unwrap();
+        let (list, problems) = s.list();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].manifest.name, "Hello\u{200B}Old");
+        let loaded = s.load("com.example.hello").unwrap();
+        assert!(loaded.script.contains("sayHi"));
+        // The same text is refused for a new install or an update.
+        assert!(validate_manifest(&m.to_string(), APP).is_err());
+        let src = t.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("manifest.json"), m.to_string()).unwrap();
+        fs::write(src.join("main.js"), "x").unwrap();
+        assert!(s
+            .inspect(&src, APP)
+            .unwrap_err()
+            .to_string()
+            .contains("invisible"));
+    }
+
+    /// Ordinary text that needs the zero-width non-joiner and joiner, the direction marks and the Arabic letter mark is accepted.
+    #[test]
+    fn persian_hebrew_and_emoji_text_is_accepted() {
+        for (name, text) in [
+            (
+                "Persian",
+                "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}",
+            ),
+            ("an emoji sequence", "Dev \u{1F469}\u{200D}\u{1F4BB}"),
+            (
+                "Hebrew with marks",
+                "\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{200F} (RTL)\u{200F}",
+            ),
+            (
+                "Arabic with a letter mark",
+                "\u{645}\u{631}\u{62D}\u{628}\u{627}\u{61C}",
+            ),
+            ("Devanagari", "\u{915}\u{94D}\u{200D}\u{937}"),
+            ("direction marks", "a\u{200E}b\u{200F}c"),
+        ] {
+            let j = with(|v| {
+                v["name"] = json!(text);
+                v["description"] = json!(text);
+                v["author"] = json!(text);
+                v["contributes"]["commands"][0]["title"] = json!(text);
+            });
+            validate_manifest(&j, APP).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
     fn store_is_empty(s: &ExtensionStore) -> bool {
         match fs::read_dir(s.root()) {
             Ok(rd) => rd.count() == 0,
@@ -1601,9 +1770,68 @@ mod tests {
                     "editor.write",
                     "ui",
                     "clipboard.write",
-                    "storage"
+                    "storage",
+                    "ui.panel"
                 ])
             }),
+            APP,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn panels_need_the_permission_and_follow_the_id_rules() {
+        let with_panel = |f: &dyn Fn(&mut serde_json::Value)| {
+            with(|v| {
+                v["permissions"] = json!(["ui.panel"]);
+                v["contributes"]["panels"] = json!([{ "id": "main", "title": "Main" }]);
+                f(v);
+            })
+        };
+        let m = validate_manifest(&with_panel(&|_| {}), APP).unwrap();
+        assert_eq!(m.contributes.panels.len(), 1);
+        assert_eq!(m.contributes.panels[0].id, "main");
+        // Without the permission the panel cannot open, so the manifest is refused.
+        rejects(
+            |v| v["contributes"]["panels"] = json!([{ "id": "main", "title": "Main" }]),
+            "ui.panel",
+        );
+        for id in ["1abc", "a b", "", "a.b", &"a".repeat(41)] {
+            let e = err_of(&with_panel(&|v| {
+                v["contributes"]["panels"][0]["id"] = json!(id)
+            }));
+            assert!(e.contains("panel id"), "{id}: {e}");
+        }
+        let e =
+            err_of(&with_panel(
+                &|v| {
+                    v["contributes"]["panels"] =
+                        json!([{ "id": "a", "title": "A" }, { "id": "a", "title": "B" }])
+                },
+            ));
+        assert!(e.contains("more than once"), "{e}");
+        let e = err_of(&with_panel(&|v| {
+            v["contributes"]["panels"][0]["title"] = json!("")
+        }));
+        assert!(e.contains("title of panel"), "{e}");
+        let e = err_of(&with_panel(&|v| {
+            v["contributes"]["panels"][0]["title"] = json!("t".repeat(61))
+        }));
+        assert!(e.contains("title of panel"), "{e}");
+        let e = err_of(&with_panel(&|v| {
+            v["contributes"]["panels"][0]["x"] = json!(1)
+        }));
+        assert!(e.contains("x"), "{e}");
+        let five: Vec<_> = (0..5)
+            .map(|i| json!({ "id": format!("p{i}"), "title": "T" }))
+            .collect();
+        let e = err_of(&with_panel(&|v| v["contributes"]["panels"] = json!(five)));
+        assert!(e.contains("at most 4"), "{e}");
+        let four: Vec<_> = (0..4)
+            .map(|i| json!({ "id": format!("p{i}"), "title": "T" }))
+            .collect();
+        validate_manifest(
+            &with_panel(&|v| v["contributes"]["panels"] = json!(four)),
             APP,
         )
         .unwrap();
