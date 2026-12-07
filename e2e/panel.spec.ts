@@ -130,6 +130,23 @@ test.describe("the panel document", () => {
     expect(await color()).not.toBe(light);
   });
 
+  test("only listens to its host: another frame cannot set its markup or get a pong", async ({ page, servers }) => {
+    const panel = await PanelPage.open(page, servers);
+    await panel.ready();
+    await panel.set("<p>orig</p>");
+    await panel.waitForEvent("rendered");
+    // A sibling frame in the host page (any window that is not the host) tries to speak as the host.
+    await page.evaluate(() => {
+      const f = document.createElement("iframe");
+      f.setAttribute("sandbox", "allow-scripts");
+      f.srcdoc = `<script>parent.frames[0].postMessage({type:"set",html:"<p>SPOOFED</p>"},"*");parent.frames[0].postMessage({type:"ping",nonce:"spoof"},"*");</script>`;
+      document.body.append(f);
+    });
+    await page.waitForTimeout(1_000);
+    expect(await panel.frame().evaluate(() => document.getElementById("nn-root")?.textContent)).toBe("orig");
+    expect((await panel.messages()).filter((m) => m.event === "pong")).toEqual([]);
+  });
+
   test("a huge markup does not stop it from answering (the app removes a panel that stops answering)", async ({ page, servers }) => {
     const panel = await PanelPage.open(page, servers);
     await panel.ready();
