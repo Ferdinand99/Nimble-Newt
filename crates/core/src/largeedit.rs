@@ -194,8 +194,17 @@ pub(crate) struct Overlay {
     /// Typed text and pieces in `undo` and `redo`.
     hist: u64,
     hist_pieces: usize,
-    /// Bumped by every change, so a replace that scanned without the lock can tell that nothing changed meanwhile.
+    /// A number that is new after every change (see `next_revision`), so a replace that scanned without the lock can tell that
+    /// nothing changed meanwhile, and the viewer can tell that the edits are not the ones it saw.
     version: u64,
+}
+
+/// The revision of the edits: one counter for the whole program, so a number is never handed out twice, not even by two
+/// overlays of one file (the overlay is made again after a save or when the file is read again).
+static REVISION: AtomicU64 = AtomicU64::new(0);
+
+fn next_revision() -> u64 {
+    REVISION.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl Overlay {
@@ -219,7 +228,7 @@ impl Overlay {
             live: 0,
             hist: 0,
             hist_pieces: 0,
-            version: 0,
+            version: next_revision(),
         };
         o.reindex();
         o
@@ -298,7 +307,7 @@ impl Overlay {
         self.live = self.live + added - cost_of(&removed);
         self.normalize();
         self.reindex();
-        self.version += 1;
+        self.version = next_revision();
         removed
     }
 
@@ -451,6 +460,9 @@ pub struct EditState {
     pub can_redo: bool,
     /// Undo steps.
     pub changes: u64,
+    /// A number that is different after every edit, undo and redo (and for every new set of edits), and 0 without edits. The
+    /// same number means the same edits: unlike `changes` it cannot come back after an undo and another edit of the same size.
+    pub revision: u64,
     /// Memory the edits and their history take, and the limit.
     pub used_bytes: u64,
     pub limit_bytes: u64,
@@ -826,6 +838,7 @@ impl LargeDoc {
             can_undo: ov.is_some_and(|o| !o.undo.is_empty()),
             can_redo: ov.is_some_and(|o| !o.redo.is_empty()),
             changes: ov.map_or(0, |o| o.undo.len() as u64),
+            revision: ov.map_or(0, |o| o.version),
             used_bytes: ov.map_or(0, Overlay::used),
             limit_bytes: MAX_OVERLAY_BYTES,
             saving: self.saving.load(Ordering::Acquire),

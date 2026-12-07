@@ -41,6 +41,9 @@ const { BUILTIN } = await import("./builtin");
 
 const ZWJ = String.fromCharCode(0x200d);
 const ZWNJ = String.fromCharCode(0x200c);
+const LRM = String.fromCharCode(0x200e);
+const RLM = String.fromCharCode(0x200f);
+const ALM = String.fromCharCode(0x061c);
 
 const manifest = (over: Partial<ExtManifest> = {}): ExtManifest => ({
   id: "com.example.hello",
@@ -116,6 +119,44 @@ describe("names that are already taken", () => {
     const name = BUILTIN[0].manifest.name;
     offer(manifest({ id: "com.other.builtin", name: `${name.slice(0, 2)}${ZWJ}${name.slice(2)}` }));
     expect(await host.installFrom("/p/x.nnext")).toBe(false);
+    expect(extInstall).not.toHaveBeenCalled();
+  });
+
+  it("refuses a name that differs only by case, also from a built-in extension", async () => {
+    const name = BUILTIN[0].manifest.name;
+    for (const other of [name.toLowerCase(), name.toUpperCase(), `${name[0].toLowerCase()}${name.slice(1).toUpperCase()}`]) {
+      offer(manifest({ id: "com.other.builtin", name: other }));
+      expect(await host.installFrom("/p/x.nnext")).toBe(false);
+    }
+    // The very case of the report: "word count" next to the built-in "Word Count".
+    expect(BUILTIN.map((b) => b.manifest.name)).toContain("Word Count");
+    offer(manifest({ id: "com.other.wc", name: "word count" }));
+    expect(await host.installFrom("/p/x.nnext")).toBe(false);
+    expect(extInstall).not.toHaveBeenCalled();
+  });
+
+  it("compares case the Unicode way, not only for ASCII", async () => {
+    installed = [present(manifest({ name: "Straße" }))];
+    await host.initExtensions();
+    for (const other of ["STRASSE", "straße", "Straẞe"]) {
+      offer(manifest({ id: "com.other.street", name: other }));
+      expect(await host.installFrom("/p/x.nnext")).toBe(false);
+    }
+    installed = [present(manifest({ name: "İstanbul" }))];
+    await host.initExtensions();
+    offer(manifest({ id: "com.other.city", name: "İSTANBUL" }));
+    expect(await host.installFrom("/p/x.nnext")).toBe(false);
+    expect(extInstall).not.toHaveBeenCalled();
+  });
+
+  it("refuses a name that differs only by a direction mark (LRM, RLM, ALM)", async () => {
+    installed = [present(manifest())];
+    await host.initExtensions();
+    for (const name of [`Hel${LRM}lo`, `${RLM}Hello`, `Hello${ALM}`, `H${LRM}${RLM}${ALM}ello`, `${RLM}hel${LRM}LO`]) {
+      offer(manifest({ id: "com.other.hello", name }));
+      expect(await host.installFrom("/p/x.nnext")).toBe(false);
+    }
+    expect(sheets).toHaveLength(0);
     expect(extInstall).not.toHaveBeenCalled();
   });
 

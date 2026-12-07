@@ -395,10 +395,14 @@ export async function installFromCatalogue(id: string, version: string): Promise
   }
 }
 
-/** A name as it is compared: without the zero width joiner and non-joiner, which draw nothing and make two names differ. */
-const comparableName = (name: string): string => name.replace(/[\u200C\u200D]/g, "");
+/**
+ * A name as it is compared: without the characters that draw nothing or only steer the direction (the zero width joiner and
+ * non-joiner, the left-to-right and right-to-left marks, the Arabic letter mark), in one Unicode form, and without case (lower, upper
+ * and lower again, so that the German sharp s, its capital and "SS" meet): two names that look the same are the same.
+ */
+const comparableName = (name: string): string => name.replace(/\u200C|\u200D|\u200E|\u200F|\u061C/g, "").normalize("NFC").toLowerCase().toUpperCase().toLowerCase();
 
-/** The installed extension, with another id, that has this name (up to those invisible characters). */
+/** The installed extension, with another id, that has this name (up to case, Unicode form and those invisible characters). */
 function nameTakenBy(manifest: ExtManifest): Rec | undefined {
   const wanted = comparableName(manifest.name);
   for (const r of records.values()) if (r.id !== manifest.id && comparableName(r.name) === wanted) return r;
