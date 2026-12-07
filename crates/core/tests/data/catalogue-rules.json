@@ -6887,5 +6887,28 @@
     }
    }
   }
+ ],
+ "licenseFormAbout": "Cases for the form of a licence text. 'ok' is whether the editor's is_license_text accepts it (the catalogue is index entries, not manifests). The catalogue's validator applies the same rule on top of the SPDX list: it must refuse every case with ok=false, and accept every case with ok=true (all of those are valid SPDX expressions).",
+ "licenseForms": [
+  { "name": "one id", "value": "MIT", "ok": true },
+  { "name": "two ids with OR", "value": "Apache-2.0 OR MIT", "ok": true },
+  { "name": "brackets and AND", "value": "MIT AND (CC0-1.0 OR Unlicense)", "ok": true },
+  { "name": "a plus sign in an id", "value": "GPL-3.0-or-later", "ok": true },
+  { "name": "two spaces between words", "value": "MIT  OR ISC", "ok": false },
+  { "name": "three spaces between words", "value": "MIT   OR   ISC", "ok": false },
+  { "name": "two spaces inside brackets", "value": "MIT AND (CC0-1.0  OR Unlicense)", "ok": false },
+  { "name": "a space at the start", "value": " MIT", "ok": false },
+  { "name": "a space at the end", "value": "MIT ", "ok": false },
+  { "name": "empty", "value": "", "ok": false },
+  { "name": "only a space", "value": " ", "ok": false },
+  { "name": "a semicolon", "value": "MIT; rm -rf", "ok": false },
+  { "name": "a comma", "value": "MIT,ISC", "ok": false },
+  { "name": "a slash", "value": "MIT/ISC", "ok": false },
+  { "name": "a line break", "value": "MIT\nOR ISC", "ok": false },
+  { "name": "a tab", "value": "MIT\tOR ISC", "ok": false },
+  { "name": "a no-break space", "value": "MIT\u00a0OR ISC", "ok": false },
+  { "name": "a zero-width space", "value": "MIT\u200b", "ok": false },
+  { "name": "a letter with an accent", "value": "M\u00cdT", "ok": false },
+  { "name": "129 characters", "value": "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM", "ok": false }
  ]
 }
