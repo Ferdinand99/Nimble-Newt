@@ -60,7 +60,7 @@ export async function openCatalogueSheet(): Promise<void> {
       h("div", { class: "list-row-text" },
         h("div", { class: "list-row-label" }, e.name, " ", h("span", { class: "muted" }, e.version)),
         h("div", { class: "list-row-hint" }, e.description),
-        h("div", { class: "list-row-hint" }, `${e.author ? e.author + " · " : ""}${e.license} · ${perms}`),
+        h("div", { class: "list-row-hint" }, `${e.id} · ${e.author ? e.author + " · " : ""}${e.license} · ${perms}`),
         e.mixedScript ? h("div", { class: "list-row-hint", style: "color:var(--bad-text)" }, t("cat.mixedScript")) : null),
       h("div", { style: "display:flex;gap:8px;align-items:center" }, control));
   };

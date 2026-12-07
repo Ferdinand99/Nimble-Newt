@@ -598,6 +598,7 @@
  "ext.installed": "Installed “{name}”.",
  "ext.invalid": "The extension can't be installed: {error}",
  "ext.builtinId": "That id belongs to a built-in extension.",
+ "ext.nameTaken": "The name “{name}” is already used by the installed extension with the id {id}. An extension cannot take the name of another one.",
  "ext.stopped": "“{name}” was stopped because it misbehaved. Turn it back on in Extensions.",
  "ext.panelClosed": "The panel of “{name}” was closed because it stopped responding. You can open it again.",
  "ext.noHandler": "The extension didn't register “{command}”.",
