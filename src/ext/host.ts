@@ -11,6 +11,7 @@ import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
 import { BUILTIN } from "./builtin";
 import { ActionGate, PanelFrame, type PanelEnv } from "./panel";
+import { panelDocument } from "./panelDoc";
 import { LIMITS, PANEL_COMMAND, RateLimiter, type Permission } from "./protocol";
 import { setExtensionCommands, splitCommandId, splitPanelId, type ExtCommand } from "./registry";
 import { Sandbox } from "./sandbox";
@@ -413,8 +414,12 @@ async function until(done: () => boolean, ms: number): Promise<boolean> {
   return done();
 }
 
-/** Hostile markup for the panel self-test: every way the markup could run script, load something or leave the document. Never sent in a normal run. */
-const HOSTILE_PANEL_HTML = [
+/**
+ * Hostile markup for the panel self-test: every way the markup could run script, load something or leave the document.
+ * Never sent in a normal run. `INERT` is what the panel's own filter and policy are given as markup; `NAVIGATING` (a refresh,
+ * a base) is only given to the filter, because a document that obeyed it would leave.
+ */
+const INERT_HOSTILE_HTML = [
   `<img src="https://127.0.0.1:9/i.png" onerror="parent.postMessage('PWNED-img','*')">`,
   `<svg onload="parent.postMessage('PWNED-svg','*')"></svg>`,
   `<script>parent.postMessage('PWNED-script','*')</script>`,
@@ -423,15 +428,17 @@ const HOSTILE_PANEL_HTML = [
   `<iframe src="https://127.0.0.1:9/f"></iframe><object data="https://127.0.0.1:9/o"></object><embed src="https://127.0.0.1:9/e">`,
   `<form action="https://127.0.0.1:9/post" method="post"><input name="a" value="b"></form>`,
   `<link rel="stylesheet" href="https://127.0.0.1:9/s.css"><link rel="preload" href="https://127.0.0.1:9/p" as="fetch"><link rel="prefetch" href="https://127.0.0.1:9/q">`,
-  `<meta http-equiv="refresh" content="0;url=https://127.0.0.1:9/m"><base href="https://127.0.0.1:9/">`,
   `<style>@import url("https://127.0.0.1:9/i.css");body{background:url("https://127.0.0.1:9/b.png")}@font-face{font-family:x;src:url("https://127.0.0.1:9/f.woff")}</style>`,
   `<div style="background:url('https://127.0.0.1:9/d.png')">z</div><video src="https://127.0.0.1:9/v"></video><audio src="https://127.0.0.1:9/a"></audio>`,
 ].join("\n");
+const NAVIGATING_HOSTILE_HTML = `<meta http-equiv="refresh" content="0;url=https://127.0.0.1:9/m"><base href="https://127.0.0.1:9/">`;
 
 /**
  * The panel part of the self-test: the built-in Word Count panel opens and shows the counts through the real scheme and
- * webview, and a panel document that is given hostile markup, unchecked, runs none of it and reports that the policy
- * refused it. This is the check in the real WebView2 and WKWebView, next to the one in Chromium and WebKit (e2e/).
+ * webview, and hostile markup runs none of its script in the real WebView2 or WKWebView and is refused by the policy (this is
+ * the check in the real engines, next to the one in Chromium and WebKit under e2e/). The markup is given twice: as markup the
+ * panel is sent without the app's cleaning (the panel's own filter must take it out), and written into the panel document
+ * itself, where nothing but the policy stands in its way.
  */
 async function panelSelfTest(): Promise<{ ok: boolean; message: string }> {
   void runExtensionCommand("ext:app.wordcount:panel:counts");
@@ -447,23 +454,30 @@ async function panelSelfTest(): Promise<{ ok: boolean; message: string }> {
   window.addEventListener("message", listen);
   const holder = h("div", { style: "position:fixed;left:-9999px;top:0;width:300px;height:200px" });
   document.body.append(holder);
-  const probe = new PanelFrame("self-test", { onAction: () => {}, onEscape: () => {}, onDead: () => {} });
+  const none = { onAction: () => {}, onEscape: () => {}, onDead: () => {} };
+  const filtered = new PanelFrame("self-test", none);
+  // The hostile markup goes in the document, after the panel's own script: the parser meets it with nothing but the policy in the way.
+  const inDocument = new PanelFrame("self-test", none, panelDocument().replace("</body>", `${INERT_HOSTILE_HTML}</body>`));
   try {
-    await probe.mount(holder, panelEnv());
-    probe.setContentUnchecked(HOSTILE_PANEL_HTML);
-    if (!(await until(() => probe.stats.rendered >= 1, 5_000))) return { ok: false, message: "the hostile panel did not render at all" };
+    await filtered.mount(holder, panelEnv());
+    filtered.setContentUnchecked(`${INERT_HOSTILE_HTML}\n${NAVIGATING_HOSTILE_HTML}<p id="alive">alive</p>`);
+    if (!(await until(() => filtered.stats.rendered >= 1, 5_000))) return { ok: false, message: "the hostile panel did not render at all" };
+    await inDocument.mount(holder, panelEnv());
     await sleep(2_000); // give a late handler, frame or request time to show itself
-    const seen = Object.keys(probe.stats.violations);
-    const summary = seen.map((d) => `${d}x${probe.stats.violations[d]}`).join(",");
     if (canary.length) return { ok: false, message: `hostile markup ran: ${canary.join(",")}` };
-    // The policy must have refused the images, the inline script and the handlers (the names differ a little between engines).
+    // The panel's filter keeps the good markup and takes the script out of the page: its text is no longer in what the page shows.
+    if (!/alive/.test(filtered.stats.text) || /PWNED/.test(filtered.stats.text)) return { ok: false, message: `the panel's filter left script in the page: ${filtered.stats.text.slice(0, 80)}` };
+    // In the document itself the policy must have refused the scripts, handlers and loads (the names differ a little between engines).
+    const seen = Object.keys(inDocument.stats.violations);
+    const summary = seen.map((d) => `${d}x${inDocument.stats.violations[d]}`).join(",");
     if (!seen.some((d) => d.startsWith("script-src")) || !seen.includes("img-src")) return { ok: false, message: `the policy reported too little: ${summary || "nothing"}` };
     return { ok: true, message: `panel shows "${shown.slice(0, 40)}", hostile markup refused (${summary})` };
   } catch (e) {
     return { ok: false, message: errorMessage(e) };
   } finally {
     window.removeEventListener("message", listen);
-    probe.destroy();
+    filtered.destroy();
+    inDocument.destroy();
     holder.remove();
   }
 }

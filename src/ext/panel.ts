@@ -59,6 +59,8 @@ export class PanelFrame {
     /** Used for the frame's accessible name. */
     private title: string,
     private events: PanelEvents,
+    /** The document to stage; only the self-test gives another one (the real document with markup of its own in it). */
+    private document: string = panelDocument(),
   ) {}
 
   get running(): boolean {
@@ -77,7 +79,7 @@ export class PanelFrame {
     });
     ready.catch(() => {});
     try {
-      const id = await api.sandboxStage(panelDocument(), "panel");
+      const id = await api.sandboxStage(this.document, "panel");
       if (this.dead) return void api.sandboxRelease(id).catch(() => {});
       this.docId = id;
       // sandbox: only allow-scripts (for our own bootstrap). aria-hidden is not set: the panel is content for the user.
