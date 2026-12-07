@@ -10,7 +10,7 @@ an ecosystem; it is the smallest safe foundation that lets people add commands a
   file system or the network, and can only do what its manifest asked for and the user allowed.
 - **Cheap when unused.** No extension code is loaded at start-up. Manifests are read after the first paint and an
   extension's script starts the first time one of its commands runs.
-- Non-goals for v1: UI panels, language servers, native plugins (DLL/dylib), access to files or processes, a store.
+- Non-goals for v1: language servers, native plugins (DLL/dylib), access to files or processes, a store. (Side panels came with 0.5, see **Panels**; their markup is the extension's, their script is not.)
 
 ## Threat model
 
@@ -61,6 +61,8 @@ Extensions are written by third parties and may be hostile or buggy. The protect
    to `script-src`, which does not allow `blob:`, so the worker does not start and the extension fails to start with an
    error; it does not run unconfined. Which WebView2 and WKWebView versions have been tried by hand is not recorded
    here (the end-to-end check runs Playwright's Chromium 148 and WebKit 26.4).
+   **Panels** are a second kind of sandbox document, for markup (see **Panels**). No script of the extension runs in them, so
+   the way out that the worker closed (WebRTC from a child frame) is not reopened.
 3. **A small message API with permissions.** The host answers only messages from that iframe's window, validates every
    argument and checks the call against the permissions in the manifest *and* the user's consent. Unknown methods fail.
 4. **Limits.** Script size (1 MB), manifest size (16 KB), package size (5 MB, 200 files), message size (4 MB), a call
@@ -127,6 +129,8 @@ Browser side channels (timing, CPU use) are out of scope; the timeout and the ki
   script which answers its command early and then loops, loops at the top level, or loops after a finished command is
   terminated by the heartbeat and the app told, that a step of 1.2 s that blocks the worker is left alone, that forged
   messages do nothing, and that the three built-in extensions still work. It runs in CI as its own job.
+- `e2e/panel.spec.ts` (same job) does the same for panels, with hostile **markup** and the real panel document, and a control that shows
+  the reason there is no script in a panel window. See **Panels** and `e2e/README.md`.
 - `examples/nn02-check` is an extension to install in the real app on macOS and Windows, which the automated check
   cannot cover (the `nnext` scheme in WKWebView and WebView2). It shows green when everything is blocked. See its README.
 
@@ -149,10 +153,11 @@ hello/
   "author": "Ada Lovelace",
   "minAppVersion": "0.2.0",
   "main": "main.js",
-  "permissions": ["editor.read", "ui"],
+  "permissions": ["editor.read", "ui", "ui.panel"],
   "contributes": {
     "commands": [{ "id": "sayHi", "title": "Say hi", "shortcut": "CmdOrCtrl+Alt+H" }],
-    "menus": [{ "command": "sayHi", "menu": "tools" }]
+    "menus": [{ "command": "sayHi", "menu": "tools" }],
+    "panels": [{ "id": "main", "title": "Hello" }]
   }
 }
 ```
@@ -160,7 +165,8 @@ hello/
 Rules (checked by the Rust validator, with tests): `id` is reverse-DNS style, `^[a-z0-9]+(\.[a-z0-9-]+)+$`, at most 64
 characters; `version` is semver; `main` is a plain file name in the folder; `permissions` come from the list below; command
 ids are local (`sayHi`) and become `ext:<id>:<command>` in the app; titles are 1-60 characters; menus are `tools` or
-`edit`; at most 50 commands. Unknown manifest fields are rejected.
+`edit`; at most 50 commands; at most 4 panels, with ids by the same rule as commands and titles of 1-60 characters, and an
+extension that declares panels must ask for `ui.panel`. Unknown manifest fields are rejected.
 
 ## Permissions (v1)
 
@@ -169,6 +175,7 @@ ids are local (`sayHi`) and become `ext:<id>:<command>` in the app; titles are 1
 | `editor.read` | read the text, the selection, the language and the file name of the active tab (only while one of its commands runs) |
 | `editor.write` | replace the selection or the whole text, insert text (one undoable change each; only while one of its commands runs) |
 | `ui` | show a message (toast), ask for a line of text or a choice with a host-drawn dialog (only while one of its commands runs) |
+| `ui.panel` | show a side panel with HTML and CSS of its own, in a sandboxed frame that runs no script of the extension, and be told what the user clicks or types in it (see **Panels**) |
 | `clipboard.write` | put text on the clipboard (only while one of its commands runs) |
 | `storage` | a small key-value store of its own (64 KB per key, 1 MB total; at most 30 writes per 10 seconds and 8 MB written per minute) |
 
@@ -188,6 +195,7 @@ nimble.editor.getText(); nimble.editor.getLanguage(); nimble.editor.getFileName(
 nimble.editor.replaceSelection(text); nimble.editor.replaceAll(text); nimble.editor.insertText(text);
 nimble.ui.message(text, kind?); nimble.ui.prompt({ title, placeholder, value }); nimble.ui.pick({ title, items });
 nimble.clipboard.writeText(text);
+nimble.panel.setContent(html); nimble.panel.onEvent(async (ev) => { /* ev: { type, panel, action, value, locale } */ });
 nimble.storage.get(key); nimble.storage.set(key, value); nimble.storage.remove(key);
 ```
 
@@ -213,6 +221,118 @@ clocks, the worker bootstrap answers the heartbeat, removes the network APIs and
 3. If the worker fails to start or to parse, is too slow, or stops answering its heartbeat (the worker is terminated), the
    iframe is destroyed and the extension is disabled with a message.
 4. Disabling or removing an extension destroys its iframe immediately and removes its commands from the palette.
+
+## Panels
+
+A panel is HTML and CSS from an extension, shown in the right side bar when the user opens it ("Word Count: Panel" in the
+palette and the Tools menu; the header with the extension's name is drawn by the app, so a panel cannot pretend to be
+something else). It needs the permission `ui.panel` and a `contributes.panels` entry in the manifest (at most 4; one can be open
+at a time). Panels are never restored after a restart: the user opens one again, which starts the extension, and an extension
+that is disabled or removed has no panel.
+
+### No script of the extension runs in a panel
+
+This is the central decision, and it is the NN-02 lesson applied to windows. A panel has to be a window, not a worker. A script in
+a window can always create a child frame, and a frame made without a navigation (`document.createElement("iframe")`, `innerHTML`,
+`srcdoc`, `about:blank`, `document.open()`) is **not** governed by `frame-src` or `child-src`: it is a new realm with its own
+`RTCPeerConnection`, and CSP does not govern WebRTC. Removing the constructors from the panel's window does not help (the frame has
+its own), and every way of making a frame would have to be found and closed one by one, which cannot be shown to be complete. The
+check in `e2e/panel.spec.ts` ("why no script of the extension runs in a panel") runs a hostile script in a panel window under the panel's
+own policy, with the constructors removed, and records what the engines do. So there is no script of the extension in the panel:
+
+- The extension's code stays in its worker, which is the sandbox that has no DOM, no frames and no WebRTC. It builds the markup and hands
+  it to the app with `nimble.panel.setContent(html)`.
+- The panel's document runs one script, ours (`PANEL_BOOTSTRAP` in `src/ext/panelDoc.ts`), pinned by its hash in the policy. It shows
+  the markup it is given, turns **real** clicks (`isTrusted`), typing and choices on elements marked `data-action="name"` into messages for
+  the app, answers the app's heartbeat, passes on Escape and reports policy violations. A `<button data-action="refresh">` is a control;
+  `data-value` is sent as its value; text fields send their text (once the user pauses), checkboxes, radios, selects, ranges, colours and dates send
+  their choice.
+- The app passes such an event to the extension's handler (`nimble.panel.onEvent`), and the handler calls `setContent` again to redraw.
+  Redrawing replaces the markup, so focus and a half-typed value in a field are lost: authors should redraw on clicks and choices, not on every key.
+
+### The layers, from the markup in
+
+1. **The app cleans the markup** (DOMPurify, `src/ext/panelSanitize.ts`) before it leaves the app window: no script, frames, objects,
+   forms, images, media, SVG, `<meta>`, `<link>`, `<base>` or `<template>`; no attribute that carries a URL (`href`, `src`, `srcset`, `action`,
+   `formaction`, `ping`, `target`, `poster`, `data`, ...); no CSS escapes (a backslash: `u\rl(`, `\75 rl(` and `@\69mport` would hide a function name from a pattern) and no `url()`, `@import`, `image-set()`,
+   `image()`, `src()` or `-webkit-text-security` in CSS (renamed, so a text field cannot be made to look like a password field); no `rel` or `autocomplete`; inputs only
+   of harmless types (password, file, hidden and the like become plain text fields); at most 5000 elements, nested at most 64 deep; at most 256 KB sent, and at most 256K
+   characters once cleaned (cleaning can make markup longer: `&` becomes `&amp;`), and a refusal is an error the extension's `setContent` call gets. `data-*`, `aria-*`, classes, `style`
+   attributes and `<style>` elements stay.
+2. **The panel filters it again** (the `filtered` function of the bootstrap), independently of the first: it parses the markup once in an
+   inert template, removes the same elements and URL attributes and event handlers, takes the same things out of CSS, and puts the very nodes it checked in the
+   page. A click on a link is cancelled. It reads nothing from the markup by its own name: forms are dropped by what they are (`instanceof`), and the
+   prototype getters and methods it uses are taken before any markup exists, so a `<form name="createElement">` with controls named `localName` and `attributes`
+   (which shadow those properties on the form and the document) cannot disable it, and a test shows the next update still renders.
+   For CSS the policy is the barrier in any case: the escapes and functions above are also refused by `img-src`, `font-src` and `style-src`, which
+   `e2e/panel.spec.ts` shows with the escaped spellings and about forty CSS routes (`filter`, `mask`, `clip-path`, `border-image`, `shape-outside`, `offset-path`,
+   `image-set`, `cross-fade`, `@counter-style`, custom properties, `@font-face`, `@import`, `cursor`, `list-style-image`, SVG `feImage`).
+3. **The policy of the panel document** (header from the app's URI scheme and a meta tag; `PANEL_CSP`, kept equal in Rust and TypeScript by a
+   test, and the hash checked against the script by another):
+   `default-src 'none'; script-src 'sha256-...'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none';
+   manifest-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'`.
+   Everything that loads or sends is `'none'`, spelled out so that nobody has to know the fallback chain; the one script is pinned by hash,
+   so inline handlers, `javascript:` URLs, `eval` and any `<script>` in the markup are refused; only inline styles are allowed, which is what makes
+   the markup styleable. Images are `'none'` (a panel draws with CSS and text; inline SVG is cleaned away), which also removes `data:` images.
+4. **The iframe** is `sandbox="allow-scripts"` and nothing else: an opaque origin (no app DOM, storage, cookies or Tauri IPC), no forms, popups, top
+   navigation, modals, downloads or pointer lock. `allow-scripts` is there for our own script only.
+5. **The bootstrap defuses the window** as defence in depth (the network and WebRTC constructors are removed). No other script runs
+   there, so this is never reached.
+
+What the panel's own policy cannot refuse in WebView2 or WKWebView is a **navigation of the panel's own frame** (a link the user clicks,
+`<meta http-equiv="refresh">`): there is no `navigate-to` in either engine. That one is stopped by layers 1 and 2 (no `href`, no `<meta>`, a click on a
+link is cancelled) and, if both failed, by **the app's own `frame-src` rule** (the app's policy lists only the scheme that serves staged documents):
+Chromium refuses the navigation, WebKit makes no request (it may open a bare TCP connection to the target when a link is clicked). Without that rule
+the navigation reaches the server in both engines, which `e2e/panel.spec.ts` shows. The rule is the app's `frame-src` in `src-tauri/tauri.conf.json`: it allows every
+staged document, not only the panel's own (a link to another staged document would navigate the frame), which is harmless because the ids of staged documents are
+random per run and nothing in a panel can learn them; the e2e harness reads the rule from that file and a test pins its value, so loosening it is noticed. Connection hints are the same kind of gap: under the policy alone,
+WebKit **looks up the hostname and opens a TCP connection** for `<link rel="preconnect">` without any user action (a DNS sink in the e2e harness sees the name, which can
+carry data in its labels; nothing for `dns-prefetch`, links, refreshes or speculation rules, and Chromium nothing), and layers 1 and 2 remove `<link>`, `<meta>`
+and `rel` before that: on the real path and on the panel's filter alone, no engine looks up anything. So "the policy alone holds" is true for everything that runs script, loads, frames or sends, and is not claimed for those;
+the tests say which layer stops each vector instead of rounding it up.
+
+### The result of the check that decided it
+
+`e2e/panel.spec.ts` ("why no script of the extension runs in a panel") gives a hostile script the best case a scripted panel could have: it runs
+in the panel window, pinned by hash under the panel's own policy, after the bootstrap removed the network and WebRTC constructors. Results, Chromium
+and WebKit alike: `fetch`, XHR, WebSocket, EventSource, WebTransport, beacons, images, CSS, fonts, `<link>` preload and prefetch, script elements,
+`import()`, `eval`, workers, shared workers, service workers, `window.open`, `top.location`, `parent.document`, `document.domain`, `localStorage`,
+`sessionStorage`, `indexedDB`, cookies and the clipboard are all refused, and the frames it makes are cross-origin (the window cannot read into them).
+A frame with a script of its own, a `javascript:`, `data:` or `blob:` frame and an inline handler are refused too, because the frame inherits the policy.
+**But a frame made with `srcdoc` that contains the same script text is allowed to run it** (same text, same hash; a nonce would do the same, since a
+script can read its own), and in that frame `RTCPeerConnection` exists. The script hands its secret to the frame with `postMessage`, and the frame
+sends it out over ICE/STUN: the sink on 127.0.0.1 counted UDP packets in both engines. CSP does not govern WebRTC and `frame-src` does not apply to a
+`srcdoc` frame, so the panel's policy has no rule that stops it, and a hostile extension would also be free to try other ways of making a frame than the
+ones a test can list. That is why a panel cannot run extension script, and why the panel's script is the app's own bootstrap and nothing else.
+
+### How a panel acts for the user (NN-05)
+
+A panel is not an extension and has no API: the only messages the app takes from it are the reports above, validated one by one, and a
+message from any other window or any other shape is dropped. What an extension can do for the user from a panel is exactly what a command
+can do, because a click in a panel starts a **run of the extension's panel handler like a command the user started**:
+
+- `ui.*`, `editor.*`, `clipboard.*` and `panel.setContent` are answered only while a run (a command or a panel event) is in progress; a
+  timer or a leftover promise between runs gets the NN-05 error.
+- The run has the same clocks (10 s, the heartbeat), the same limit on dialogs and toasts, and the same permissions: a panel event can call
+  `editor.getText` only if the extension has `editor.read`, and write only with `editor.write`.
+- Opening the panel starts one such run (`type: "open"`) so the extension can fill it. Nothing else starts a run by itself: there is no
+  "the document changed" event in this version.
+- Only a real user action counts (`isTrusted`; there is no script in the panel that could fake one), and an action that arrives while the
+  extension is busy, or less than 300 ms after the last one, is **dropped**, not queued. Actions are refused in the read view of a Markdown tab
+  and in a large file, as commands are.
+
+### Limits and lifecycle
+
+- Markup: 256 KB and 5000 elements, 64 levels deep; at most 10 `setContent` calls a second per extension; a `value` of 1000 characters.
+- Messages from the panel's document count against the same rate limit (200/s) as the worker's; a panel that floods the app is removed.
+- The app pings the panel's document every 2 s; one that has not answered after 5 s is removed. (The extension's code cannot hang a panel, since
+  it does not run there; what a hostile markup can still cost is rendering time, which is the same CPU-and-memory class of problem the worker
+  section calls out of scope. Close the panel, or disable the extension.)
+- The panel is destroyed when the sidebar is closed or shows something else, when the extension is disabled, removed, updated or stopped for
+  misbehaving. The staged document is released with it.
+- Keyboard and screen readers: the frame has an accessible name ("Extension: Panel"), the controls are the ordinary controls of the markup
+  (the authors' `aria-*` stay), Tab goes in and out of the frame, focus moves into the panel when it opens, and Escape inside it returns to the editor.
+  The panel follows the app's theme, language and text direction.
 
 ## Installation and updates
 
@@ -266,11 +386,11 @@ Taken, with the safest option as the default (tell me if you want any of them ch
 
 Open, to decide before widening the API:
 
-- Whether to ever allow UI panels (side panels with sandboxed HTML). That needs a second sandbox kind.
+- Whether panels may run script of the extension. 0.5 says no, and the design does not leave room for it quietly: see **Panels**.
 - Whether extensions may read other files in the workspace folder (a `workspace.read` permission with a clear prompt).
 
 ## Built-in examples (v1)
 
-- **Word Count**: words, characters and lines of the selection or the document (`editor.read`, `ui`).
+- **Word Count**: words, characters and lines of the selection or the document, also in a side panel with a Refresh button (`editor.read`, `ui`, `ui.panel`). It is the demo for panels, and the self-test in CI opens its panel in the real app.
 - **Markdown Helpers**: bold, italic, inline code, link and blockquote the selection (`editor.read`, `editor.write`).
 - **Text Cleaner**: slugify the selection, straighten smart quotes, collapse spaces (`editor.read`, `editor.write`).

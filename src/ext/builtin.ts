@@ -8,6 +8,7 @@ export interface BuiltinManifest {
   author: string;
   permissions: Permission[];
   commands: { id: string; title: string; titleNb: string }[];
+  panels?: { id: string; title: string; titleNb: string }[];
 }
 
 export interface BuiltinExtension {
@@ -21,23 +22,46 @@ export const BUILTIN: BuiltinExtension[] = [
     manifest: {
       id: "app.wordcount",
       name: "Word Count",
-      version: "1.0.0",
-      description: "Counts words, characters and lines in the selection or the document.",
+      version: "1.1.0",
+      description: "Counts words, characters and lines in the selection or the document, also in a side panel.",
       author: "Nimble Newt",
-      permissions: ["editor.read", "ui"],
+      permissions: ["editor.read", "ui", "ui.panel"],
       commands: [{ id: "count", title: "Word Count", titleNb: "Ordtelling" }],
+      panels: [{ id: "counts", title: "Panel", titleNb: "Panel" }],
     },
     code: `
+function count(text) {
+  const words = (text.match(/[\\p{L}\\p{N}][\\p{L}\\p{N}'’_-]*/gu) || []).length;
+  return { words, chars: text.length, lines: text.length ? text.split("\\n").length : 0 };
+}
 nimble.commands.register("count", async (ctx) => {
   const nb = ctx.locale === "nb";
   const sel = await nimble.editor.getSelection();
   const text = sel.text.length ? sel.text : await nimble.editor.getText();
-  const words = (text.match(/[\\p{L}\\p{N}][\\p{L}\\p{N}'’_-]*/gu) || []).length;
-  const lines = text.length ? text.split("\\n").length : 0;
+  const { words, chars, lines } = count(text);
   const part = nb ? (sel.text.length ? " (markeringen)" : "") : (sel.text.length ? " (selection)" : "");
   await nimble.ui.message(nb
-    ? words + " ord, " + text.length + " tegn, " + lines + " linjer" + part
-    : words + " words, " + text.length + " characters, " + lines + " lines" + part, "info");
+    ? words + " ord, " + chars + " tegn, " + lines + " linjer" + part
+    : words + " words, " + chars + " characters, " + lines + " lines" + part, "info");
+});
+
+// The panel: the extension builds the markup, the app shows it in a sandboxed frame without any script of ours.
+// A control with data-action sends its events here; the handler runs like a command the user started.
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
+async function render(nb) {
+  const sel = await nimble.editor.getSelection();
+  const all = count(await nimble.editor.getText());
+  const part = count(sel.text);
+  const row = (label, a, b) => "<tr><th scope=\\"row\\">" + esc(label) + "</th><td>" + a + "</td><td>" + b + "</td></tr>";
+  await nimble.panel.setContent(
+    "<table><thead><tr><th></th><th>" + (nb ? "Dokumentet" : "Document") + "</th><th>" + (nb ? "Markeringen" : "Selection") + "</th></tr></thead><tbody>" +
+    row(nb ? "Ord" : "Words", all.words, part.words) +
+    row(nb ? "Tegn" : "Characters", all.chars, part.chars) +
+    row(nb ? "Linjer" : "Lines", all.lines, part.lines) +
+    "</tbody></table><p><button type=\\"button\\" data-action=\\"refresh\\">" + (nb ? "Oppdater" : "Refresh") + "</button></p>");
+}
+nimble.panel.onEvent(async (ev) => {
+  if (ev.type === "open" || (ev.type === "click" && ev.action === "refresh")) await render(ev.locale === "nb");
 });`,
   },
   {

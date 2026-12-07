@@ -129,6 +129,14 @@ export const WORKER_API = `
       pick: function (o) { o = o || {}; return call("ui.pick", { title: String(o.title || ""), items: (o.items || []).map(String) }); }
     },
     clipboard: { writeText: function (text) { return call("clipboard.writeText", { text: String(text) }); } },
+    panel: {
+      setContent: function (html) { return call("panel.setContent", { html: String(html) }); },
+      onEvent: function (fn) {
+        if (typeof fn !== "function") throw new TypeError("handler must be a function");
+        handlers.set("$panel", fn);
+        return call("panel.listen");
+      }
+    },
     storage: {
       get: function (key) { return call("storage.get", { key: String(key) }); },
       set: function (key, value) { return call("storage.set", { key: String(key), value: String(value) }); },
@@ -136,7 +144,7 @@ export const WORKER_API = `
     }
   };
   Object.freeze(api.commands); Object.freeze(api.editor); Object.freeze(api.ui);
-  Object.freeze(api.clipboard); Object.freeze(api.storage);
+  Object.freeze(api.clipboard); Object.freeze(api.panel); Object.freeze(api.storage);
   Object.defineProperty(self, "nimble", { value: Object.freeze(api), writable: false, configurable: false });
   post({ event: "ready" });
 })();

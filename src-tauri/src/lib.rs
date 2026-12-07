@@ -1092,8 +1092,14 @@ fn ext_storage_remove(
 }
 
 #[tauri::command]
-fn sandbox_stage(docs: State<'_, sandbox::SandboxDocs>, html: String) -> String {
-    docs.stage(html)
+fn sandbox_stage(
+    docs: State<'_, sandbox::SandboxDocs>,
+    html: String,
+    kind: Option<String>,
+) -> CmdResult<String> {
+    let kind = sandbox::DocKind::parse(kind.as_deref())
+        .ok_or_else(|| "unknown kind of sandbox document".to_string())?;
+    Ok(docs.stage(html, kind))
 }
 
 #[tauri::command]

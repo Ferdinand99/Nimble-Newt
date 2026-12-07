@@ -1,4 +1,4 @@
-# End-to-end checks: the extension sandbox and the Markdown view
+# End-to-end checks: the extension sandbox, extension panels and the Markdown view
 
 `sandbox.spec.ts` loads the real sandbox document (the output of `sandboxDocument` in `src/ext/document.ts`, which is
 what the app stages) in a sandboxed iframe with an opaque origin, served with the real CSP header (read from
@@ -8,6 +8,37 @@ and must stay empty. A control run with a looser policy must reach the sink, so 
 
 It does not run the app itself, so the `nnext` scheme in the real webviews is not covered. For that, install
 `examples/nn02-check` in the app on macOS and Windows (see its README).
+
+## Extension panels
+
+`panel.spec.ts` loads the real panel document (the output of `panelDocument` in `src/ext/panelDoc.ts`, which is what the app stages) in a
+sandboxed iframe with an opaque origin, served with the real CSP header (read from `src-tauri/src/sandbox.rs`), in **Chromium and WebKit**. The
+host page carries the app's `frame-src` rule, and the app's cleaning step (`cleanPanelHtml`, DOMPurify) is bundled into it. A sink on 127.0.0.1
+(TCP and UDP, the one of `harness.ts`) records anything that reaches it and must stay empty.
+
+No script of an extension ever runs in a panel, so the hostile input is **markup**: `panelVectors.ts` has every way markup alone could run
+script (inline, `src`, handlers, `javascript:` and `data:` URLs), load something (images, media, SVG, CSS `url()`, `@import`, fonts, `<link>`
+preload, prefetch, preconnect, speculation rules), make a frame (`src`, `srcdoc`, about:blank, `javascript:`, `data:`, `<object>`, `<embed>`),
+send something (forms, `ping`, `formaction`), navigate (links, `<meta refresh>`, `<base>`), open a window or download. It is given to the panel in
+three ways: through the real path (cleaned, filtered, under the policy), without the app's cleaning (the panel's own filter and the policy), and
+with the policy alone (a copy of the bootstrap with its filter turned off, pinned by its own hash). The first two must leave the sink empty,
+produce no message from any window but the panel's own, create no frame, window or download, and not navigate. The policy alone must keep the sink
+empty for everything but the vectors that navigate the frame itself and the connection hints, which are recorded (as annotations) because the
+engines have no policy that refuses them. A control with a loosened policy must reach the sink and run its script, so the checks cannot pass by
+accident.
+
+Hostnames are watched too (`dnsSink.ts`, started by the global setup): a listener on 127.0.0.1:53 answers every name with 127.0.0.1 and logs it, so a hint or a
+prefetch that only looks a name up (a name can carry data in its labels) is seen. It needs the right to bind port 53 and the resolver pointed at it
+(`nameserver 127.0.0.1` in `/etc/resolv.conf`); CI does both in the `Sandbox` job, and the checks that need it are skipped elsewhere, and fail in CI if it is missing.
+The host page's `frame-src` rule is read from `src-tauri/tauri.conf.json`, not written again here, and the run fails on a source it does not know how to stand in for.
+
+A second control, `payloads/panel-scripted.js`, runs a hostile **script** in a panel window under the panel's own policy (only the script rule
+opened) after the bootstrap has removed the network and WebRTC constructors. The network and storage attempts fail; the result for WebRTC from a
+frame the script makes is recorded. It is the reason panels do not run extension script (see `docs/extensions.md`).
+
+The rest checks that the panel works: markup is shown, real clicks, typing, choices and Escape on controls marked `data-action` reach the app (and
+nothing else does), the keyboard reaches the controls, the theme and language follow the app, and a huge markup does not make the document stop
+answering its heartbeat.
 
 ## The Markdown view
 

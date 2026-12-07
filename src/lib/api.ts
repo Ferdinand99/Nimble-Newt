@@ -129,7 +129,7 @@ export interface ExtManifest {
   minAppVersion?: string | null;
   main: string;
   permissions: string[];
-  contributes: { commands: { id: string; title: string }[]; menus?: unknown[] };
+  contributes: { commands: { id: string; title: string }[]; menus?: unknown[]; panels?: { id: string; title: string }[] };
 }
 /** What reviewing a package gives: the manifest to show and a hash of its files; the install must get both back. */
 export interface InspectedExtension {
@@ -386,7 +386,7 @@ export const api = {
   replaceInFolder: (options: SearchOptions, replacement: string, targets: { path: string; mtimeMs: number }[]) => invoke<ReplaceReport>("replace_in_folder", { options, replacement, targets }),
   takePendingPaths: () => invoke<string[]>("take_pending_paths"),
   setExtensionMenu: (locale: string, items: { id: string; label: string }[]) => invoke<void>("set_extension_menu", { locale, items }),
-  sandboxStage: (html: string) => invoke<string>("sandbox_stage", { html }),
+  sandboxStage: (html: string, kind: "worker" | "panel" = "worker") => invoke<string>("sandbox_stage", { html, kind }),
   sandboxRelease: (id: string) => invoke<void>("sandbox_release", { id }),
   extList: () => invoke<{ extensions: InstalledExtension[]; problems: string[] }>("ext_list"),
   extInspect: (path: string) => invoke<InspectedExtension>("ext_inspect", { path }),

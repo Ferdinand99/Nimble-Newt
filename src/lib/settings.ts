@@ -100,6 +100,10 @@ class Store {
     this.listeners.add(fn);
   }
 
+  offChange(fn: Listener): void {
+    this.listeners.delete(fn);
+  }
+
   set(patch: Partial<Settings>): void {
     const next = normalize({ ...this.value, ...patch });
     const changed = (Object.keys(next) as (keyof Settings)[]).filter((k) => next[k] !== this.value[k]);

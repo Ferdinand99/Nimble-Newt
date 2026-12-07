@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildSrcdoc, checkEvent, checkReply, checkRequest, escapeInlineScript, LIMITS, METHOD_PERMISSION, PERMISSIONS, RateLimiter, type Permission } from "./protocol";
+import { buildSrcdoc, checkEvent, checkPanelMessage, checkReply, checkRequest, escapeInlineScript, LIMITS, METHOD_PERMISSION, PERMISSIONS, RateLimiter, type Permission } from "./protocol";
 
 const all: Permission[] = [...PERMISSIONS];
 const req = (method: string, params: Record<string, unknown> = {}, granted: Permission[] = all, id = 1) => checkRequest({ id, method, params }, granted);
@@ -25,7 +25,7 @@ describe("checkRequest", () => {
     for (const [method, need] of Object.entries(METHOD_PERMISSION)) {
       if (!need) continue;
       const others = all.filter((p) => p !== need);
-      const params = { text: "x", key: "k", value: "v", title: "t", items: ["a"], id: "a" };
+      const params = { text: "x", key: "k", value: "v", title: "t", items: ["a"], id: "a", html: "<p>x</p>" };
       expect(req(method, params, others).ok, `${method} without ${need}`).toBe(false);
       expect(req(method, params, [need]).ok, `${method} with ${need}`).toBe(true);
     }
@@ -43,6 +43,19 @@ describe("checkRequest", () => {
     expect(req("storage.set", { key: "k", value: "v".repeat(LIMITS.valueChars + 1) }).ok).toBe(false);
     expect(req("commands.register", { id: "9bad" }).ok).toBe(false);
     expect(req("commands.register", { id: "a b" }).ok).toBe(false);
+  });
+  it("validates the panel calls: ui.panel is needed, the markup is a string of at most 256 KB", () => {
+    expect(METHOD_PERMISSION["panel.setContent"]).toBe("ui.panel");
+    expect(METHOD_PERMISSION["panel.listen"]).toBe("ui.panel");
+    expect(req("panel.setContent", { html: "<p>hi</p>" }, ["ui.panel"]).ok).toBe(true);
+    expect(req("panel.setContent", { html: "<p>hi</p>" }, ["ui", "editor.read", "editor.write", "storage", "clipboard.write"]).ok).toBe(false);
+    expect(req("panel.setContent", { html: 5 }).ok).toBe(false);
+    expect(req("panel.setContent", {}).ok).toBe(false);
+    expect(req("panel.setContent", { html: "x".repeat(LIMITS.panelHtmlBytes) }).ok).toBe(true);
+    expect(req("panel.setContent", { html: "x".repeat(LIMITS.panelHtmlBytes + 1) }).ok).toBe(false);
+    expect(req("panel.setContent", { html: "é".repeat(LIMITS.panelHtmlBytes / 2 + 1) }).ok).toBe(false);
+    expect(req("panel.listen", {}, ["ui.panel"]).ok).toBe(true);
+    expect(req("panel.listen", {}, []).ok).toBe(false);
   });
   it("counts bytes, not characters, for text limits", () => {
     expect(req("editor.replaceAll", { text: "é".repeat(LIMITS.textBytes / 2 + 1) }).ok).toBe(false);
@@ -119,6 +132,32 @@ describe("checkEvent", () => {
     for (const bad of [{ event: "beat" }, { event: "constructor" }, { event: "__proto__" }, { event: 5 }, { event: "timeout" }, { event: "timeout", id: "1" }, { event: "timeout", id: 1.5 }, {}]) {
       expect(checkEvent(bad as Record<string, unknown>), JSON.stringify(bad)).toBeNull();
     }
+  });
+});
+
+describe("checkPanelMessage", () => {
+  it("accepts what the panel's document sends", () => {
+    expect(checkPanelMessage({ event: "ready" })).toEqual({ event: "ready" });
+    expect(checkPanelMessage({ event: "escape", x: 1 })).toEqual({ event: "escape" });
+    expect(checkPanelMessage({ event: "pong", nonce: "ab12" })).toEqual({ event: "pong", nonce: "ab12" });
+    expect(checkPanelMessage({ event: "rendered", elements: 3, text: "hi" })).toEqual({ event: "rendered", elements: 3, text: "hi" });
+    expect(checkPanelMessage({ event: "rendered", elements: 3, text: "t".repeat(900) })).toEqual({ event: "rendered", elements: 3, text: "t".repeat(300) });
+    expect(checkPanelMessage({ event: "violation", directive: "img-src" })).toEqual({ event: "violation", directive: "img-src" });
+    expect(checkPanelMessage({ event: "action", type: "click", action: "refresh", value: "" })).toEqual({ event: "action", type: "click", action: "refresh", value: "" });
+    expect(checkPanelMessage({ event: "action", type: "input", action: "a_b-1", value: "v".repeat(LIMITS.panelValueChars) })?.event).toBe("action");
+  });
+  it("rejects anything else, including prototype tricks and forged worker messages", () => {
+    const bad: unknown[] = [
+      null, 5, "x", [], {}, { event: "constructor" }, { event: "__proto__" }, { event: "timeout", id: 1 }, { event: "unresponsive" }, { event: "worker-failed" },
+      { id: 1, method: "editor.getText" }, { event: "pong" }, { event: "pong", nonce: 5 }, { event: "pong", nonce: "n".repeat(65) },
+      { event: "rendered" }, { event: "rendered", elements: "3", text: "" }, { event: "rendered", elements: 1.5, text: "" }, { event: "rendered", elements: 1 },
+      { event: "violation" }, { event: "action" },
+      { event: "action", type: "submit", action: "a", value: "" }, { event: "action", type: "click", action: "9a", value: "" },
+      { event: "action", type: "click", action: "a b", value: "" }, { event: "action", type: "click", action: "a".repeat(41), value: "" },
+      { event: "action", type: "click", action: "a", value: 5 }, { event: "action", type: "click", action: "a", value: "v".repeat(LIMITS.panelValueChars + 1) },
+      { event: "action", type: "click", action: "__proto__", value: "" },
+    ];
+    for (const b of bad) expect(checkPanelMessage(b), JSON.stringify(b)).toBeNull();
   });
 });
 

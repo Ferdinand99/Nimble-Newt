@@ -144,7 +144,19 @@ jobs:
           key: lf-bridge
       - run: cargo build -p nimble-core --example lf_bridge
       - run: npx playwright install --with-deps chromium webkit
+      # panel.spec.ts watches the DNS lookups of the two browsers (a leak by hostname does not show at a numeric address): a
+      # listener on 127.0.0.1:53 (started by the global setup) answers the names under nnprobe.test with 127.0.0.1 and passes every
+      # other lookup on to the resolver the runner had, and the resolver points at it (with the old one as a fallback) for the run.
+      - name: Point the resolver at the test DNS sink
+        run: |
+          sudo cat /etc/resolv.conf > "$RUNNER_TEMP/resolv.conf.orig"
+          echo "NN_E2E_DNS_UPSTREAM=$(awk '/^nameserver/ { print $2; exit }' "$RUNNER_TEMP/resolv.conf.orig")" >> "$GITHUB_ENV"
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
+          { echo "nameserver 127.0.0.1"; cat "$RUNNER_TEMP/resolv.conf.orig"; } | sudo tee /etc/resolv.conf
       - run: npm run test:sandbox
+      - name: Put the resolver back
+        if: always()
+        run: sudo tee /etc/resolv.conf < "$RUNNER_TEMP/resolv.conf.orig" > /dev/null
 
   build:
     name: Build (${{ matrix.name }})

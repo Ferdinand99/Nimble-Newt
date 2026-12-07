@@ -16,7 +16,10 @@ describe("app CSP", () => {
     expect(scripts).not.toContain("'unsafe-inline'");
     expect(scripts).not.toContain("'unsafe-eval'");
   });
-  it("lets the app frame only the extension sandbox scheme (macOS/Linux and Windows forms)", () => {
+  // Also a layer of the panels: when markup makes a panel's frame navigate itself (a link, a refresh), only this rule stops it (docs/extensions.md,
+  // Panels; e2e/panelHarness.ts reads the rule from tauri.conf.json and fails on a source it does not know). Staged documents are the only ones
+  // it allows, every one of them under an id nothing in a panel can learn.
+  it("lets the app frame only the extension sandbox scheme (macOS/Linux and Windows forms), which also stops a panel's frame from navigating anywhere else", () => {
     expect(directives["frame-src"]).toEqual(["nnext:", "http://nnext.localhost", "https://nnext.localhost"]);
   });
   it("sandbox documents are loaded with src, never srcdoc (a srcdoc frame inherits the app CSP)", () => {

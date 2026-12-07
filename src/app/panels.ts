@@ -4,7 +4,7 @@ import { createSidebar, type Sidebar } from "../ui/sidebar";
 import { folderState, saveFolderState } from "./folderState";
 import { workspace } from "./workspace";
 
-type PanelId = "outline" | "tools";
+type PanelId = "outline" | "tools" | "ext";
 
 let left: Sidebar | null = null;
 let right: Sidebar | null = null;
@@ -98,4 +98,19 @@ export function restoreFolderPanel(): void {
 export function openFolder(): void {
   saveFolderState({ root: null });
   toggleFolder(true);
+}
+
+/**
+ * Shows an extension's panel in the right sidebar. `render` builds it and returns what tears it down (the sidebar calls
+ * that when it is closed or shows something else). Nothing about it is saved: panels are not restored after a restart.
+ */
+export function openSidebarPanel(title: string, render: (body: HTMLElement) => () => void): void {
+  current = "ext";
+  outlineRefresh = null;
+  sidebar().open(title, render);
+}
+
+/** Closes the sidebar if it shows an extension's panel. */
+export function closeSidebarPanel(): void {
+  if (current === "ext") sidebar().close();
 }
