@@ -115,11 +115,30 @@ afterwards, the save counts as done and the tab opens the file anew.
 Many programs save by rewriting a file in place (a shell redirect, most Windows programs). Then the lines the edits
 refer to are gone, and the edits cannot be saved into that file or under another name: the CRC check of step 4 refuses,
 nothing is written, and the file shows a banner that it was changed in place. The edits stay, read-only, and
-**Export Edits as Patch…** (in the banner, and in the message of the refused save) writes them as an `ed` script against
-the line numbers of the version that was opened, built from the edits alone. Apply it to a copy of that version, for
-example `patch -e copy.log edits.ed` (GNU patch runs `ed` for this) or by hand: every change is a line number or range
-with `a` (add after), `c` (change) or `d` (delete), followed by the new lines and a `.`, last change first. The export
-is there for any file with unsaved edits, not only after a refusal.
+**Export Edits…** (in the banner, and in the message of the refused save) writes them out, built from the edits alone,
+against the line numbers of the version that was opened. It is there for any file with unsaved edits, not only after a
+refusal. There are two forms:
+
+- **As a Patch (ed Script)**: an `ed` script (`c`, `d` and `a` commands with the new lines, last change first, a typed
+  line that is a lone `.` written the way `diff -e` writes it). Next to it, `NAME.base.txt` names the version it applies
+  to: file name, size, line count and CRC-32 of the opened version, encoding, byte order mark and line ending. Apply it to
+  a copy of exactly that version with `patch -e copy.log edits.ed` (GNU patch runs `ed`, which has to be installed) or
+  with `ed -s copy.log` (feed it the script, then `w` and `q`). On Windows, use WSL (or MSYS2 with `pacman -S ed`):
+  Git for Windows has `patch` but no `ed`, so `patch -e` fails there.
+- **As Text**: a UTF-8 text file with the same header, then every change with its line range in the opened version and
+  the full new text (each new line after `> `), to apply by hand with any editor on any system, last change first.
+
+Things to know before applying the patch:
+
+- An `ed` script has no context. Applied to any other version than the one in the note (for example the rewritten file
+  that is now on disk) it changes the wrong lines, without a warning. Check the size, line count and CRC-32 first
+  (`cksum -a crc32b` with GNU coreutils 9.1 or later, or any CRC-32 tool).
+- `ed` ends the file with a line break, and a last line that had none gets a plain LF when lines are added after it
+  (a save would give it the file's own ending). Otherwise the result is byte for byte what Save would have written.
+- `ed` works on bytes split at every 0x0A, and the script is UTF-8 for a UTF-16 file: convert a UTF-16 copy to UTF-8
+  first (`iconv -f UTF-16 -t UTF-8`), apply, and convert it back. With a UTF-8 byte order mark, `ed` sees the mark as part
+  of line 1 (a change of line 1 drops it, lines put before line 1 go before it): remove the mark from the copy first and
+  put it back afterwards.
 
 A symbolic link stays a link: the file it points to is replaced. Like any save that writes a new file, it ends hard links
 to the file, and on Windows the new file gets the permissions its folder gives new files.
@@ -141,5 +160,8 @@ to the file, and on Windows the new file gets the permissions its folder gives n
 - The module tests also cover the generation checks, the patch export (applied with a small `ed` in the test and compared
   with the model), a detached file, Replace All keeping only the changed lines for undo, the private temporary file, and a
   file that cannot be read again after its save.
+- `crates/core/tests/large_edit_export.rs`: the patch export applied with the real GNU `patch -e` and `ed` (CI installs
+  them) and compared with what Save writes, over random edits and typed lines that look like ed commands; the base note
+  and the text export; every write with a stale generation; a detached document; the modes of a file made by Save As.
 - `e2e/largeEdit.spec.ts`: the real front end in Chromium and WebKit, editing, saving, replacing and exporting in a
   generated file through the real Rust code (see `e2e/README.md`).

@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace ed patch
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
@@ -48,9 +48,12 @@ jobs:
       - run: cargo clippy -p nimble-newt --all-targets --features test-hooks -- -D warnings
       # NN_TRACE_REQUIRED: the test that traces which files the Git reader opens (git::traced) must not skip for want of
       # strace here.
+      # NN_REQUIRE_ED: the exported edits of a large file are applied with the real GNU patch -e and ed
+      # (crates/core/tests/large_edit_export.rs) and must not skip for want of them.
       - run: cargo test --workspace
         env:
           NN_TRACE_REQUIRED: "1"
+          NN_REQUIRE_ED: "1"
       # Saving an edited large file onto a drive that fills up half-way: the original stays, no temporary file is left, the
       # edits are kept (crates/core/tests/large_edit_review.rs). A small file system of its own makes the drive full.
       - name: A full drive while a large file is saved

@@ -542,9 +542,21 @@ fn random_edits_match_the_model() {
                 let patch = dir.path().join("edits.ed");
                 d.export_patch(&patch).unwrap();
                 let script = std::fs::read(&patch).unwrap();
+                // Line endings are compared with what a save writes by the test with the real tools
+                // (tests/large_edit_export.rs); here the text of every line.
+                let strip = |v: Vec<Vec<u8>>| -> Vec<Vec<u8>> {
+                    v.into_iter()
+                        .map(|mut l| {
+                            if l.last() == Some(&13) {
+                                l.pop();
+                            }
+                            l
+                        })
+                        .collect()
+                };
                 assert_eq!(
-                    apply_ed(base.ed_lines(), &script),
-                    m.ed_lines(),
+                    strip(apply_ed(base.ed_lines(), &script)),
+                    strip(m.ed_lines()),
                     "round {round} {enc:?}: patch {}",
                     String::from_utf8_lossy(&script)
                 );
@@ -1330,25 +1342,41 @@ impl Model {
     }
 }
 
-/// Applies an `ed` script of the kind `export_patch` writes (`a`, `c`, `d` and `s/^\.\././`) to `lines`.
+/// Applies an `ed` script to `lines` the strict way GNU `patch -e` takes one: only `N`/`N,M` with `a`, `c` or `d`, and the
+/// exact `s/.//` that `diff -e` writes (on the current line: the last one put in). Anything else fails the test, so a
+/// script that passes here is one the real tools accept (CI also runs the real `patch -e` and `ed`).
 fn apply_ed(mut lines: Vec<Vec<u8>>, script: &[u8]) -> Vec<Vec<u8>> {
     let mut it = script.split(|b| *b == b'\n').peekable();
-    let num = |s: &[u8]| -> usize { std::str::from_utf8(s).unwrap().parse().unwrap() };
+    let num = |s: &str| -> usize {
+        s.parse()
+            .unwrap_or_else(|_| panic!("not a line number: {s:?}"))
+    };
+    // 1-based number of the current line (0: before the first).
+    let mut cur = 0usize;
     while let Some(cmd) = it.next() {
         if cmd.is_empty() && it.peek().is_none() {
             break;
         }
         let c = std::str::from_utf8(cmd).unwrap();
-        if let Some(n) = c.strip_suffix("s/^\\.\\././") {
-            let l = &mut lines[num(n.as_bytes()) - 1];
-            assert!(l.starts_with(b".."));
+        if c == "s/.//" {
+            let l = &mut lines[cur - 1];
+            assert!(!l.is_empty(), "s/.// on an empty line");
             l.remove(0);
             continue;
         }
-        let (range, op) = c.split_at(c.len() - 1);
-        let (a, b) = match range.split_once(',') {
-            Some((a, b)) => (num(a.as_bytes()), num(b.as_bytes())),
-            None => (num(range.as_bytes()), num(range.as_bytes())),
+        let (range, op) = c.split_at(c.len().saturating_sub(1));
+        // `a` with no address appends after the current line (as `diff -e` continues a block after `s/.//`).
+        let (a, b) = if range.is_empty() && op == "a" {
+            (cur, cur)
+        } else {
+            assert!(
+                !range.is_empty() && range.bytes().all(|b| b.is_ascii_digit() || b == b','),
+                "not a command patch -e accepts: {c:?}"
+            );
+            match range.split_once(',') {
+                Some((a, b)) => (num(a), num(b)),
+                None => (num(range), num(range)),
+            }
         };
         let mut text = Vec::new();
         if op != "d" {
@@ -1359,17 +1387,21 @@ fn apply_ed(mut lines: Vec<Vec<u8>>, script: &[u8]) -> Vec<Vec<u8>> {
                 text.push(l.to_vec());
             }
         }
+        let n = text.len();
         match op {
             "a" => {
                 lines.splice(a..a, text);
+                cur = a + n;
             }
             "c" => {
                 lines.splice(a - 1..b, text);
+                cur = a - 1 + n;
             }
             "d" => {
                 lines.drain(a - 1..b);
+                cur = a.min(lines.len());
             }
-            _ => panic!("unknown command {c}"),
+            _ => panic!("not a command patch -e accepts: {c:?}"),
         }
     }
     lines
@@ -1531,7 +1563,9 @@ fn undo_and_redo_are_refused_after_the_file_was_read_again() {
     append(&path, b"c\nd\n");
     d.refresh().unwrap();
     d.file().index_all(&NO).unwrap();
-    assert!(matches!(d.redo(), Err(Error::Stale(_))));
+    // The refresh dropped the history of the old version: there is nothing to redo.
+    assert!(matches!(d.redo(), Ok(None)));
+    assert!(!d.edit_state().can_redo);
     assert_eq!(doc_texts(&d), ["a", "b", "c", "d"]);
     // The next edit starts over on the version that is there now.
     d.edit(1, 1, vec!["B".into()]).unwrap();

@@ -434,10 +434,16 @@ export class LargeViewer {
   // ---- editing --------------------------------------------------------------------
 
   /** Editing and following the file do not go together: an edit stops follow mode first. */
-  private stopFollow(): void {
+  private async stopFollow(): Promise<void> {
     if (!this.following) return;
     this.setFollow(false);
     this.hooks.onFollowStopped();
+    // The file may have been read again by the last follow step: edits go with the generation of the version shown now.
+    try {
+      this.setEdit(await api.lfEditState(this.opened.id));
+    } catch {
+      /* the next edit says what is wrong */
+    }
   }
 
   /** Says why an edit failed. An edit of lines of a version that was read again since (stale) reads the file anew. */
@@ -478,7 +484,7 @@ export class LargeViewer {
 
   private async beginEditNow(n: number, caret?: number): Promise<void> {
     if (this.destroyed) return;
-    this.stopFollow();
+    await this.stopFollow();
     const blocked = editBlockedKey(this.edit);
     if (blocked) return void toast(t(blocked), "info");
     if (!(await this.commitEdit())) return;
@@ -522,7 +528,7 @@ export class LargeViewer {
       void this.render();
       return true;
     }
-    const ok = await this.apply(e.line, 1, [e.input.value]);
+    const ok = await this.apply(e.line, 1, [e.input.value], [e.original]);
     if (ok && this.editing === e) this.editing = null;
     void this.render();
     return ok;
@@ -536,10 +542,25 @@ export class LargeViewer {
     this.viewport.focus();
   }
 
-  private async apply(first: number, count: number, lines: string[]): Promise<boolean> {
+  /**
+   * Replaces lines `[first, first + count)` with `lines`. `expect` is the text the replaced lines had when they were shown:
+   * when the file was read again meanwhile (follow mode) and those lines are still the same, the edit is made on the
+   * version that is there now instead of being lost.
+   */
+  private async apply(first: number, count: number, lines: string[], expect?: string[]): Promise<boolean> {
     this.busy = true;
     try {
-      this.setEdit(await api.lfEdit(this.opened.id, this.edit.generation, first, count, lines));
+      try {
+        this.setEdit(await api.lfEdit(this.opened.id, this.edit.generation, first, count, lines));
+      } catch (err) {
+        if (!isLargeFailure(err, "stale") || !expect || expect.length !== count) throw err;
+        this.setEdit(await api.lfEditState(this.opened.id));
+        for (let i = 0; i < count; i++) {
+          const now = await api.lfLine(this.opened.id, first + i);
+          if (now.text !== expect[i]) throw err;
+        }
+        this.setEdit(await api.lfEdit(this.opened.id, this.edit.generation, first, count, lines));
+      }
       this.invalidate();
       return true;
     } catch (err) {
@@ -585,7 +606,7 @@ export class LargeViewer {
       case "split": {
         const [a, b] = splitAt(value, input.selectionStart ?? 0, input.selectionEnd ?? 0);
         this.editing = null;
-        if (await this.apply(n, 1, [a, b])) return this.beginEditNow(n + 1, 0);
+        if (await this.apply(n, 1, [a, b], [ed.original])) return this.beginEditNow(n + 1, 0);
         this.editing = ed;
         return void this.render();
       }
@@ -606,7 +627,7 @@ export class LargeViewer {
         }
         if (!o.editable) return void toast(t(lineProblemKey(o.reason), { encoding: this.opened.info.encoding }), "info");
         this.editing = null;
-        const ok = action === "joinPrev" ? await this.apply(other, 2, [o.text + value]) : await this.apply(n, 2, [value + o.text]);
+        const ok = action === "joinPrev" ? await this.apply(other, 2, [o.text + value], [o.text, ed.original]) : await this.apply(n, 2, [value + o.text], [ed.original, o.text]);
         if (ok) return this.beginEditNow(Math.min(n, other), action === "joinPrev" ? o.text.length : value.length);
         this.editing = ed;
         return void this.render();
@@ -632,7 +653,7 @@ export class LargeViewer {
   }
 
   private async undoNow(redo: boolean): Promise<void> {
-    this.stopFollow();
+    await this.stopFollow();
     if (!(await this.commitEdit())) return;
     this.busy = true;
     try {
@@ -657,7 +678,7 @@ export class LargeViewer {
   }
 
   private async deleteLineNow(): Promise<void> {
-    this.stopFollow();
+    await this.stopFollow();
     const n = this.editing?.line ?? this.current;
     if (n === null) return;
     const blocked = editBlockedKey(this.edit);
@@ -826,7 +847,7 @@ export class LargeViewer {
   }
 
   private async replaceOneNow(): Promise<void> {
-    this.stopFollow();
+    await this.stopFollow();
     const q = this.query();
     if (!q.pattern || this.busy) return;
     const blocked = editBlockedKey(this.edit);
@@ -854,7 +875,7 @@ export class LargeViewer {
   }
 
   private async replaceAllNow(): Promise<void> {
-    this.stopFollow();
+    await this.stopFollow();
     const q = this.query();
     if (!q.pattern || this.busy) return;
     const blocked = editBlockedKey(this.edit);
@@ -896,6 +917,8 @@ export class LargeViewer {
       try {
         const before = this.status.size;
         this.status = await api.lfRefresh(this.opened.id);
+        // A refresh that read something new starts a new generation (see LargeEditState.generation).
+        if (this.status.reset || this.status.size !== before) this.setEdit(await api.lfEditState(this.opened.id));
         if (this.status.reset) {
           this.pages.clear();
           this.top = 0;

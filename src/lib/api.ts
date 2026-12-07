@@ -337,6 +337,8 @@ export const api = {
   lfSave: (id: number, generation: number | null, path: string | null, force: boolean, op: number) => invoke<LargeSaved>("lf_save", { id, generation, path, force, op }),
   /** Writes the edits as a patch (an `ed` script against the file as it was opened) to `path`; the number of changes in it. */
   lfExportPatch: (id: number, path: string) => invoke<number>("lf_export_patch", { id, path }),
+  /** Writes the edits as text (every changed region with its line range in the opened version and the new text) to `path`. */
+  lfExportText: (id: number, path: string) => invoke<number>("lf_export_text", { id, path }),
   lfSaveProgress: (id: number) => invoke<[number, number]>("lf_save_progress", { id }),
   lfCheck: (id: number) => invoke<{ changed: boolean; missing: boolean }>("lf_check", { id }),
   lfClose: (id: number) => invoke<void>("lf_close", { id }),

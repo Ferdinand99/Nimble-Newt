@@ -855,8 +855,11 @@ impl LargeDoc {
 
     /// Picks up growth of the file (follow mode); refused while there are edits, which refer to the file as it was.
     pub fn refresh(&self) -> Result<IndexStatus> {
-        let g = rlock(&self.ov);
-        if g.as_ref().is_some_and(|o| o.dirty()) || self.saving.load(Ordering::Acquire) {
+        let mut g = wlock(&self.ov);
+        if g.as_ref().is_some_and(|o| o.dirty())
+            || self.saving.load(Ordering::Acquire)
+            || self.detached.load(Ordering::Acquire)
+        {
             return Err(Error::Msg(
                 "the file has unsaved edits and is not read again".into(),
             ));
@@ -865,8 +868,9 @@ impl LargeDoc {
         let st = self.file.refresh()?;
         if st.reset || st.size != before {
             // The index now describes another version of the file: what was shown and done before refers to the old one,
-            // and the version to compare with before a save is this one.
+            // and the version to compare with before a save is this one. The undo history of the old one goes too.
             self.gen.fetch_add(1, Ordering::AcqRel);
+            *g = None;
             *lock(&self.fp) = fingerprint_of(&self.file.handle()).ok();
         }
         Ok(st)
@@ -1381,6 +1385,7 @@ impl LargeDoc {
         if self.detached.load(Ordering::Acquire) {
             return Err(detached_error());
         }
+        self.check_gen(None, generation)?;
         let Some(ov) = g.as_mut() else {
             return Ok(None);
         };
@@ -1906,11 +1911,26 @@ impl LargeDoc {
             fail_after: self.fail_after.load(Ordering::Relaxed),
         };
         if let Err(e) = self.stream(ov, &ix, &mut out, cancel) {
-            if matches!(e, Error::Detached(_)) {
+            if !matches!(e, Error::Detached(_)) {
+                return Err(e);
+            }
+            if g.as_ref().is_some_and(Overlay::dirty) {
                 // The lines the edits refer to are gone from the file: from now on they can only be exported.
                 self.detached.store(true, Ordering::Release);
+                return Err(e);
             }
-            return Err(e);
+            // Without edits the document is just the file: it is read again as it is now (and indexed anew), and a save
+            // afterwards copies that.
+            drop(out);
+            drop(tmp);
+            drop(g);
+            let _g = wlock(&self.ov);
+            self.file.reopen()?;
+            self.gen.fetch_add(1, Ordering::AcqRel);
+            *lock(&self.fp) = fingerprint_of(&self.file.handle()).ok();
+            return Err(Error::Stale(
+                "the file was changed by another program and has been read again; nothing was written".into(),
+            ));
         }
         let (file, scan) = out.finish()?;
         if scan.len() != size {
@@ -1955,6 +1975,7 @@ impl LargeDoc {
         let mut g = wlock(&self.ov);
         *g = None;
         self.gen.fetch_add(1, Ordering::AcqRel);
+        self.detached.store(false, Ordering::Release);
         #[cfg(test)]
         let injected = self.fail_reopen.load(Ordering::Relaxed);
         #[cfg(not(test))]
@@ -1997,26 +2018,6 @@ impl LargeDoc {
             edit: self.state_of(None),
             mtime_ms: fileio::mtime_ms(&real).unwrap_or(0),
         })
-    }
-
-    /// Writes the edits as an `ed` script against the line numbers of the file as it was opened (or last saved): `c`, `d`
-    /// and `a` commands, last change first, built from the pieces alone, so it works also when the file itself has changed
-    /// since. `patch -e FILE SCRIPT` (or `ed -s FILE < SCRIPT` after adding `w` and `q`) applies it to a copy of that version.
-    /// The script is in the file's encoding (UTF-8 for UTF-16 files); typed lines that end with CR LF keep the CR. Returns
-    /// the number of changes written.
-    pub fn export_patch(&self, to: &Path) -> Result<u64> {
-        let g = rlock(&self.ov);
-        let Some(ov) = g.as_ref().filter(|o| o.dirty()) else {
-            return Err(Error::Msg("there are no edits to export".into()));
-        };
-        let enc = match self.file.encoding() {
-            TextEncoding::Utf16Le | TextEncoding::Utf16Be => TextEncoding::Utf8,
-            e => e,
-        };
-        let script = ed_script(ov, enc);
-        let hunks = script.1;
-        fileio::write_bytes_atomic(to, &script.0)?;
-        Ok(hunks)
     }
 
     fn output_size(&self, ov: &Overlay, ix: &Indexed, last_term: Term) -> u64 {
@@ -2121,70 +2122,226 @@ fn detached_error() -> Error {
     )
 }
 
-/// The edits as an `ed` script (see [`LargeDoc::export_patch`]) in `enc`, and the number of changes in it.
-fn ed_script(ov: &Overlay, enc: TextEncoding) -> (Vec<u8>, u64) {
-    // (first, end) of the replaced lines of the file (0-based, end exclusive) and the lines put in their place.
-    let mut hunks: Vec<(u64, u64, Vec<&NewLine>)> = Vec::new();
+/// One changed region of the opened version: lines `[first, end)` (0-based) are replaced by `lines`.
+struct Hunk<'a> {
+    first: u64,
+    end: u64,
+    lines: Vec<&'a NewLine>,
+}
+
+/// The changed regions, in file order, and the typed line that is the last line of the edited text (if one is).
+fn hunks(ov: &Overlay) -> (Vec<Hunk<'_>>, Option<&NewLine>) {
+    let mut out = Vec::new();
     let mut at = 0u64;
     let mut pending: Vec<&NewLine> = Vec::new();
     for p in &ov.pieces {
         match p {
             Piece::Orig { lines, .. } => {
                 if lines.start > at || !pending.is_empty() {
-                    hunks.push((at, lines.start, std::mem::take(&mut pending)));
+                    out.push(Hunk {
+                        first: at,
+                        end: lines.start,
+                        lines: std::mem::take(&mut pending),
+                    });
                 }
                 at = lines.end;
             }
             Piece::New(v) => pending.extend(v.iter()),
         }
     }
-    if at < ov.ix.lines || !pending.is_empty() {
-        hunks.push((at, ov.ix.lines, pending));
-    }
-    let mut out = Vec::new();
-    let range = |a: u64, b: u64| {
-        if b == a + 1 {
-            format!("{b}")
-        } else {
-            format!("{},{b}", a + 1)
-        }
+    let last = match ov.pieces.last() {
+        Some(Piece::New(v)) => v.last(),
+        _ => None,
     };
-    for (a, b, lines) in hunks.iter().rev() {
-        let cmd = if a == b {
-            format!("{a}a\n")
-        } else if lines.is_empty() {
-            format!("{}d\n", range(*a, *b))
-        } else {
-            format!("{}c\n", range(*a, *b))
+    if at < ov.ix.lines || !pending.is_empty() {
+        out.push(Hunk {
+            first: at,
+            end: ov.ix.lines,
+            lines: pending,
+        });
+    }
+    (out, last)
+}
+
+impl LargeDoc {
+    /// How the opened version looks, for the exports: what a patch applies to.
+    fn base_header(&self, ov: &Overlay) -> String {
+        let ix = &ov.ix;
+        let path = self.file.path();
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let enc = self.file.encoding();
+        let bom = match (enc, ix.base) {
+            (_, 0) => "none",
+            (TextEncoding::Utf16Le, _) => "yes (FF FE)",
+            (TextEncoding::Utf16Be, _) => "yes (FE FF)",
+            _ => "yes (EF BB BF)",
         };
-        out.extend_from_slice(cmd.as_bytes());
-        if lines.is_empty() {
-            continue;
-        }
-        // A line that is a lone `.` would end the text: it is written as `..` and put right afterwards.
-        let mut dots = Vec::new();
-        for (i, l) in lines.iter().enumerate() {
-            let text: &str = &l.text;
-            if text == "." {
-                dots.push(a + 1 + i as u64);
-                out.extend_from_slice(b"..");
+        let eol = match self.dominant() {
+            Term::CrLf => "CR LF",
+            _ => "LF",
+        };
+        format!(
+            "File: {name}\nBase: the version that was opened, {} bytes, {} lines, CRC-32 {:08x}\nEncoding: {}\nByte order mark: {bom}\nLine ending: {eol}\n",
+            ix.size,
+            ix.lines,
+            ix.crc,
+            enc.label()
+        )
+    }
+
+    /// The edits as an `ed` script in `enc`, and the number of changes in it. A typed line that is a lone `.` is written
+    /// the way `diff -e` writes it (`..`, end of text, `s/.//`, `a` for the rest), which both `ed` and `patch -e` accept.
+    fn ed_script(&self, ov: &Overlay, enc: TextEncoding) -> (Vec<u8>, u64) {
+        let (hunks, last) = hunks(ov);
+        let mut out = Vec::new();
+        let range = |a: u64, b: u64| {
+            if b == a + 1 {
+                format!("{b}")
             } else {
+                format!("{},{b}", a + 1)
+            }
+        };
+        for h in hunks.iter().rev() {
+            let cmd = if h.first == h.end {
+                format!("{}a\n", h.first)
+            } else if h.lines.is_empty() {
+                format!("{}d\n", range(h.first, h.end))
+            } else {
+                format!("{}c\n", range(h.first, h.end))
+            };
+            out.extend_from_slice(cmd.as_bytes());
+            if h.lines.is_empty() {
+                continue;
+            }
+            let mut open = true;
+            for l in &h.lines {
+                if !open {
+                    out.extend_from_slice(b"a\n");
+                    open = true;
+                }
+                let is_last = last.is_some_and(|x| std::ptr::eq(x, *l));
+                let term = self.out_term(l.term, is_last);
+                let text: &str = &l.text;
+                if text == "." && term != Term::CrLf {
+                    // `..` ends nothing; the `.` after it ends the text, and `s/.//` makes the line a lone `.` again.
+                    out.extend_from_slice(b"..\n.\ns/.//\n");
+                    open = false;
+                    continue;
+                }
                 match encode_line(text, enc) {
                     Some(b) => out.extend_from_slice(&b),
                     None => out.extend_from_slice(&encoding::encode(text, enc).bytes),
                 }
+                if matches!(term, Term::CrLf | Term::Cr) {
+                    out.push(b'\r');
+                }
+                out.push(b'\n');
             }
-            if l.term == Term::CrLf {
-                out.push(b'\r');
+            if open {
+                out.extend_from_slice(b".\n");
             }
-            out.push(b'\n');
         }
-        out.extend_from_slice(b".\n");
-        for n in dots {
-            out.extend_from_slice(format!("{n}s/^\\.\\././\n").as_bytes());
-        }
+        (out, hunks.len() as u64)
     }
-    (out, hunks.len() as u64)
+
+    /// Writes the edits as an `ed` script against the line numbers of the file as it was opened (or last saved): `c`, `d`
+    /// and `a` commands, last change first, built from the pieces alone, so it works also when the file itself has changed
+    /// since. `patch -e COPY SCRIPT` (or `ed`) applies it to a copy of that version; it has no context, so applied to any
+    /// other version it changes the wrong lines. Next to it, `SCRIPT.base.txt` names the version it applies to. The script
+    /// is in the file's encoding (UTF-8 for UTF-16 files); line endings are the ones a save would write. Returns the number
+    /// of changes.
+    pub fn export_patch(&self, to: &Path) -> Result<u64> {
+        let g = rlock(&self.ov);
+        let Some(ov) = g.as_ref().filter(|o| o.dirty()) else {
+            return Err(Error::Msg("there are no edits to export".into()));
+        };
+        let enc = match self.file.encoding() {
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => TextEncoding::Utf8,
+            e => e,
+        };
+        let (script, n) = self.ed_script(ov, enc);
+        let mut base = format!(
+            "Nimble Newt: the edits in {} as an ed script\n\n",
+            to.file_name()
+                .map_or(String::new(), |n| n.to_string_lossy().into_owned())
+        );
+        base.push_str(&self.base_header(ov));
+        base.push_str(concat!(
+            "\nThe script has no context: it only works on a copy of exactly this version (check the size, line count and\n",
+            "CRC-32 above, e.g. with `crc32` or `cksum -a crc32b`). Applied to any other version it changes the wrong lines\n",
+            "without a warning. Apply it with `patch -e COPY SCRIPT` (GNU patch runs `ed`, which must be installed) or with\n",
+            "`ed`. A file in UTF-16, or with a byte order mark, must be converted to UTF-8 without a BOM first, and back\n",
+            "afterwards. ed ends the file with a line break.\n",
+        ));
+        fileio::write_bytes_atomic(to, &script)?;
+        let mut side = to.as_os_str().to_owned();
+        side.push(".base.txt");
+        fileio::write_bytes_atomic(Path::new(&side), base.as_bytes())?;
+        Ok(n)
+    }
+
+    /// Writes the edits as UTF-8 text anyone can read and apply by hand on any system: a header naming the version they
+    /// apply to, then every changed region with its line range in that version and the full new text. Returns the number
+    /// of changes.
+    pub fn export_text(&self, to: &Path) -> Result<u64> {
+        let g = rlock(&self.ov);
+        let Some(ov) = g.as_ref().filter(|o| o.dirty()) else {
+            return Err(Error::Msg("there are no edits to export".into()));
+        };
+        let (hunks, _) = hunks(ov);
+        let mut s = String::from("Nimble Newt: edits to a large file, as text\n\n");
+        s.push_str(&self.base_header(ov));
+        s.push_str(concat!(
+            "\nThe changes refer to the line numbers of that version (the first line is line 1). Every new line is shown\n",
+            "after \"> \", which is not part of it. Apply the changes from the last to the first, so that the line numbers\n",
+            "of the earlier ones stay right.\n",
+        ));
+        let plural = |n: usize| if n == 1 { "line" } else { "lines" };
+        for (i, h) in hunks.iter().enumerate() {
+            let what = if h.first == h.end {
+                if h.first == 0 {
+                    format!(
+                        "before line 1, insert {} {}:",
+                        h.lines.len(),
+                        plural(h.lines.len())
+                    )
+                } else {
+                    format!(
+                        "after line {}, insert {} {}:",
+                        h.first,
+                        h.lines.len(),
+                        plural(h.lines.len())
+                    )
+                }
+            } else {
+                let lines = if h.end == h.first + 1 {
+                    format!("line {}", h.end)
+                } else {
+                    format!("lines {} to {}", h.first + 1, h.end)
+                };
+                if h.lines.is_empty() {
+                    format!("delete {lines}.")
+                } else {
+                    format!(
+                        "replace {lines} with {} {}:",
+                        h.lines.len(),
+                        plural(h.lines.len())
+                    )
+                }
+            };
+            s.push_str(&format!("\nChange {}: {what}\n", i + 1));
+            for l in &h.lines {
+                s.push_str("> ");
+                s.push_str(&l.text);
+                s.push('\n');
+            }
+        }
+        fileio::write_bytes_atomic(to, s.as_bytes())?;
+        Ok(hunks.len() as u64)
+    }
 }
 
 /// The two paths name the same file (or, when either cannot be looked at, the same path).

@@ -600,7 +600,17 @@ async fn lf_check(files: State<'_, LargeFiles>, id: u64) -> CmdResult<DiskState>
     large(&files, move |r| r.check(id), |e| e).await
 }
 
-/// Writes the edits as a patch (an `ed` script against the file as it was opened) to `path`.
+/// Writes the edits as text (each changed region with its line range in the opened version and the new text) to `path`.
+#[tauri::command]
+async fn lf_export_text(
+    files: State<'_, LargeFiles>,
+    id: u64,
+    path: String,
+) -> Result<u64, LargeFailure> {
+    large(&files, move |r| r.export_text(id, &path), other).await
+}
+
+/// Writes the edits as a patch (an `ed` script against the file as it was opened, with a `.base.txt` note) to `path`.
 #[tauri::command]
 async fn lf_export_patch(
     files: State<'_, LargeFiles>,
@@ -1417,6 +1427,7 @@ pub fn run() {
             lf_save_progress,
             lf_check,
             lf_export_patch,
+            lf_export_text,
             hash_text,
             hash_file,
             replace_in_folder,

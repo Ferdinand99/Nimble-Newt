@@ -1571,6 +1571,18 @@ impl LargeFile {
         })
     }
 
+    /// Opens the file at the path again and starts the index over (the file was changed in place); the indexer has to run.
+    pub(crate) fn reopen(&self) -> Result<()> {
+        let _g = lock(&self.index_lock);
+        let file = File::open(self.path())?;
+        let size = file.metadata()?.len();
+        let mut head = [0u8; 3];
+        let got = read_full_at(&file, &mut head, 0)?;
+        let bom = bom_len_for(self.encoding, &head[..got]);
+        *lock(&self.state) = State::fresh(Arc::new(file), size, bom, &head[..got]);
+        Ok(())
+    }
+
     /// How line `line` (0-based) ends; `None` when the line is not indexed.
     pub(crate) fn line_term(&self, line: u64) -> Result<Option<Term>> {
         let Locate::Found(off) = self.locate(line, false, None, None)? else {

@@ -294,6 +294,14 @@ impl Registry {
         self.get(id)?.doc.check_disk().map_err(plain)
     }
 
+    /// Writes the edits as text to `path` (see [`LargeDoc::export_text`]); the number of changes in it.
+    pub fn export_text(&self, id: u64, path: &str) -> Edit<u64> {
+        self.get_edit(id)?
+            .doc
+            .export_text(Path::new(path))
+            .map_err(failure)
+    }
+
     /// Writes the edits as a patch to `path` (see [`LargeDoc::export_patch`]); the number of changes in it.
     pub fn export_patch(&self, id: u64, path: &str) -> Edit<u64> {
         self.get_edit(id)?

@@ -1390,7 +1390,7 @@ export class Workspace {
    * backend writes a new file and swaps it in (see nimble_core::largeedit). A file that changed on disk is not overwritten
    * without asking; the user can overwrite it, save under another name, or cancel (the edits stay).
    */
-  private async saveLarge(doc: Doc, to: string | null, force = false): Promise<boolean> {
+  private async saveLarge(doc: Doc, to: string | null, force = false, retried = false): Promise<boolean> {
     const l = doc.large!;
     if (!to && !l.edit.dirty) return true;
     try {
@@ -1429,6 +1429,12 @@ export class Workspace {
         if (choice === "saveAs") return this.saveAs(doc);
         return false;
       }
+      if (isLargeFailure(e, "stale") && !retried) {
+        // The file was read again since the viewer last asked (follow mode, or a file without edits that another program
+        // rewrote): with the current state the save is tried once more.
+        await l.viewer?.reload();
+        return this.saveLarge(doc, to, force, true);
+      }
       if (isLargeFailure(e, "detached")) {
         // The file was changed in place: the edits no longer fit it. They can still be written out as a patch.
         const choice = await openSheet<"export" | "cancel">({
@@ -1462,14 +1468,30 @@ export class Workspace {
     }
   }
 
-  /** Writes the edits of a large file as a patch (an `ed` script against the version that was opened). */
+  /**
+   * Writes the edits of a large file out: as a patch (an `ed` script against the version that was opened, with a
+   * `.base.txt` note naming that version) or as text to apply by hand on any system.
+   */
   async exportLargeEdits(doc: Doc): Promise<void> {
     const l = doc.large;
     if (!l) return;
-    const path = await saveDialog({ title: t("large.exportPatch"), defaultPath: `${doc.path ?? doc.title}.ed` });
+    const how = await openSheet<"patch" | "text" | "cancel">({
+      title: t("large.exportPatch"),
+      body: h("p", {}, t("large.exportHow")),
+      dismissValue: "cancel",
+      choices: [
+        { value: "cancel", label: t("common.cancel") },
+        { value: "text", label: t("large.exportAsText") },
+        { value: "patch", label: t("large.exportAsPatch"), kind: "primary" },
+      ],
+    });
+    if (how === "cancel") return;
+    const base = doc.path ?? doc.title;
+    const path = await saveDialog({ title: t("large.exportPatch"), defaultPath: how === "patch" ? `${base}.ed` : `${base}.edits.txt` });
     if (!path) return;
     try {
-      await api.lfExportPatch(l.opened.id, path);
+      if (how === "patch") await api.lfExportPatch(l.opened.id, path);
+      else await api.lfExportText(l.opened.id, path);
       toast(t("large.exported", { name: basename(path) }), "info", 8000);
     } catch (e) {
       toast(errorMessage(e), "error");

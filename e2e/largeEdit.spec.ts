@@ -60,7 +60,7 @@ async function linesOnDisk(path: string, wanted: number[]): Promise<{ count: num
 }
 
 /** Runs in the page before the app: a stand-in for Tauri's IPC. Large-file calls go to the bridge through `nnBridge`. */
-function tauriStub({ path, exportTo }: { path: string; exportTo: string }): void {
+function tauriStub({ path, exportDir }: { path: string; exportDir: string }): void {
   type Call = { cmd: string; args: Record<string, unknown> };
   const w = window as unknown as Record<string, unknown> & { __nn: { calls: Call[] }; nnBridge: (cmd: string, args: unknown) => Promise<{ ok?: unknown; err?: unknown }> };
   const calls: Call[] = [];
@@ -74,8 +74,8 @@ function tauriStub({ path, exportTo }: { path: string; exportTo: string }): void
     file_mtimes: (a) => (a.paths as string[]).map(() => 1),
     ext_list: () => ({ extensions: [], problems: [] }),
     app_ready: () => false,
-    // The save dialog (Export Edits as Patch) picks this path.
-    "plugin:dialog|save": () => exportTo,
+    // The save dialog (Export Edits) picks the name it suggests, in the test's folder.
+    "plugin:dialog|save": (a) => `${exportDir}/${String((a.options as { defaultPath?: string } | undefined)?.defaultPath ?? "out").split(/[\\/]/).pop()}`,
     "plugin:event|listen": () => next++,
   };
   w.__TAURI_INTERNALS__ = {
@@ -158,7 +158,7 @@ const test = base.extend<{ big: { dir: string; path: string; lines: number } }, 
     const { path, lines } = await generate(dir);
     const bridge = new Bridge();
     await page.exposeFunction("nnBridge", (cmd: string, args: unknown) => bridge.call(cmd, args));
-    await page.addInitScript(tauriStub, { path, exportTo: join(dir, "edits.ed") });
+    await page.addInitScript(tauriStub, { path, exportDir: dir });
     await page.goto(built.url);
     await expect(page.locator(".lv-row").first()).toBeVisible({ timeout: 30_000 });
     // Editing starts once the whole file is indexed.
@@ -306,11 +306,18 @@ test("a file rewritten in place by another program: the edits cannot be saved in
   await page.keyboard.press(`${m}+s`);
   await page.getByRole("button", { name: "Overwrite" }).click();
   await expect(page.locator("dialog[open]")).toContainText("changed the file in place");
-  await page.locator("dialog[open]").getByRole("button", { name: "Export Edits as Patch…" }).click();
-  await expect(page.locator(".toast")).toContainText("edits.ed");
+  await page.locator("dialog[open]").getByRole("button", { name: "Export Edits…" }).click();
+  await page.locator("dialog[open]").getByRole("button", { name: "As a Patch (ed Script)" }).click();
+  await expect(page.locator(".toast")).toContainText("big.log.ed");
   // Nothing was written into the file, the view says why, and the patch turns the opened version into the edited one.
   expect(readFileSync(big.path).toString("latin1")).toBe(rewritten);
   await expect(page.locator(".lv-banner")).toContainText("changed in place");
-  expect(readFileSync(join(big.dir, "edits.ed"), "utf8")).toBe("2c\nkept as a patch\n.\n");
+  expect(readFileSync(join(big.dir, "big.log.ed"), "utf8")).toBe("2c\nkept as a patch\n.\n");
+  expect(readFileSync(join(big.dir, "big.log.ed.base.txt"), "utf8")).toContain(`${big.lines} lines`);
+  // The same edits as text, from the button in the banner.
+  await page.locator(".lv-export").click();
+  await page.locator("dialog[open]").getByRole("button", { name: "As Text" }).click();
+  await expect(page.locator(".toast").last()).toContainText("big.log.edits.txt");
+  expect(readFileSync(join(big.dir, "big.log.edits.txt"), "utf8")).toContain("Change 1: replace line 2 with 1 line:\n> kept as a patch\n");
   await expect(page.locator(".tab.dirty")).toHaveCount(1);
 });
