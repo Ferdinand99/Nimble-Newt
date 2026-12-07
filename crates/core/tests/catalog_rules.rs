@@ -3,6 +3,7 @@
 //! catalogue repository holds the same file and runs its validator over it, so a rule that is changed on one side only fails
 //! on that side. Keep the two copies equal (copy the file).
 
+use nimble_core::catalog::is_license_text;
 use nimble_core::extensions::validate_manifest;
 
 #[test]
@@ -29,4 +30,20 @@ fn every_case_gets_the_answer_of_the_program() {
         wrong.join("\n")
     );
     assert!(v["cases"].as_array().unwrap().len() > 150);
+}
+
+/// The form of a licence text is checked by this program on every index entry, and by the catalogue's validator before an
+/// entry is published (on top of the SPDX list). The same cases, with the answer of this program.
+#[test]
+fn every_license_form_gets_the_answer_of_the_program() {
+    let v: serde_json::Value =
+        serde_json::from_str(include_str!("data/catalogue-rules.json")).unwrap();
+    let forms = v["licenseForms"].as_array().unwrap();
+    let wrong: Vec<String> = forms
+        .iter()
+        .filter(|c| is_license_text(c["value"].as_str().unwrap()) != c["ok"].as_bool().unwrap())
+        .map(|c| format!("{}: expected ok={}", c["name"], c["ok"]))
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    assert!(forms.len() > 15);
 }

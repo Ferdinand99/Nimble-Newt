@@ -77,6 +77,11 @@ function tauriStub({ path, exportDir }: { path: string; exportDir: string }): vo
     // The save dialog (Export Edits) picks the name it suggests, in the test's folder.
     "plugin:dialog|save": (a) => `${exportDir}/${String((a.options as { defaultPath?: string } | undefined)?.defaultPath ?? "out").split(/[\\/]/).pop()}`,
     "plugin:event|listen": () => next++,
+    // An update is on offer; installing it and restarting only record the call.
+    "plugin:app|version": () => "0.5.0",
+    check_update: () => ({ version: "9.9.9", notes: "" }),
+    install_update: () => null,
+    restart_app: () => null,
   };
   w.__TAURI_INTERNALS__ = {
     metadata: { currentWindow: { label: "main" }, currentWebview: { windowLabel: "main", label: "main" } },
@@ -320,4 +325,45 @@ test("a file rewritten in place by another program: the edits cannot be saved in
   await expect(page.locator(".toast").last()).toContainText("big.log.edits.txt");
   expect(readFileSync(join(big.dir, "big.log.edits.txt"), "utf8")).toContain("Change 1: replace line 2 with 1 line:\n> kept as a patch\n");
   await expect(page.locator(".tab.dirty")).toHaveCount(1);
+});
+
+test("installing an update asks about unsaved edits of a large file first", async ({ page, big }) => {
+  const m = await mod(page);
+  const count = (cmd: string) => page.evaluate((c) => (window as unknown as { __nn: { calls: { cmd: string }[] } }).__nn.calls.filter((x) => x.cmd === c).length, cmd);
+  await row(page, 1).dblclick();
+  await page.locator(".lv-input").fill("unsaved edit");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".tab.dirty")).toHaveCount(1);
+
+  const offerUpdate = async () => {
+    await page.keyboard.press(`${m}+Shift+P`);
+    await page.locator(".palette-input").fill("Check for Updates");
+    await expect(page.locator(".palette-item").first()).toBeVisible();
+    await page.keyboard.press("Enter");
+    await page.getByRole("button", { name: "Download and Install" }).click();
+  };
+
+  // Cancel: the question is the one of the window close, and nothing is installed.
+  await offerUpdate();
+  const ask = page.locator("dialog[open]");
+  await expect(ask).toContainText("Quit and lose the edits in large files?");
+  await ask.getByRole("button", { name: "Cancel" }).click();
+  await expect(ask).toHaveCount(0);
+  expect(await count("install_update")).toBe(0);
+  await expect(page.locator(".tab.dirty")).toHaveCount(1);
+
+  // Save All: the edit reaches the file before the update is installed.
+  await offerUpdate();
+  await expect(ask).toContainText("Quit and lose the edits in large files?");
+  await ask.getByRole("button", { name: "Save All" }).click();
+  await expect(page.getByRole("button", { name: "Restart to Update" })).toBeVisible({ timeout: 120_000 });
+  expect(await count("install_update")).toBe(1);
+  await expect(page.locator(".tab.dirty")).toHaveCount(0);
+  const disk = await linesOnDisk(big.path, [1]);
+  expect(disk.at.get(1)).toBe("unsaved edit");
+
+  // Nothing is unsaved any more, so the restart goes ahead.
+  await page.getByRole("button", { name: "Restart to Update" }).click();
+  await expect.poll(() => count("restart_app")).toBe(1);
 });

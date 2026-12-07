@@ -598,6 +598,7 @@
  "ext.installed": "Installerte «{name}».",
  "ext.invalid": "Utvidelsen kan ikke installeres: {error}",
  "ext.builtinId": "Den id-en tilhører en innebygd utvidelse.",
+ "ext.nameTaken": "Navnet «{name}» brukes allerede av den installerte utvidelsen med id-en {id}. En utvidelse kan ikke ta navnet til en annen.",
  "ext.stopped": "«{name}» ble stoppet fordi den oppførte seg dårlig. Slå den på igjen under Utvidelser.",
  "ext.panelClosed": "Panelet til «{name}» ble lukket fordi det sluttet å svare. Du kan åpne det igjen.",
  "ext.noHandler": "Utvidelsen registrerte ikke «{command}».",

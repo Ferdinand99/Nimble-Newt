@@ -395,6 +395,16 @@ export async function installFromCatalogue(id: string, version: string): Promise
   }
 }
 
+/** A name as it is compared: without the zero width joiner and non-joiner, which draw nothing and make two names differ. */
+const comparableName = (name: string): string => name.replace(/[\u200C\u200D]/g, "");
+
+/** The installed extension, with another id, that has this name (up to those invisible characters). */
+function nameTakenBy(manifest: ExtManifest): Rec | undefined {
+  const wanted = comparableName(manifest.name);
+  for (const r of records.values()) if (r.id !== manifest.id && comparableName(r.name) === wanted) return r;
+  return undefined;
+}
+
 /** Asks for consent for a package that was reviewed (`inspected`) and installs exactly that package. */
 async function reviewAndInstall(path: string, inspected: InspectedExtension): Promise<boolean> {
   const manifest: ExtManifest = inspected.manifest;
@@ -403,13 +413,18 @@ async function reviewAndInstall(path: string, inspected: InspectedExtension): Pr
     toast(t("ext.builtinId"), "error");
     return false;
   }
+  const taken = nameTakenBy(manifest);
+  if (taken) {
+    toast(t("ext.nameTaken", { name: manifest.name, id: taken.id }), "error", 9000);
+    return false;
+  }
   const perms = manifest.permissions as Permission[];
   const yes = await openSheet<boolean>({
     title: t("ext.installTitle", { name: manifest.name }),
     alert: true,
     body: [
       h("p", {}, manifest.description || t("ext.noDescription")),
-      h("p", { class: "muted" }, `${manifest.author ? manifest.author + " · " : ""}${t("ext.version", { version: manifest.version })}`),
+      h("p", { class: "muted" }, `${manifest.id} · ${manifest.author ? manifest.author + " · " : ""}${t("ext.version", { version: manifest.version })}`),
       h("div", { class: "group-title" }, t("ext.wants")),
       perms.length
         ? h("ul", { class: "inset-list" }, ...perms.map((p) => h("li", { class: "list-row" }, h("span", {}, permissionText(p)))))

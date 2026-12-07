@@ -236,8 +236,9 @@ test.describe("an interface language without a dictionary", () => {
 
   test("nothing is checked until a dictionary is picked in the status bar", async ({ page, app }) => {
     void app;
-    await expect(status(page)).toHaveText("Spelling off");
-    await expect(status(page)).toHaveAttribute("title", /no dictionary for the interface language/);
+    // The page is in German here (the interface language has no dictionary), so the status bar speaks German.
+    await expect(status(page)).toHaveText("Rechtschreibung aus");
+    await expect(status(page)).toHaveAttribute("title", /gibt es kein Wörterbuch/);
     await page.waitForTimeout(700);
     await expect(underlined(page)).toHaveCount(0);
     expect(await calls(page, "spell_check")).toEqual([]);
