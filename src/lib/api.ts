@@ -147,6 +147,44 @@ export interface InstalledExtension {
   dir: string;
   builtin: boolean;
 }
+/** Why this version of the app cannot install a catalogue entry. */
+export type CatalogUnsupported = { kind: "newerApp"; detail: string } | { kind: "permission"; detail: string };
+/** An entry of the signed catalogue index (see `crates/core/src/catalog.rs`). */
+export interface CatalogEntry {
+  id: string;
+  name: string;
+  description: string;
+  author: string;
+  /** SPDX licence expression of the extension, as the catalogue states it. */
+  license: string;
+  version: string;
+  minAppVersion?: string | null;
+  permissions: string[];
+  /** The address of the package; shown nowhere and never sent back: the backend looks the entry up by id and version. */
+  url: string;
+  sha256: string;
+  size: number;
+  unsupported: CatalogUnsupported | null;
+  /** A word of the name or author mixes the Latin, Cyrillic or Greek alphabet (how a name is made to look like another). */
+  mixedScript: boolean;
+}
+export interface CatalogListing {
+  indexVersion: number;
+  generated: string;
+  extensions: CatalogEntry[];
+  /** Entries of the signed index that were left out because they break a rule. */
+  skipped: { id: string; version: string; reason: string }[];
+}
+/** Why the catalogue could not be used: a `kind` to write a sentence for, and the backend's own details. */
+export interface CatalogFailure {
+  kind: string;
+  message: string;
+}
+/** A package from the catalogue that is downloaded, checked against the index and reviewed, waiting for the user's yes. */
+export interface PreparedPackage {
+  path: string;
+  inspected: InspectedExtension;
+}
 
 /** A dictionary that ships with the program (see `crates/core/src/spell.rs`). */
 export interface SpellLanguage {
@@ -391,6 +429,12 @@ export const api = {
   extList: () => invoke<{ extensions: InstalledExtension[]; problems: string[] }>("ext_list"),
   extInspect: (path: string) => invoke<InspectedExtension>("ext_inspect", { path }),
   extInstall: (path: string, allowSame: boolean, expected: InspectedExtension) => invoke<ExtManifest>("ext_install", { path, allowSame, expected }),
+  /** The only request to the catalogue the page can make: fetch, verify and list the signed index. */
+  catalogOpen: () => invoke<CatalogListing>("catalog_open"),
+  catalogPrepare: (id: string, version: string) => invoke<PreparedPackage>("catalog_prepare", { id, version }),
+  catalogDiscard: (path: string) => invoke<void>("catalog_discard", { path }),
+  /** CI only: true when the build was pointed at a catalogue on this computer, so the self-test runs the catalogue too. */
+  catalogSelftestEnabled: () => invoke<boolean>("catalog_selftest_enabled"),
   extRemove: (id: string) => invoke<void>("ext_remove", { id }),
   extSetEnabled: (id: string, enabled: boolean) => invoke<void>("ext_set_enabled", { id, enabled }),
   extLoad: (id: string) => invoke<LoadedExtension>("ext_load", { id }),

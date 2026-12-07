@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace ed patch
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace ed patch minisign
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
@@ -54,6 +54,8 @@ jobs:
         env:
           NN_TRACE_REQUIRED: "1"
           NN_REQUIRE_ED: "1"
+          # The catalogue tests check that a signature made by the real minisign program is accepted.
+          NN_REQUIRE_MINISIGN: "1"
       # Saving an edited large file onto a drive that fills up half-way: the original stays, no temporary file is left, the
       # edits are kept (crates/core/tests/large_edit_review.rs). A small file system of its own makes the drive full.
       - name: A full drive while a large file is saved
@@ -210,7 +212,7 @@ jobs:
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
         run: |
-          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started largefile:: largeedit::
+          cargo test -p nimble-core -- mdassets catalog:: extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started largefile:: largeedit::
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
@@ -257,7 +259,7 @@ jobs:
             if [ -f "$c" ]; then BIN="$c"; break; fi
           done
           [ -n "$BIN" ] || { echo "binary not found"; exit 1; }
-          for name in NIMBLE_EXT_SELFTEST NIMBLE_STARTUP_REPORT; do
+          for name in NIMBLE_EXT_SELFTEST NIMBLE_STARTUP_REPORT NIMBLE_CATALOG_SELFTEST; do
             if grep -aq "$name" "$BIN"; then
               echo "$name is in the release binary: $BIN"
               exit 1
@@ -291,6 +293,10 @@ jobs:
 
       # Proves that extensions run in the release build (the app CSP once blocked their inline scripts): the
       # app runs the built-in Word Count in its sandbox and writes "ok: ..." or "failed: ..." to the file.
+      # It also runs the catalogue: a signed index and two packages are served from this computer by scripts/catalog-selftest-server.mjs
+      # (a throw-away key, made by the script), the app is told where it is through a test hook, and the real backend opens the index,
+      # installs one entry and must refuse the entry whose package is not the one the index describes. The requests the server saw
+      # are checked afterwards: four plain GETs with nothing but the three plain headers.
       - name: Extension self-test (release build with test hooks)
         shell: bash
         run: |
@@ -311,6 +317,16 @@ jobs:
           else
             export NIMBLE_EXT_SELFTEST="$OUTFILE"
           fi
+          mkdir -p "$P/cat"
+          node scripts/catalog-selftest-server.mjs "$P/cat" >"$P/cat-server.log" 2>&1 &
+          SRV=$!
+          for _ in $(seq 1 50); do [ -s "$P/cat/trust.json" ] && break; sleep 0.2; done
+          [ -s "$P/cat/trust.json" ] || { echo "the catalogue test server did not start"; cat "$P/cat-server.log"; exit 1; }
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export NIMBLE_CATALOG_SELFTEST="$(cygpath -w "$P/cat/trust.json")"
+          else
+            export NIMBLE_CATALOG_SELFTEST="$P/cat/trust.json"
+          fi
           if [ "$RUNNER_OS" = "Linux" ]; then
             xvfb-run -a "$BIN" >/dev/null 2>"$P/stderr.log" &
           else
@@ -324,9 +340,19 @@ jobs:
           done
           sleep 0.3
           kill "$PID" 2>/dev/null || true
+          kill "$SRV" 2>/dev/null || true
           pkill -f nimble-newt 2>/dev/null || true
           [ "$RUNNER_OS" = "Windows" ] && taskkill //F //IM nimble-newt.exe >/dev/null 2>&1 || true
-          if [ -s "$OUTFILE" ] && grep -q '^ok:' "$OUTFILE"; then
+          if [ -s "$OUTFILE" ] && grep -q '^ok:' "$OUTFILE" && grep -q 'catalogue: listed 2, installed 1, refused 1' "$OUTFILE"; then
+            printf '%s\n' \
+              'GET /cat/index.json [accept,host,user-agent]' \
+              'GET /cat/index.json.minisig [accept,host,user-agent]' \
+              'GET /cat/extensions/com.example.catalog-selftest/1.0.0/com.example.catalog-selftest-1.0.0.nnext [accept,host,user-agent]' \
+              'GET /cat/extensions/com.example.catalog-tampered/1.0.0/com.example.catalog-tampered-1.0.0.nnext [accept,host,user-agent]' > "$P/expected.txt"
+            tr -d '\r' < "$P/cat/requests.log" > "$P/requests.txt"
+            echo "Requests the catalogue server saw:"
+            cat "$P/requests.txt"
+            diff "$P/expected.txt" "$P/requests.txt" || { echo "the catalogue requests are not the expected ones"; exit 1; }
             echo "Extension self-test passed: $(cat "$OUTFILE")"
             echo "Extension self-test: $(cat "$OUTFILE")" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           else

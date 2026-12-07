@@ -2,6 +2,7 @@ import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { openSheet } from "./dialog";
+import { openCatalogueSheet } from "./catalogue";
 import { toast } from "./toast";
 
 /** The Extensions sheet: installed and built-in extensions, with enable/disable, remove and install. */
@@ -46,7 +47,8 @@ export async function openExtensionsSheet(): Promise<void> {
     h("p", {}, t("ext.intro")),
     h("div", { class: "find-row", style: "margin-bottom:12px" },
       h("button", { class: "btn btn-sm", type: "button", onclick: () => void install(false) }, t("ext.installFile")),
-      h("button", { class: "btn btn-sm", type: "button", onclick: () => void install(true) }, t("ext.installFolder"))),
+      h("button", { class: "btn btn-sm", type: "button", onclick: () => void install(true) }, t("ext.installFolder")),
+      h("button", { class: "btn btn-sm", type: "button", onclick: () => void openCatalogueSheet().then(render) }, t("ext.catalogue"))),
     list,
     h("p", { class: "muted", style: "margin-top:12px;font-size:0.75rem" }, t("ext.sandboxNote")),
   ];

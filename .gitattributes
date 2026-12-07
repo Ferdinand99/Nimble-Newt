@@ -8,3 +8,6 @@ about.toml text eol=lf
 *.gz binary
 crates/core/dictionaries/**/*.aff text eol=lf
 crates/core/dictionaries/**/*.txt text eol=lf
+
+# Packages that are test fixtures (made by the catalogue repository's tools).
+crates/core/tests/data/*.nnext binary

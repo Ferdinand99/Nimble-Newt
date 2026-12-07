@@ -2,7 +2,7 @@ import { EditorSelection } from "@codemirror/state";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { closeSidebarPanel, openSidebarPanel } from "../app/panels";
 import { workspace } from "../app/workspace";
-import { api, errorMessage, type InspectedExtension, type InstalledExtension, type ExtManifest } from "../lib/api";
+import { api, errorMessage, type InspectedExtension, type InstalledExtension, type ExtManifest, type PreparedPackage } from "../lib/api";
 import { h } from "../lib/dom";
 import { t, resolveLocale, LOCALES } from "../lib/i18n";
 import { effectiveMdView } from "../lib/mdView";
@@ -11,6 +11,7 @@ import { openSheet, promptText } from "../ui/dialog";
 import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
 import { BUILTIN } from "./builtin";
+import { asFailure, failureKey } from "./catalogue";
 import { ActionGate, PanelFrame, type PanelEnv } from "./panel";
 import { PANEL_BOOTSTRAP, PANEL_CSP, panelDocument } from "./panelDoc";
 import { LIMITS, PANEL_COMMAND, RateLimiter, type Permission } from "./protocol";
@@ -371,6 +372,31 @@ export async function installFrom(path: string): Promise<boolean> {
     toast(t("ext.invalid", { error: errorMessage(e) }), "error", 9000);
     return false;
   }
+  return reviewAndInstall(path, inspected);
+}
+
+/**
+ * Downloads one entry of the open catalogue (the backend checks it against the signed index and reviews it like a file) and
+ * shows the same review screen. The package is deleted afterwards, whatever the user answers.
+ */
+export async function installFromCatalogue(id: string, version: string): Promise<boolean> {
+  let prepared: PreparedPackage;
+  try {
+    prepared = await api.catalogPrepare(id, version);
+  } catch (e) {
+    const f = asFailure(e);
+    toast(t(failureKey(f.kind), { detail: f.message }), "error", 9000);
+    return false;
+  }
+  try {
+    return await reviewAndInstall(prepared.path, prepared.inspected);
+  } finally {
+    void api.catalogDiscard(prepared.path).catch(() => {});
+  }
+}
+
+/** Asks for consent for a package that was reviewed (`inspected`) and installs exactly that package. */
+async function reviewAndInstall(path: string, inspected: InspectedExtension): Promise<boolean> {
   const manifest: ExtManifest = inspected.manifest;
   const existing = records.get(manifest.id);
   if (existing?.builtin) {
@@ -501,6 +527,37 @@ ${NAVIGATING_HOSTILE_HTML}<p id="alive">alive</p>`);
   }
 }
 
+/**
+ * Part of the CI self-test, only when the build was pointed at a catalogue on this computer (a mock server with a throw-away
+ * key): the real backend opens the signed index, downloads and reviews an entry, installs it, and refuses an entry whose package
+ * is not the one the index describes. Throws when anything differs; the answer is a line for the log.
+ */
+async function catalogSelfTest(): Promise<string> {
+  const listing = await api.catalogOpen();
+  const good = listing.extensions.find((e) => e.id === "com.example.catalog-selftest");
+  const tampered = listing.extensions.find((e) => e.id === "com.example.catalog-tampered");
+  if (!good || !tampered || listing.extensions.length !== 2) throw new Error(`catalogue: unexpected listing ${JSON.stringify(listing.extensions.map((e) => e.id))}`);
+  const prepared = await api.catalogPrepare(good.id, good.version);
+  if (prepared.inspected.manifest.id !== good.id) throw new Error("catalogue: the reviewed package is another extension");
+  await api.extInstall(prepared.path, false, prepared.inspected);
+  await api.catalogDiscard(prepared.path);
+  const loaded = await api.extLoad(good.id);
+  if (!loaded.script.includes("catalogSelfTest")) throw new Error("catalogue: the installed script is not the package's");
+  let refused = "";
+  let why = "";
+  try {
+    await api.catalogPrepare(tampered.id, tampered.version);
+  } catch (e) {
+    const f = asFailure(e);
+    refused = f.kind;
+    why = f.message;
+  }
+  // The served package has the signed size, so only the hash can tell it from the signed one.
+  if (refused !== "package" || !why.includes("SHA-256")) throw new Error(`catalogue: a package that is not the signed one gave "${refused || "no error"}": ${why}`);
+  await api.extRemove(good.id);
+  return "catalogue: listed 2, installed 1, refused 1";
+}
+
 /** Used by CI, only in a build with the backend's `test-hooks` feature: runs the built-in Word Count through the real sandbox, then its panel, and reports the result. */
 export async function selfTest(): Promise<void> {
   let ok = false;
@@ -522,6 +579,10 @@ export async function selfTest(): Promise<void> {
       const panel = await panelSelfTest();
       ok = panel.ok;
       message = panel.ok ? `${message} | ${panel.message}` : `panel: ${panel.message}`;
+    }
+    if (ok && (await api.catalogSelftestEnabled())) {
+      const cat = await catalogSelfTest();
+      message = `${message} | ${cat}`;
     }
   } catch (e) {
     ok = false;
