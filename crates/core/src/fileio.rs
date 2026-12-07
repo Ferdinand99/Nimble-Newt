@@ -273,6 +273,15 @@ fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<()> {
 /// Creates a new, empty temporary file next to the target under an unpredictable name.
 /// `create_new` fails if anything exists at the name, links included, and never follows one.
 fn create_temp(dir: &Path, name: &str, private: bool) -> Option<(std::fs::File, PathBuf)> {
+    create_temp_in(dir, name, private).ok()
+}
+
+/// Like `create_temp`, with the reason when no temporary file could be made.
+pub(crate) fn create_temp_in(
+    dir: &Path,
+    name: &str,
+    private: bool,
+) -> std::io::Result<(std::fs::File, PathBuf)> {
     // Keep the whole file name well below the usual 255 byte limit.
     let stem: String = name.chars().take(64).collect();
     for _ in 0..16 {
@@ -281,12 +290,15 @@ fn create_temp(dir: &Path, name: &str, private: bool) -> Option<(std::fs::File, 
         options.write(true).create_new(true);
         restrict_options(&mut options, private);
         match options.open(&tmp) {
-            Ok(f) => return Some((f, tmp)),
+            Ok(f) => return Ok((f, tmp)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
+            Err(e) => return Err(e),
         }
     }
-    None
+    Err(std::io::Error::new(
+        std::io::ErrorKind::AlreadyExists,
+        "no free name for a temporary file",
+    ))
 }
 
 /// 64 random bits: `RandomState` is seeded by the operating system for every instance.

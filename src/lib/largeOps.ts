@@ -1,5 +1,5 @@
-/** The long operations the backend runs on a large file; each has its own cancellation flag by id. */
-export type LargeOpKind = "search" | "count";
+/** The long operations the backend runs on a large file (searching, counting, replacing all, saving); each has its own cancellation flag by id. */
+export type LargeOpKind = "search" | "count" | "replace" | "save";
 
 /**
  * Hands out operation ids and remembers the newest operation of each kind, so starting a search
@@ -7,7 +7,7 @@ export type LargeOpKind = "search" | "count";
  */
 export class LargeOps {
   private seq = 0;
-  private current: Record<LargeOpKind, number | null> = { search: null, count: null };
+  private current: Record<LargeOpKind, number | null> = { search: null, count: null, replace: null, save: null };
 
   /** Starts an operation: its id, and the id of the older one of the same kind to cancel (if any). */
   start(kind: LargeOpKind): { op: number; stale: number | null } {

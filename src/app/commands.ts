@@ -150,8 +150,8 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
   "file.closeOthers": () => void (active() && workspace.closeOthers(active()!.id)),
   "file.reopenClosed": () => workspace.reopenClosed(),
   // With two views of one tab the text and its history are in the first editor, whichever view has the focus.
-  "edit.undo": history(undo),
-  "edit.redo": history(redo),
+  "edit.undo": () => (workspace.largeViewer() ? workspace.largeViewer()!.undo(false) : history(undo)()),
+  "edit.redo": () => (workspace.largeViewer() ? workspace.largeViewer()!.undo(true) : history(redo)()),
   "edit.selectAll": cm(selectAll),
   "edit.find": () => {
     const lv = workspace.largeViewer();
@@ -159,13 +159,18 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
     requestReplaceRow(false);
     openSearchPanel(view());
   },
-  "edit.replace": () => { requestReplaceRow(true); openSearchPanel(view()); },
+  "edit.replace": () => {
+    const lv = workspace.largeViewer();
+    if (lv) return lv.showFind(true);
+    requestReplaceRow(true);
+    openSearchPanel(view());
+  },
   "edit.findNext": () => (workspace.largeViewer() ? workspace.largeViewer()!.find("forward") : cm(findNext)()),
   "edit.findPrev": () => (workspace.largeViewer() ? workspace.largeViewer()!.find("backward") : cm(findPrevious)()),
   "edit.findInFiles": () => import("../ui/fif").then((m) => m.openFindInFiles()),
   "edit.gotoLine": gotoLine,
   "edit.duplicateLine": cm(copyLineDown),
-  "edit.deleteLine": cm(deleteLine),
+  "edit.deleteLine": () => (workspace.largeViewer() ? workspace.largeViewer()!.deleteLine() : cm(deleteLine)()),
   "edit.moveLineUp": cm(moveLineUp),
   "edit.moveLineDown": cm(moveLineDown),
   "edit.toggleComment": cm(toggleComment),
@@ -267,7 +272,7 @@ const handlers: Record<string, () => void | boolean | Promise<void | boolean>> =
 };
 
 /** Commands that make sense for the read-only large-file viewer. */
-const LARGE_OK = /^(file\.|view\.|app\.|lang\.|compare\.files|doc\.follow|edit\.(find|findNext|findPrev|gotoLine)$|tools\.panel|tools\.hashFile|macro\.record)/;
+const LARGE_OK = /^(file\.|view\.|app\.|lang\.|compare\.files|doc\.follow|edit\.(find|findNext|findPrev|gotoLine|undo|redo|replace|deleteLine)$|tools\.panel|tools\.hashFile|macro\.record)/;
 
 let lastRun = { id: "", at: 0 };
 

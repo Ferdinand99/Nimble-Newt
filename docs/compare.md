@@ -11,7 +11,7 @@
 
 ### What it needs
 
-A tab whose text comes from a file. For a tab without a name there is no saved version, so the command is left out of the palette and greyed out in the native menu; if a shortcut or a click still gets through, a message says to save the file first. A file open in the large-file viewer is not compared this way (the viewer is read only and has no editor text), but **Compare Two Files on Disk** works for it.
+A tab whose text comes from a file. For a tab without a name there is no saved version, so the command is left out of the palette and greyed out in the native menu; if a shortcut or a click still gets through, a message says to save the file first. A file open in the large-file viewer is not compared this way (the viewer has no editor text), but **Compare Two Files on Disk** works for it.
 
 ### What the notices above the comparison say
 

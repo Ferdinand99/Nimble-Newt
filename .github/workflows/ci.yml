@@ -32,7 +32,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace
+            libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config strace ed patch
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           components: rustfmt, clippy
@@ -48,9 +48,20 @@ jobs:
       - run: cargo clippy -p nimble-newt --all-targets --features test-hooks -- -D warnings
       # NN_TRACE_REQUIRED: the test that traces which files the Git reader opens (git::traced) must not skip for want of
       # strace here.
+      # NN_REQUIRE_ED: the exported edits of a large file are applied with the real GNU patch -e and ed
+      # (crates/core/tests/large_edit_export.rs) and must not skip for want of them.
       - run: cargo test --workspace
         env:
           NN_TRACE_REQUIRED: "1"
+          NN_REQUIRE_ED: "1"
+      # Saving an edited large file onto a drive that fills up half-way: the original stays, no temporary file is left, the
+      # edits are kept (crates/core/tests/large_edit_review.rs). A small file system of its own makes the drive full.
+      - name: A full drive while a large file is saved
+        run: |
+          sudo mkdir -p /mnt/nn-small
+          sudo mount -t tmpfs -o size=72m tmpfs /mnt/nn-small
+          sudo chown "$(id -u):$(id -g)" /mnt/nn-small
+          NN_SMALL_FS_DIR=/mnt/nn-small cargo test -p nimble-core --test large_edit_review rev_disk_full_mid_write -- --nocapture
       # The Git reader (docs/git.md) may only have the parts of gix that were reviewed: none that start programs. A new
       # dependency could switch features on, so the set is checked against the list in scripts/check-gix-features.mjs, for the app and
       # for every target (the features of a package are worked out for the whole app).
@@ -118,7 +129,7 @@ jobs:
   sandbox:
     name: Sandbox (Playwright, Chromium and WebKit)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
@@ -126,6 +137,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # largeEdit.spec.ts edits a generated file through the real Rust code: the app's large-file commands over a pipe.
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          key: lf-bridge
+      - run: cargo build -p nimble-core --example lf_bridge
       - run: npx playwright install --with-deps chromium webkit
       - run: npm run test:sandbox
 
@@ -175,12 +192,13 @@ jobs:
       # junctions), the extension install and its integrity checks (case-insensitive names, links), the session
       # store and atomic file writes, the EditorConfig lookup (Windows paths against section patterns) and the Git lookup
       # (finding the repository, work trees and submodules, paths in the work tree, and that no program is started: on Windows
-      # with fake .exe and .cmd programs, see git_no_spawn_windows.rs). Only
+      # with fake .exe and .cmd programs, see git_no_spawn_windows.rs), and saving an edited large file (replacing the file
+      # the viewer has open, flushing the folder, a save killed half-way, see largeedit/sys.rs). Only
       # the core crate is built for it.
       - name: Core tests that depend on the file system (Windows, macOS)
         if: runner.os != 'Linux'
         run: |
-          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started
+          cargo test -p nimble-core -- mdassets extensions:: session:: fileio:: editorconfig:: encoding:: git:: git_guard:: nothing_is_started largefile:: largeedit::
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22

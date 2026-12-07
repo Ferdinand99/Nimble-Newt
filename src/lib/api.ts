@@ -234,11 +234,49 @@ export interface LargeOpened {
   id: number;
   info: LargeOpenInfo;
   status: IndexStatus;
+  edit: LargeEditState;
 }
 export interface LineText {
   text: string;
   truncated: boolean;
   offset: number;
+  /** Changed or put in, and not saved yet. */
+  edited: boolean;
+}
+/** What the large-file viewer may do (see nimble_core::largeedit). */
+export interface LargeEditState {
+  editable: boolean;
+  /** Why it cannot edit now: the index is not complete, a save runs, a UTF-16 file has an odd number of bytes, or the file was changed in place by another program (the edits can only be exported then). */
+  reason: "indexing" | "saving" | "oddLength" | "detached" | null;
+  /** The version of the file the state belongs to: sent back with every edit, so an edit of lines of a version that was read again since (follow mode) is refused. */
+  generation: number;
+  /** The generation of the last read that started the file over (rotated, truncated or rewritten): an edit of lines shown before it is never moved onto the new version. */
+  resetGeneration: number;
+  dirty: boolean;
+  lines: number | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  changes: number;
+  usedBytes: number;
+  limitBytes: number;
+  saving: boolean;
+}
+/** A line handed out for editing; `reason` says why it cannot be edited. */
+export interface LargeEditLine {
+  text: string;
+  editable: boolean;
+  reason: "long" | "cr" | "invalid" | null;
+}
+export interface LargeSaved {
+  info: LargeOpenInfo;
+  status: IndexStatus;
+  edit: LargeEditState;
+  mtimeMs: number;
+}
+/** A failed edit or save of a large file. */
+export interface LargeFailure {
+  kind: "conflict" | "space" | "limit" | "lossy" | "stale" | "detached" | "reopen" | "cancelled" | "other";
+  message: string;
 }
 export interface LinesChunk {
   first: number;
@@ -288,6 +326,24 @@ export const api = {
   /** Cancels the search or count `op`; without `op` every one running on the file. */
   lfCancel: (id: number, op: number | null = null) => invoke<void>("lf_cancel", { id, op }),
   lfRefresh: (id: number) => invoke<IndexStatus>("lf_refresh", { id }),
+  lfEditState: (id: number) => invoke<LargeEditState>("lf_edit_state", { id }),
+  lfLine: (id: number, line: number) => invoke<LargeEditLine>("lf_line", { id, line }),
+  /** Replaces lines `[first, first + count)` with `lines`: one undo step. */
+  lfEdit: (id: number, generation: number, first: number, count: number, lines: string[]) => invoke<LargeEditState>("lf_edit", { id, generation, first, count, lines }),
+  lfUndo: (id: number, generation: number, redo: boolean) => invoke<{ state: LargeEditState; line: number } | null>("lf_undo", { id, generation, redo }),
+  lfReplace: (id: number, generation: number, query: LargeQuery, line: number, column: number, replacement: string) =>
+    invoke<{ state: LargeEditState; line: number; column: number }>("lf_replace", { id, generation, query, line, column, replacement }),
+  lfReplaceAll: (id: number, generation: number, query: LargeQuery, replacement: string, op: number) =>
+    invoke<{ state: LargeEditState; lines: number; replacements: number; skipped: number }>("lf_replace_all", { id, generation, query, replacement, op }),
+  /** Saves the edits; with `path`, to another file (Save As). Without `force` a file that changed on disk (also one named by `path`) is not overwritten. `generation` may be left out by a caller that never showed the lines. */
+  lfSave: (id: number, generation: number | null, path: string | null, force: boolean, op: number) => invoke<LargeSaved>("lf_save", { id, generation, path, force, op }),
+  /** Writes the edits as a patch (an `ed` script against the file as it was opened) to `path`; the number of changes in it. */
+  /** An existing `PATH.base.txt` is replaced only with `replaceNote` (otherwise a "conflict" failure). */
+  lfExportPatch: (id: number, path: string, replaceNote = false) => invoke<number>("lf_export_patch", { id, path, replaceNote }),
+  /** Writes the edits as text (every changed region with its line range in the opened version and the new text) to `path`. */
+  lfExportText: (id: number, path: string) => invoke<number>("lf_export_text", { id, path }),
+  lfSaveProgress: (id: number) => invoke<[number, number]>("lf_save_progress", { id }),
+  lfCheck: (id: number) => invoke<{ changed: boolean; missing: boolean }>("lf_check", { id }),
   lfClose: (id: number) => invoke<void>("lf_close", { id }),
   hashText: (text: string, algorithms: HashAlgorithm[]) => invoke<Digest[]>("hash_text", { text, algorithms }),
   hashFile: (path: string, algorithms: HashAlgorithm[]) => invoke<Digest[]>("hash_file", { path, algorithms }),

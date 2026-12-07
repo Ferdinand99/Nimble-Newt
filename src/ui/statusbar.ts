@@ -135,7 +135,7 @@ export function initStatusbar(): StatusHandles {
     if (d.large?.viewer) {
       const v = d.large.viewer;
       pos.textContent = t("large.pos", { line: v.topLine.toLocaleString(), total: v.totalLines.toLocaleString() });
-      sel.textContent = t("large.readOnlyShort");
+      sel.textContent = d.large.edit.editable ? "" : t("large.readOnlyShort");
       indent.textContent = "";
       lang.textContent = "";
       enc.textContent = d.encoding;
