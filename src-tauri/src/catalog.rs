@@ -13,7 +13,7 @@
 //! - nothing is used before it is verified: the index by its signature, a package by the size and SHA-256 in the index.
 
 use nimble_core::catalog::{
-    self, CatalogEntry, CatalogError, Trust, Unsupported, VerifiedIndex, INDEX_FILE,
+    self, CatalogEntry, CatalogError, SkippedEntry, Trust, Unsupported, VerifiedIndex, INDEX_FILE,
     MAX_INDEX_BYTES, MAX_SIGNATURE_BYTES, SIGNATURE_FILE,
 };
 use nimble_core::extensions::{ExtensionStore, Inspected};
@@ -229,6 +229,8 @@ pub struct ListedEntry {
     pub entry: CatalogEntry,
     /// Why this version of the app cannot install it, when it cannot.
     pub unsupported: Option<Unsupported>,
+    /// A word of the name or the author mixes the Latin, Cyrillic or Greek alphabet: the list marks it.
+    pub mixed_script: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -237,6 +239,8 @@ pub struct Listing {
     pub index_version: u64,
     pub generated: String,
     pub extensions: Vec<ListedEntry>,
+    /// Entries of the signed index that were left out because they break a rule (see `nimble_core::catalog::verify_index`).
+    pub skipped: Vec<SkippedEntry>,
 }
 
 /// A package that was downloaded, verified against the index and reviewed by the same code as a package from a file.
@@ -261,13 +265,16 @@ pub struct CatalogState {
 
 impl CatalogState {
     pub fn new(policy: Policy, data_dir: &Path) -> Self {
+        let downloads = data_dir.join("catalog-downloads");
+        // A package from an earlier session (the app was closed while its review was open) is not kept.
+        clear_dir(&downloads);
         Self {
             policy,
             client: OnceLock::new(),
             verified: Mutex::new(None),
             busy: tauri::async_runtime::Mutex::new(()),
             seen_file: data_dir.join("catalog-state.json"),
-            downloads: data_dir.join("catalog-downloads"),
+            downloads,
         }
     }
 
@@ -290,12 +297,15 @@ impl CatalogState {
         if !self.policy.trust.is_configured() {
             return Err(CatalogError::NotConfigured.into());
         }
-        let seen_file = self.seen_file.clone();
-        let last_seen = blocking(move || catalog::read_last_seen(&seen_file)).await?;
+        // The record of the highest index seen belongs to the key that signed it.
+        let key_id = catalog::key_id(&self.policy.trust.public_key)
+            .ok_or_else(|| Failure::from(CatalogError::NotConfigured))?;
+        let (seen_file, kid) = (self.seen_file.clone(), key_id.clone());
+        let last_seen = blocking(move || catalog::read_last_seen(&seen_file, &kid)).await?;
         let index = self.client()?.index(last_seen).await?;
         // Fail closed: if the record cannot be written, the protection against an older index would be gone.
         let (path, version) = (self.seen_file.clone(), index.index_version);
-        blocking(move || catalog::write_last_seen(&path, version))
+        blocking(move || catalog::write_last_seen(&path, &key_id, version))
             .await?
             .map_err(|e| {
                 Failure::new(
@@ -311,9 +321,12 @@ impl CatalogState {
                 .iter()
                 .map(|e| ListedEntry {
                     unsupported: e.unsupported(app_version),
+                    mixed_script: catalog::mixes_scripts(&e.name)
+                        || catalog::mixes_scripts(&e.author),
                     entry: e.clone(),
                 })
                 .collect(),
+            skipped: index.skipped.clone(),
         };
         *self.verified.lock().unwrap() = Some(index);
         Ok(listing)
@@ -670,7 +683,8 @@ mod tests {
         }
 
         fn seen(&self) -> u64 {
-            catalog::read_last_seen(&self.data.path().join("catalog-state.json"))
+            let id = catalog::key_id(&TestKey::from_seed(7).public_key()).unwrap();
+            catalog::read_last_seen(&self.data.path().join("catalog-state.json"), &id)
         }
 
         fn downloads(&self) -> usize {
@@ -1058,6 +1072,76 @@ mod tests {
             assert_eq!(kind(r), "malformed", "{url}");
         }
         assert!(f.mock.lines().is_empty());
+    }
+
+    #[test]
+    fn a_package_left_by_an_earlier_session_is_removed_when_the_app_starts() {
+        let f = Fixture::new();
+        f.open().unwrap();
+        let p = f.prepare().unwrap();
+        assert!(Path::new(&p.path).exists());
+        // The app is closed while the review is open: nothing called `discard`. A new run starts.
+        let again = Fixture::state_for(&f.base, &TestKey::from_seed(7), &f.mock, f.data.path());
+        assert!(!Path::new(&p.path).exists());
+        assert_eq!(
+            std::fs::read_dir(again.downloads_dir()).map_or(0, |d| d.count()),
+            0
+        );
+    }
+
+    #[test]
+    fn an_entry_that_breaks_a_rule_is_listed_as_skipped_and_the_rest_works() {
+        let f = Fixture::new();
+        let pkg = package("1.0.0", &["editor.read", "ui"]);
+        let good = f.entry("1.0.0", &pkg, &["editor.read", "ui"]);
+        let mut bad = f.entry("1.0.0", &pkg, &["editor.read", "ui"]);
+        bad["id"] = json!("com.example.bad");
+        bad["name"] = json!("Wor\u{202E}d");
+        let mut look_alike = f.entry("1.0.0", &pkg, &["editor.read", "ui"]);
+        look_alike["id"] = json!("com.example.lookalike");
+        look_alike["name"] = json!("W\u{43E}rd");
+        let idx = f.index_bytes(1000, vec![good, bad, look_alike]);
+        f.mock
+            .set(&format!("{PREFIX}index.json"), Reply::Ok(idx.clone()));
+        f.mock.set(
+            &format!("{PREFIX}index.json.minisig"),
+            Reply::Ok(f.key.sign(&idx, &comment(1000, DATE)).into_bytes()),
+        );
+        let l = f.open().unwrap();
+        assert_eq!(l.extensions.len(), 2);
+        assert_eq!(l.skipped.len(), 1);
+        assert_eq!(l.skipped[0].id, "com.example.bad");
+        let flagged: Vec<_> = l
+            .extensions
+            .iter()
+            .map(|e| (e.entry.id.as_str(), e.mixed_script))
+            .collect();
+        assert_eq!(flagged, vec![(ID, false), ("com.example.lookalike", true)]);
+        assert!(f.prepare().is_ok(), "the good entry still installs");
+    }
+
+    #[test]
+    fn the_record_belongs_to_the_key() {
+        // An index under key A is seen; the app is then built with key B (a new key in a new version): B's catalogue works.
+        let f = Fixture::new();
+        f.publish(
+            5000,
+            &package("1.0.0", &["editor.read", "ui"]),
+            &["editor.read", "ui"],
+        );
+        f.open().unwrap();
+        let b = Fixture::with_key(TestKey::from_seed(9), TestKey::from_seed(9));
+        b.publish(
+            10,
+            &package("1.0.0", &["editor.read", "ui"]),
+            &["editor.read", "ui"],
+        );
+        // Same data folder, other key and other mock server.
+        let state = Fixture::state_for(&b.base, &TestKey::from_seed(9), &b.mock, f.data.path());
+        let l = tauri::async_runtime::block_on(state.open(APP)).unwrap();
+        assert_eq!(l.index_version, 10);
+        // Key A's record is untouched.
+        assert_eq!(f.seen(), 5000);
     }
 
     #[test]

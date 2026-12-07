@@ -1,8 +1,11 @@
 import { api, type CatalogEntry, type CatalogListing } from "../lib/api";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
-import { asFailure, listedEntries, failureKey, rowAction, unsupportedText } from "../ext/catalogue";
+import { asFailure, listedEntries, failureKey, needsRetryHint, rowAction, unsupportedText } from "../ext/catalogue";
 import { openSheet } from "./dialog";
+
+/** The children that are there: a part that is not shown is `null`. */
+const kids = (...nodes: (Node | null)[]): Node[] => nodes.filter((n): n is Node => n !== null);
 
 const KNOWN_PERMISSIONS = new Set(["editor.read", "editor.write", "ui", "ui.panel", "clipboard.write", "storage"]);
 
@@ -22,9 +25,12 @@ export async function openCatalogueSheet(): Promise<void> {
   const showError = (e: unknown) => {
     const f = asFailure(e);
     body.replaceChildren(
+      ...kids(
       note(),
       h("p", { role: "alert", style: "color:var(--bad-text)" }, t(failureKey(f.kind), { detail: f.message })),
+      needsRetryHint(f.kind) ? h("p", { class: "muted" }, t("cat.retryHint")) : null,
       h("button", { class: "btn btn-sm", type: "button", onclick: () => void load() }, t("cat.retry")),
+      ),
     );
   };
 
@@ -54,7 +60,8 @@ export async function openCatalogueSheet(): Promise<void> {
       h("div", { class: "list-row-text" },
         h("div", { class: "list-row-label" }, e.name, " ", h("span", { class: "muted" }, e.version)),
         h("div", { class: "list-row-hint" }, e.description),
-        h("div", { class: "list-row-hint" }, `${e.author ? e.author + " · " : ""}${perms}`)),
+        h("div", { class: "list-row-hint" }, `${e.author ? e.author + " · " : ""}${perms}`),
+        e.mixedScript ? h("div", { class: "list-row-hint", style: "color:var(--bad-text)" }, t("cat.mixedScript")) : null),
       h("div", { style: "display:flex;gap:8px;align-items:center" }, control));
   };
 
@@ -62,9 +69,12 @@ export async function openCatalogueSheet(): Promise<void> {
     const rerender = () => show(listing);
     const rows = listedEntries(listing.extensions);
     body.replaceChildren(
+      ...kids(
       note(),
       rows.length ? h("ul", { class: "inset-list" }, ...rows.map((e) => row(e, rerender))) : h("p", { class: "muted" }, t("cat.empty")),
+      listing.skipped.length ? h("p", { class: "muted", style: "font-size:0.75rem" }, t("cat.skipped", { count: listing.skipped.length })) : null,
       h("p", { class: "muted", style: "margin-top:8px;font-size:0.75rem" }, t("cat.generated", { date: listing.generated })),
+      ),
     );
   };
 

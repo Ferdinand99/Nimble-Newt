@@ -24,7 +24,7 @@ import { openCatalogueSheet } from "./catalogue";
 
 const entry = (over: Record<string, unknown> = {}) => ({
   id: "com.example.hello", name: "Hello", description: "Says hello.", author: "Ada", version: "1.0.0", minAppVersion: null,
-  permissions: ["editor.read", "ui"], url: "https://example.invalid/x.nnext", sha256: "0".repeat(64), size: 10, unsupported: null, ...over,
+  permissions: ["editor.read", "ui"], url: "https://example.invalid/x.nnext", sha256: "0".repeat(64), size: 10, unsupported: null, mixedScript: false, ...over,
 });
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
@@ -38,7 +38,7 @@ beforeEach(() => {
 describe("the catalogue sheet", () => {
   it("fetches nothing until it is opened, then lists what the backend verified", async () => {
     expect(open).not.toHaveBeenCalled();
-    open.mockResolvedValue({ indexVersion: 5, generated: "2026-12-07T10:00:00Z", extensions: [entry()] });
+    open.mockResolvedValue({ indexVersion: 5, generated: "2026-12-07T10:00:00Z", skipped: [], extensions: [entry()] });
     await openCatalogueSheet();
     await settle();
     expect(open).toHaveBeenCalledTimes(1);
@@ -52,7 +52,7 @@ describe("the catalogue sheet", () => {
   });
 
   it("installs by id and version, never by address", async () => {
-    open.mockResolvedValue({ indexVersion: 5, generated: "d", extensions: [entry()] });
+    open.mockResolvedValue({ indexVersion: 5, generated: "d", skipped: [], extensions: [entry()] });
     installFromCatalogue.mockResolvedValue(true);
     await openCatalogueSheet();
     await settle();
@@ -65,7 +65,7 @@ describe("the catalogue sheet", () => {
   it("offers Update for a newer version, and marks an installed or unavailable entry", async () => {
     rows.list = [{ id: "com.example.hello", version: "0.9.0" }];
     open.mockResolvedValue({
-      indexVersion: 5, generated: "d",
+      indexVersion: 5, generated: "d", skipped: [],
       extensions: [entry(), entry({ id: "com.example.same", name: "Same", version: "2.0.0" }), entry({ id: "com.example.new", name: "New", unsupported: { kind: "newerApp", detail: "9.0.0" } })],
     });
     rows.list.push({ id: "com.example.same", version: "2.0.0" });
@@ -84,22 +84,44 @@ describe("the catalogue sheet", () => {
     await settle();
     expect(document.body.querySelector('[role="alert"]')!.textContent).toContain("can't be reached");
     expect(document.body.querySelector("ul")).toBeNull();
-    open.mockResolvedValueOnce({ indexVersion: 6, generated: "d", extensions: [] });
+    open.mockResolvedValueOnce({ indexVersion: 6, generated: "d", skipped: [], extensions: [] });
     ([...document.querySelectorAll("button")].find((b) => b.textContent === "Try again") as HTMLButtonElement).click();
     await settle();
     expect(document.body.textContent).toContain("The catalogue lists no extensions yet.");
     expect(open).toHaveBeenCalledTimes(2);
   });
 
-  it("shows a refusal of the signature or of an older index as such", async () => {
+  it("notes the entries that were left out and the names that mix alphabets", async () => {
+    open.mockResolvedValue({
+      indexVersion: 5, generated: "d",
+      skipped: [{ id: "com.example.bad", version: "1.0.0", reason: "name has an invisible character" }],
+      extensions: [entry({ id: "com.example.look", name: "Wоrd", mixedScript: true }), entry()],
+    });
+    await openCatalogueSheet();
+    await settle();
+    const text = document.body.textContent!;
+    expect(text).toContain("left out of the list");
+    expect(text).toContain("mixes alphabets");
+    expect(document.body.querySelectorAll("li").length).toBe(2);
+    expect(text).not.toContain("com.example.bad");
+  });
+
+  it("shows a refusal of the signature or of an older index as such, with the hint that a publish takes a few minutes", async () => {
     open.mockRejectedValueOnce({ kind: "badSignature", message: "x" });
     await openCatalogueSheet();
     await settle();
     expect(document.body.textContent).toContain("signature of the catalogue is not valid");
+    expect(document.body.textContent).toContain("just updated, try again in a few minutes");
     document.body.replaceChildren();
     open.mockRejectedValueOnce({ kind: "rollback", message: "x" });
     await openCatalogueSheet();
     await settle();
     expect(document.body.textContent).toContain("older than one seen before");
+    expect(document.body.textContent).toContain("try again in a few minutes");
+    document.body.replaceChildren();
+    open.mockRejectedValueOnce({ kind: "offline", message: "x" });
+    await openCatalogueSheet();
+    await settle();
+    expect(document.body.textContent).not.toContain("a few minutes");
   });
 });

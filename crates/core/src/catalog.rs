@@ -19,12 +19,12 @@
 //! A package is downloaded later, checked against the size and SHA-256 of its entry ([`check_package`]) and then goes
 //! through the same review and install hash check as a package from a file.
 
-use crate::extensions::{check_id, check_text, Manifest, MAX_PACKAGE_BYTES};
+use crate::extensions::{check_id, check_text, is_invisible, Manifest, MAX_PACKAGE_BYTES};
 use crate::{Error, Result};
 use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use url::Url;
 
@@ -46,6 +46,11 @@ pub const MAX_SIGNATURE_BYTES: u64 = 2 * 1024;
 pub const MAX_ENTRIES: usize = 300;
 const MAX_URL_LEN: usize = 512;
 const SCHEMA: u32 = 1;
+/// An index version is the build time in seconds. One more than a day ahead of this computer's clock is refused: a signed index
+/// with a huge number (a mistake of the maintainer, or a stolen key) would otherwise raise the anti-rollback record so that no
+/// genuine index is accepted again. The clock is used for nothing else: whether an index is *older* is decided only by the
+/// record, never by the clock. A computer whose clock is more than a day behind is refused until the clock is right.
+pub const MAX_VERSION_AHEAD_SECS: u64 = 86_400;
 /// The first field of the trusted comment.
 pub const COMMENT_TAG: &str = "nn-catalog";
 
@@ -190,7 +195,17 @@ struct IndexFile {
     schema: u32,
     index_version: u64,
     generated: String,
-    extensions: Vec<CatalogEntry>,
+    /// Each entry is read on its own, so that one that is not valid is skipped and does not take the others with it.
+    extensions: Vec<serde_json::Value>,
+}
+
+/// An entry of the signed index that was left out because it breaks a rule (the signature covers it, so it is the curator's
+/// mistake, not an attack); the interface says that some entries were skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SkippedEntry {
+    pub id: String,
+    pub version: String,
+    pub reason: String,
 }
 
 /// An index that passed every check of the module description.
@@ -200,6 +215,7 @@ pub struct VerifiedIndex {
     pub index_version: u64,
     pub generated: String,
     pub extensions: Vec<CatalogEntry>,
+    pub skipped: Vec<SkippedEntry>,
 }
 
 impl VerifiedIndex {
@@ -276,6 +292,20 @@ pub fn verify_index(
     signature: &str,
     last_seen: u64,
 ) -> std::result::Result<VerifiedIndex, CatalogError> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    verify_index_at(trust, index, signature, last_seen, now)
+}
+
+/// [`verify_index`] with the time (seconds since 1970) given, for the tests.
+pub fn verify_index_at(
+    trust: &Trust,
+    index: &[u8],
+    signature: &str,
+    last_seen: u64,
+    now: u64,
+) -> std::result::Result<VerifiedIndex, CatalogError> {
     let key = parse_key(&trust.public_key)?;
     if index.len() as u64 > MAX_INDEX_BYTES {
         return Err(CatalogError::TooLarge("the index".into()));
@@ -303,6 +333,9 @@ pub fn verify_index(
     if file.index_version != signed_version || file.generated != signed_date {
         return malformed("the index does not carry the version that was signed");
     }
+    if file.index_version > now.saturating_add(MAX_VERSION_AHEAD_SECS) {
+        return malformed("the index version is more than a day ahead of this computer's clock");
+    }
     if file.index_version < last_seen {
         return Err(CatalogError::Rollback {
             offered: file.index_version,
@@ -315,18 +348,88 @@ pub fn verify_index(
     if file.extensions.len() > MAX_ENTRIES {
         return malformed(format!("more than {MAX_ENTRIES} entries"));
     }
+    // The signature covers every entry, so an entry that breaks a rule is a mistake of the curator. It is left out and counted,
+    // and the rest of the catalogue stays usable.
     let mut seen = HashSet::new();
-    for e in &file.extensions {
-        check_entry(e, &trust.base_url)?;
-        if !seen.insert((e.id.as_str(), e.version.as_str())) {
-            return malformed(format!("{} {} is listed twice", e.id, e.version));
+    let mut extensions = Vec::new();
+    let mut skipped = Vec::new();
+    for raw in file.extensions {
+        let name = |k: &str| {
+            raw.get(k)
+                .and_then(|v| v.as_str())
+                .map_or_else(String::new, |s| printable(s, 80))
+        };
+        let (id, version) = (name("id"), name("version"));
+        let entry = serde_json::from_value::<CatalogEntry>(raw)
+            .map_err(|e| CatalogError::Malformed(e.to_string()))
+            .and_then(|e| check_entry(&e, &trust.base_url).map(|()| e))
+            .and_then(|e| {
+                if seen.insert((e.id.clone(), e.version.clone())) {
+                    Ok(e)
+                } else {
+                    malformed("it is listed twice")
+                }
+            });
+        match entry {
+            Ok(e) => extensions.push(e),
+            Err(why) => skipped.push(SkippedEntry {
+                id,
+                version,
+                reason: printable(&why.to_string(), 200),
+            }),
         }
     }
     Ok(VerifiedIndex {
         index_version: file.index_version,
         generated: file.generated,
-        extensions: file.extensions,
+        extensions,
+        skipped,
     })
+}
+
+/// Text from the index for a message: no control or invisible characters, cut to `max` characters.
+fn printable(s: &str, max: usize) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() || is_invisible(c) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .take(max)
+        .collect()
+}
+
+/// Whether a name, author or description mixes the Latin, Cyrillic and Greek alphabets inside one word, which is how a name is made
+/// to look like another one (a Cyrillic "о" in "Word"). The catalogue's list marks such an entry; the review screen shows the
+/// manifest as it is.
+pub fn mixes_scripts(s: &str) -> bool {
+    s.split(|c: char| !c.is_alphabetic()).any(|word| {
+        let mut kinds = [false; 3];
+        for c in word.chars() {
+            match c as u32 {
+                0x41..=0x5A | 0x61..=0x7A | 0xC0..=0x24F | 0x1E00..=0x1EFF => kinds[0] = true,
+                0x400..=0x52F => kinds[1] = true,
+                0x370..=0x3FF | 0x1F00..=0x1FFF => kinds[2] = true,
+                _ => {}
+            }
+        }
+        kinds.iter().filter(|k| **k).count() > 1
+    })
+}
+
+/// The key id of a minisign public key (the 8 bytes after the two-letter algorithm in the base64 line), as hex, or `None` when
+/// the string is not a public key. The anti-rollback record is kept per key id.
+pub fn key_id(public_key: &str) -> Option<String> {
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(public_key.trim())
+        .ok()?;
+    if raw.len() != 42 || &raw[..2] != b"Ed" {
+        return None;
+    }
+    Some(raw[2..10].iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn check_entry(e: &CatalogEntry, base: &str) -> std::result::Result<(), CatalogError> {
@@ -457,30 +560,36 @@ pub fn check_manifest(
 
 // ---- anti-rollback ------------------------------------------------------------------------------
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// The record is kept per key id: if the key is ever replaced (a new key in a new version of the app), the highest version seen
+/// under the old key must not block the catalogue of the new one.
+#[derive(Default, Serialize, Deserialize)]
 struct SeenFile {
-    last_index_version: u64,
+    #[serde(default)]
+    keys: BTreeMap<String, u64>,
 }
 
-/// The highest index version verified on this computer, or 0 when there is none (or the file is unreadable: the
-/// highest version cannot be lowered by what a failed read returns, because [`write_last_seen`] never lowers it).
-pub fn read_last_seen(path: &Path) -> u64 {
+fn read_seen(path: &Path) -> SeenFile {
     std::fs::read_to_string(path)
         .ok()
         .and_then(|s| serde_json::from_str::<SeenFile>(&s).ok())
-        .map_or(0, |f| f.last_index_version)
+        .unwrap_or_default()
 }
 
-/// Remembers `version` as the highest seen, unless a higher one is on record. Written to a file of its own and moved
-/// into place, so a crash leaves the old or the new file.
-pub fn write_last_seen(path: &Path, version: u64) -> Result<()> {
-    if version <= read_last_seen(path) {
+/// The highest index version verified on this computer under the key `key_id`, or 0 when there is none (or the file is
+/// unreadable: the highest version cannot be lowered by what a failed read returns, because [`write_last_seen`] never lowers it).
+pub fn read_last_seen(path: &Path, key_id: &str) -> u64 {
+    read_seen(path).keys.get(key_id).copied().unwrap_or(0)
+}
+
+/// Remembers `version` as the highest seen under `key_id`, unless a higher one is on record. Written to a file of its own and
+/// moved into place, so a crash leaves the old or the new file.
+pub fn write_last_seen(path: &Path, key_id: &str, version: u64) -> Result<()> {
+    let mut file = read_seen(path);
+    if version <= file.keys.get(key_id).copied().unwrap_or(0) {
         return Ok(());
     }
-    let text = serde_json::to_string(&SeenFile {
-        last_index_version: version,
-    })?;
+    file.keys.insert(key_id.to_owned(), version);
+    let text = serde_json::to_string(&file)?;
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, text)?;
     std::fs::rename(&tmp, path).map_err(|e| {
@@ -628,8 +737,22 @@ pub mod testkit {
 
         /// The text of a `.minisig` file for `data`, as `minisign -S -t <comment>` writes it (prehashed).
         pub fn sign(&self, data: &[u8], trusted_comment: &str) -> String {
-            let sig = self.pair.sign(&blake2b_512(data));
-            let mut raw = b"ED".to_vec();
+            self.write(b"ED", self.pair.sign(&blake2b_512(data)), trusted_comment)
+        }
+
+        /// The legacy form of minisign (`-l`): the signature is over the bytes themselves and the algorithm is `Ed`. Valid, and
+        /// refused by the app.
+        pub fn sign_legacy(&self, data: &[u8], trusted_comment: &str) -> String {
+            self.write(b"Ed", self.pair.sign(data), trusted_comment)
+        }
+
+        fn write(
+            &self,
+            algorithm: &[u8],
+            sig: ring::signature::Signature,
+            trusted_comment: &str,
+        ) -> String {
+            let mut raw = algorithm.to_vec();
             raw.extend_from_slice(&self.id);
             raw.extend_from_slice(sig.as_ref());
             let mut global = sig.as_ref().to_vec();
@@ -830,20 +953,30 @@ mod tests {
                 "{junk:?}"
             );
         }
-        // A signature file whose signature line says "Ed" (legacy: signs the bytes, not their hash) is not accepted.
-        let (_, sig) = signed(&key, 1000, vec![entry()]);
-        let lines: Vec<&str> = sig.lines().collect();
-        let raw = lines[1];
-        // "ED" -> "Ed": the first base64 characters of the two forms differ in the second letter's low bits.
-        let legacy_line = {
-            let mut bytes = raw.as_bytes().to_vec();
-            // base64 of 'E','D' starts "RU"; of 'E','d' starts "RW".
-            assert_eq!(&bytes[..2], b"RU");
-            bytes[1] = b'W';
-            String::from_utf8(bytes).unwrap()
-        };
-        let legacy = sig.replacen(raw, &legacy_line, 1);
-        assert!(verify_index(&trust(&key), &idx, &legacy, 0).is_err());
+    }
+
+    /// A real legacy signature (minisign `-l`: Ed25519 over the bytes themselves, algorithm `Ed`, a valid signature of the
+    /// trusted comment too). The library accepts it when it is told to allow legacy signatures, so a refusal here is the flag
+    /// of `verify_index` and nothing else: a change to `allow_legacy = true` makes this test fail.
+    #[test]
+    fn a_valid_legacy_signature_is_refused() {
+        let key = TestKey::from_seed(7);
+        let idx = index_json(1000, vec![entry()]);
+        let sig = key.sign_legacy(&idx, &comment(1000, DATE));
+        let public = PublicKey::from_base64(&key.public_key()).unwrap();
+        let parsed = Signature::decode(&sig).unwrap();
+        assert!(
+            public.verify(&idx, &parsed, true).is_ok(),
+            "the probe is a valid legacy signature"
+        );
+        assert!(public.verify(&idx, &parsed, false).is_err());
+        assert_eq!(
+            fails(verify_index(&trust(&key), &idx, &sig, 0)),
+            "badSignature"
+        );
+        // The same bytes signed the usual way are accepted.
+        let ok = key.sign(&idx, &comment(1000, DATE));
+        assert!(verify_index(&trust(&key), &idx, &ok, 0).is_ok());
     }
 
     #[test]
@@ -902,6 +1035,29 @@ mod tests {
                 with(&|e| e["permissions"] = json!(["ui", "ui"])),
             ),
             ("extra field", with(&|e| e["script"] = json!("x"))),
+            ("bell in name", with(&|e| e["name"] = json!("a\u{7}b"))),
+            ("blank name", with(&|e| e["name"] = json!("   "))),
+            (
+                "tab in description",
+                with(&|e| e["description"] = json!("a\tb")),
+            ),
+            (
+                "zero-width space",
+                with(&|e| e["name"] = json!("Word\u{200B}Count")),
+            ),
+            (
+                "right-to-left override",
+                with(&|e| e["author"] = json!("Ada \u{202E}exe.txt")),
+            ),
+            (
+                "line separator",
+                with(&|e| e["description"] = json!("a\u{2028}b")),
+            ),
+            (
+                "byte-order mark",
+                with(&|e| e["name"] = json!("\u{FEFF}Hello")),
+            ),
+            ("wrong type", with(&|e| e["size"] = json!("big"))),
         ];
         for url in [
             "http://cat.example/Newt-Ext/extensions/a.nnext",
@@ -927,14 +1083,16 @@ mod tests {
             let (idx, sig) = signed(&key, 1000, vec![e]);
             let r = verify_index(&trust(&key), &idx, &sig, 0);
             // A host in capitals is written in lower case by the parser, so it is "not in its plain form".
-            assert_eq!(fails(r), "malformed", "{name}");
+            // The entry is left out and counted; nothing else is lost.
+            let v = r.unwrap_or_else(|e| panic!("{name}: the whole index was refused: {e}"));
+            assert!(v.extensions.is_empty(), "{name} was listed");
+            assert_eq!(v.skipped.len(), 1, "{name}");
         }
-        // The same entry twice.
+        // The same entry twice: the second is skipped.
         let (idx, sig) = signed(&key, 1000, vec![entry(), entry()]);
-        assert_eq!(
-            fails(verify_index(&trust(&key), &idx, &sig, 0)),
-            "malformed"
-        );
+        let v = verify_index(&trust(&key), &idx, &sig, 0).unwrap();
+        assert_eq!((v.extensions.len(), v.skipped.len()), (1, 1));
+        assert!(v.skipped[0].reason.contains("twice"));
         // Too many entries.
         let many: Vec<_> = (0..=MAX_ENTRIES)
             .map(|i| {
@@ -1036,17 +1194,131 @@ mod tests {
     fn the_highest_version_seen_is_kept_and_never_lowered() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("catalog-state.json");
-        assert_eq!(read_last_seen(&p), 0);
-        write_last_seen(&p, 500).unwrap();
-        assert_eq!(read_last_seen(&p), 500);
-        write_last_seen(&p, 400).unwrap();
-        assert_eq!(read_last_seen(&p), 500);
-        write_last_seen(&p, 600).unwrap();
-        assert_eq!(read_last_seen(&p), 600);
+        assert_eq!(read_last_seen(&p, "aa"), 0);
+        write_last_seen(&p, "aa", 500).unwrap();
+        assert_eq!(read_last_seen(&p, "aa"), 500);
+        write_last_seen(&p, "aa", 400).unwrap();
+        assert_eq!(read_last_seen(&p, "aa"), 500);
+        write_last_seen(&p, "aa", 600).unwrap();
+        assert_eq!(read_last_seen(&p, "aa"), 600);
         assert!(!dir.path().join("catalog-state.tmp").exists());
+        // The record belongs to the key: another key starts from nothing and does not disturb the first.
+        assert_eq!(read_last_seen(&p, "bb"), 0);
+        write_last_seen(&p, "bb", 7).unwrap();
+        assert_eq!(
+            (read_last_seen(&p, "aa"), read_last_seen(&p, "bb")),
+            (600, 7)
+        );
         // A damaged file reads as "nothing seen yet".
         std::fs::write(&p, "{").unwrap();
-        assert_eq!(read_last_seen(&p), 0);
+        assert_eq!(read_last_seen(&p, "aa"), 0);
+    }
+
+    #[test]
+    fn the_key_id_is_read_from_the_public_key() {
+        let a = TestKey::from_seed(7).public_key();
+        let b = TestKey::from_seed(8).public_key();
+        assert_eq!(key_id(&a).as_deref(), Some("0701020304050607"));
+        assert_ne!(key_id(&a), key_id(&b));
+        for bad in ["", "REPLACE_WITH_CATALOG_PUBLIC_KEY", "RWQ", "not base64!"] {
+            assert_eq!(key_id(bad), None, "{bad}");
+        }
+    }
+
+    /// A signed index with a huge version (a mistake, or a stolen key) must not be able to raise the record out of reach.
+    #[test]
+    fn an_index_version_far_ahead_of_the_clock_is_refused() {
+        let key = TestKey::from_seed(7);
+        let now = 1_765_100_000;
+        let ok = |v: u64| {
+            let (idx, sig) = signed(&key, v, vec![entry()]);
+            verify_index_at(&trust(&key), &idx, &sig, 0, now)
+        };
+        assert!(ok(now).is_ok());
+        assert!(ok(now + MAX_VERSION_AHEAD_SECS).is_ok());
+        assert_eq!(fails(ok(now + MAX_VERSION_AHEAD_SECS + 1)), "malformed");
+        assert_eq!(fails(ok(999_999_999_999_999_999)), "malformed");
+        // Older is decided by the record alone: a clock far in the future does not make an index old.
+        let (idx, sig) = signed(&key, 1000, vec![entry()]);
+        assert!(verify_index_at(&trust(&key), &idx, &sig, 0, now * 100).is_ok());
+    }
+
+    #[test]
+    fn one_bad_entry_does_not_take_the_others_with_it() {
+        let key = TestKey::from_seed(7);
+        let mut bad = entry();
+        bad["id"] = json!("com.example.bad");
+        bad["name"] = json!("Wor\u{200B}d");
+        let mut good = entry();
+        good["id"] = json!("com.example.good");
+        let (idx, sig) = signed(&key, 1000, vec![bad, good]);
+        let v = verify_index(&trust(&key), &idx, &sig, 0).unwrap();
+        assert_eq!(v.extensions.len(), 1);
+        assert_eq!(v.extensions[0].id, "com.example.good");
+        assert_eq!(v.skipped.len(), 1);
+        assert_eq!(v.skipped[0].id, "com.example.bad");
+        assert!(
+            v.skipped[0].reason.contains("invisible"),
+            "{}",
+            v.skipped[0].reason
+        );
+        // What goes into a message carries no control or invisible character.
+        assert_eq!(printable("a\u{202E}b\nc", 10), "a b c");
+    }
+
+    #[test]
+    fn invisible_and_direction_changing_characters_are_refused_in_texts() {
+        for c in [
+            '\u{AD}',
+            '\u{200B}',
+            '\u{200D}',
+            '\u{200E}',
+            '\u{202A}',
+            '\u{202E}',
+            '\u{2066}',
+            '\u{2028}',
+            '\u{2029}',
+            '\u{FEFF}',
+            '\u{E0041}',
+            '\u{3164}',
+        ] {
+            let s = format!("a{c}b");
+            assert!(
+                check_text("name", &s, 1, 60, false).is_err(),
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        for ok in [
+            "Hello",
+            "Zażółć gęślą",
+            "日本語のテキスト",
+            "Привет",
+            "emoji \u{1F600}",
+            "a\u{FE0F}",
+            "e\u{301}",
+        ] {
+            assert!(check_text("name", ok, 1, 60, false).is_ok(), "{ok}");
+        }
+        assert!(check_text("description", "line one\nline two", 0, 280, true).is_ok());
+        assert!(check_text("description", "line one\r\nline two", 0, 280, true).is_err());
+    }
+
+    #[test]
+    fn a_word_that_mixes_alphabets_is_flagged() {
+        assert!(mixes_scripts("W\u{43E}rd Count")); // Cyrillic o inside a Latin word
+        assert!(mixes_scripts("\u{3B1}lpha")); // Greek alpha
+        for ok in [
+            "Word Count",
+            "\u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}",
+            "\u{3B1}\u{3B2}\u{3B3}",
+            "Word \u{41F}\u{440}\u{438}\u{432}\u{435}\u{442}",
+            "caf\u{E9}",
+            "\u{65E5}\u{672C}\u{8A9E}",
+            "",
+        ] {
+            assert!(!mixes_scripts(ok), "{ok}");
+        }
     }
 
     /// The signatures of the real `minisign` program (the one the catalogue's workflow uses) are accepted, and the

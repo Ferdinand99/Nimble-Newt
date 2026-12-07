@@ -223,6 +223,34 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Characters that draw nothing, or that change the way the text around them is drawn or ordered: the invisible format
+/// characters (soft hyphen, zero-width space, joiners and marks, the left-to-right and right-to-left marks, embeddings, overrides
+/// and isolates, the invisible operators, the byte-order mark, the interlinear annotation marks, the language tags), the line and
+/// paragraph separators, the Mongolian and Khmer invisible vowels and variation selector, and the Hangul fillers. A name that
+/// holds one can look like another name (`txt.exe` after a right-to-left override) or hide text. Refused in every name, author,
+/// description and title; the same list is written in `tools/catalog.mjs` of the catalogue repository and both are tested against
+/// `tests/data/catalogue-rules.json`.
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x00AD
+            | 0x061C
+            | 0x115F
+            | 0x1160
+            | 0x17B4
+            | 0x17B5
+            | 0x180B..=0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0x3164
+            | 0xFEFF
+            | 0xFFA0
+            | 0xFFF9..=0xFFFB
+            | 0xE0000..=0xE007F
+    )
+}
+
 pub(crate) fn check_text(
     field: &str,
     s: &str,
@@ -242,6 +270,11 @@ pub(crate) fn check_text(
         .any(|c| c.is_control() && !(allow_newline && c == '\n'))
     {
         return bad(format!("{field} must not contain control characters"));
+    }
+    if s.chars().any(is_invisible) {
+        return bad(format!(
+            "{field} must not contain invisible or direction-changing characters"
+        ));
     }
     if min > 0 && s.trim().is_empty() {
         return bad(format!("{field} must not be blank"));

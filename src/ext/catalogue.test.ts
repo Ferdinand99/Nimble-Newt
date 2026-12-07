@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asFailure, compareVersions, listedEntries, failureKey, rowAction, unsupportedText } from "./catalogue";
+import { asFailure, compareVersions, listedEntries, failureKey, needsRetryHint, rowAction, unsupportedText } from "./catalogue";
 import en from "../locales/en.json";
 
 describe("catalogue helpers", () => {
@@ -9,6 +9,12 @@ describe("catalogue helpers", () => {
     expect(failureKey("badSignature")).toBe(failureKey("unsigned"));
     expect(failureKey("offline")).not.toBe(failureKey("other"));
     expect(failureKey("something new")).toBe("cat.error.other");
+  });
+
+  it("adds the hint about a recent publish only where it can be the cause", () => {
+    for (const k of ["badSignature", "unsigned", "rollback"]) expect(needsRetryHint(k)).toBe(true);
+    for (const k of ["offline", "timeout", "server", "package", "tooLarge", "notConfigured", "malformed"]) expect(needsRetryHint(k)).toBe(false);
+    expect(en).toHaveProperty(["cat.retryHint"]);
   });
 
   it("reads the failure of the backend, whatever shape it arrives in", () => {

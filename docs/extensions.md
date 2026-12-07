@@ -428,18 +428,41 @@ In this order, and nothing of the index is used before the signature has been ch
    says the same `indexVersion` and `generated`, so a signature cannot be paired with another index that merely has a higher number
    inside (the same idea as `requireSignedVersion` for updates).
 5. **Anti-rollback.** `indexVersion` is the number of seconds since 1970 at the time of the build. The app keeps the highest it has
-   verified in `catalog-state.json` in its data folder and refuses an index with a lower number, so a stale or replayed copy of
-   an older, correctly signed index (one that still lists a version that was withdrawn) cannot be served. The record is written
-   after a successful check and never lowered; if it cannot be written the catalogue is not used.
-6. **Entries.** Every entry is validated (id, version, texts, permissions, address, 64 hex digits, 1 byte to 5 MB), an id and version
-   may be listed once, at most 300 entries. A permission this version does not know, or a `minAppVersion` above the running app,
-   does not invalidate the index: the entry is shown as unavailable and cannot be installed.
+   verified **per key id** in `catalog-state.json` in its data folder and refuses an index with a lower number, so a stale or replayed
+   copy of an older, correctly signed index (one that still lists a version that was withdrawn) cannot be served. The record is
+   written after a successful check and never lowered; if it cannot be written the catalogue is not used. Per key id, because a new
+   key (the recovery from a lost key: a new version of the app with the new public key) must not be blocked by what was seen under
+   the old one. The only use of the computer's clock is the other direction: an `indexVersion` more than a day ahead of the clock is
+   refused, so that a signed index with a huge number (a mistake of the maintainer, or a stolen key) cannot raise the record out of
+   reach of every genuine index. Whether an index is *older* is never decided by the clock; a computer whose clock is more than a day
+   behind sees an "invalid" catalogue until the clock is right.
+6. **Entries.** Every entry is validated on its own (id, version, texts, permissions, address, 64 hex digits, 1 byte to 5 MB), an id
+   and version may be listed once, at most 300 entries. An entry that breaks a rule (the signature covers it, so it is the curator's
+   mistake) is **left out and counted**: the sheet says how many entries were left out, and the rest of the catalogue works. A
+   permission this version does not know, or a `minAppVersion` above the running app, does not invalidate the entry either: it is
+   shown as unavailable and cannot be installed. The texts follow the rules for every manifest (see **Rules for texts and manifests**
+   below); a word in a name or author that mixes the Latin, Cyrillic and Greek alphabets is marked in the list.
 7. **The package** is downloaded only for an entry of the index that is open, named by id and version (the page never supplies an
    address), must be exactly the size and SHA-256 of its signed entry, and is then **reviewed by the same code as a package from a
    file** (`ext_inspect`: unpacking limits, manifest rules). Its manifest must say what the index says (id, version, permissions);
    one that asks for more is refused. The user then sees the usual review screen with the permissions and installs through
    `ext_install` with the review hash (NN-07), and the file is deleted afterwards. The installed files get their own record and
    are checked when the extension starts, as for every extension.
+
+### Rules for texts and manifests
+
+`check_text` (`crates/core/src/extensions.rs`) is the rule for every name, author, description and title, in a manifest from a file
+and in the catalogue alike: the length in characters, no control characters (a new line only in a description), not blank, and no
+**invisible or direction-changing characters** (`is_invisible`: soft hyphen, Arabic letter mark, Hangul and Khmer fillers, Mongolian
+variation selectors, zero-width space, joiners and the left-to-right and right-to-left marks, line and paragraph separators,
+embeddings, overrides and isolates, the invisible operators, the byte-order mark, the interlinear annotation marks and the language
+tags), so that a name cannot read `txt.exe` behind a right-to-left override or hide text. Look-alikes in other alphabets cannot be
+refused (many names are not Latin), so a word that mixes Latin, Cyrillic or Greek letters is marked in the catalogue's list and a
+reviewer of the catalogue looks at it.
+
+The catalogue repository checks every entry with the same rules before anything is merged (`tools/rules.mjs`, a port of
+`validate_manifest` and `check_text`). The two sides agree because both run `crates/core/tests/data/catalogue-rules.json` (181 cases:
+what the program answers) against their code; when a rule changes, change both and the cases (copy the file).
 
 ### What it does not protect against
 
@@ -459,12 +482,29 @@ says "The catalogue isn't set up in this build" and makes no request. To make it
 
 1. Make a key pair with a password: `minisign -G -p catalog.pub -s catalog.key`. Keep `catalog.key` and the password in a password
    manager; never commit them.
-2. In the catalogue repository: commit `catalog.pub` and add the two Actions secrets **`CATALOG_SIGNING_KEY`** (the whole contents of
-   `catalog.key`, three lines) and **`CATALOG_SIGNING_KEY_PASSWORD`**. The workflow signs, then verifies the signature against
-   `catalog.pub`, so a wrong secret is caught there and not by users.
+2. In the catalogue repository: commit `catalog.pub`. Create the GitHub **environment `catalog-signing`** (Settings, Environments; deployment
+   branches: `main` only) and add the two secrets **`CATALOG_SIGNING_KEY`** (the whole contents of `catalog.key`, three lines) and
+   **`CATALOG_SIGNING_KEY_PASSWORD`** to it, as *environment* secrets, not repository secrets (a repository secret is available to every
+   branch). The workflow signs, then verifies the signature against `catalog.pub`, so a wrong secret is caught there and not by users.
 3. Here: put the second line of `catalog.pub` (a string that starts with `RW`) into `CATALOG_PUBLIC_KEY` in
    `crates/core/src/catalog.rs`, and release a version of the app with it.
 4. Run the **Publish** workflow of the catalogue repository (or push to its `main`). The first publish creates the `catalog` branch.
+5. Settings of the catalogue repository (by hand): a branch protection rule or ruleset for `main` (pull request and the "Validate the
+   catalogue" check required, no force pushes), and *Allow GitHub Actions to create and approve pull requests* off.
+
+How the signing key is kept from code that was downloaded: the publish workflow has two jobs. `build` has no secrets and a read-only
+token (`npm ci --ignore-scripts`, tests, validation, the site). `publish` has the environment's secrets and a token that can write the
+`catalog` branch, runs no Node and no npm, installs a pinned minisign after checking its SHA-256, checks that the archive from `build`
+is the one `build` hashed, checks the site with `jq` and `sha256sum`, signs, and pushes. It runs only for `main`. A pull request is checked with
+the tools of its base branch. The catalogue repository keeps `published.json` (every id, version and hash ever published, only
+growing) so a withdrawn version cannot come back with other bytes, and a publish is refused when its commit does not come after the commit
+of the last publish.
+
+**After a publish.** `raw.githubusercontent.com` caches each file for about five minutes, not always the two files together, so
+for a few minutes after a publish the app can see the new `index.json` with the old signature (or an older index than one it has
+seen). Both are refused and nothing from them is used; the sheet then adds "If the catalogue was just updated, try again in a few
+minutes". A pointer file with versioned names was considered and not built: it is a third request and would be cached just the same,
+and the failure is safe and rare.
 
 ### Tests
 
@@ -479,13 +519,18 @@ says "The catalogue isn't set up in this build" and makes no request. To make it
   or missing signature; an older index, also after a restart; oversize bodies with and without `Content-Length` and endless ones; a
   redirect to another host, which gets no request; a package with another hash, size or manifest; entries that are not in the open
   index; entries that need a newer app; timeouts, errors and no server; a build without a key makes no request.
+- `crates/core/tests/catalog_rules.rs`: 181 manifests with the answer of the program, which the catalogue repository runs against its
+  own rules (see above).
+- Also in `crates/core/src/catalog.rs` and `src-tauri/src/catalog.rs`: a real legacy signature (minisign `-l`) is refused by the flag
+  of `verify_index` and not by accident of its shape; the anti-rollback record per key id; the version cap; an entry that is left out;
+  a stale download removed at start; a name that mixes alphabets.
 - `crates/core/tests/catalog_package.rs`: a package built by the catalogue repository's tools installs (the two sides write and read
   the zip format independently).
 - `src/ext/catalogue.test.ts`, `src/ui/catalogue.test.ts`: what the sheet shows and does, for every failure kind.
 - The **real app** in CI (Windows, macOS, Linux; the "Extension self-test" step of `ci.yml`, a build with the `test-hooks` feature, never
   a release build): `scripts/catalog-selftest-server.mjs` serves a signed index and two packages from 127.0.0.1 with a key it makes
   itself, the app is told where it is through `NIMBLE_CATALOG_SELFTEST`, and the real backend opens the index, downloads, reviews and
-  installs one entry, and refuses the entry whose package is not the one the index describes. The requests the server saw must be exactly four
+  installs one entry, and refuses the entry whose package has the signed size and other bytes (so the SHA-256 is what refuses it). The requests the server saw must be exactly four
   plain `GET`s with only `Host`, `Accept` and `User-Agent`. The release binary is checked not to contain the hook.
 
 ## Decisions taken and open questions

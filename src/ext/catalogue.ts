@@ -36,6 +36,12 @@ export function asFailure(e: unknown): CatalogFailure {
   return { kind: "other", message: typeof e === "string" ? e : String(e) };
 }
 
+/**
+ * A signature that does not match, or an index that looks older than one seen, can be the moment after a publish: the two files and
+ * the CDN in front of them are cached for a few minutes, not always together. The sheet says so; nothing from the catalogue was used.
+ */
+export const needsRetryHint = (kind: string): boolean => kind === "badSignature" || kind === "unsigned" || kind === "rollback";
+
 export type RowAction = "install" | "update" | "installed" | "unsupported";
 
 /** What the button of an entry does, given the version that is installed (if any). Only a newer version is an update. */

@@ -4,7 +4,7 @@
 //
 // Makes a throw-away Ed25519 key, two small packages, a signed index in the format of docs/extensions.md ("The catalogue") and
 // serves them over plain HTTP on 127.0.0.1. One entry is good. The other lists a package whose bytes differ from the signed SHA-256,
-// which the app must refuse. It writes <dir>/trust.json ({ baseUrl, publicKey }, what the test build is told through
+// (with the same size, so that only the hash tells them apart), which the app must refuse. It writes <dir>/trust.json ({ baseUrl, publicKey }, what the test build is told through
 // NIMBLE_CATALOG_SELFTEST) once it listens, logs every request (the request line and the header names) to <dir>/requests.log, and
 // runs until it is killed. The key lives in this process only.
 
@@ -83,8 +83,10 @@ const pkg = (id, script) =>
 
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const good = pkg("com.example.catalog-selftest", "// catalogSelfTest\nnimble.commands.register('hi', async () => {});\n");
-const signedTampered = pkg("com.example.catalog-tampered", "// what the index describes\nnimble.commands.register('hi', async () => {});\n");
-const servedTampered = pkg("com.example.catalog-tampered", "// not what the index describes\nnimble.commands.register('hi', async () => {});\n");
+// The served package has exactly the size of the signed one and differs in one character, so the app can only refuse it by its SHA-256.
+const signedTampered = pkg("com.example.catalog-tampered", "// listed in the index: version A\nnimble.commands.register('hi', async () => {});\n");
+const servedTampered = pkg("com.example.catalog-tampered", "// listed in the index: version B\nnimble.commands.register('hi', async () => {});\n");
+if (signedTampered.length !== servedTampered.length) throw new Error("the tampered package must have the signed size");
 
 const { privateKey, publicKey } = generateKeyPairSync("ed25519");
 const raw = publicKey.export({ format: "der", type: "spki" }).subarray(-32);

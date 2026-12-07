@@ -163,11 +163,15 @@ export interface CatalogEntry {
   sha256: string;
   size: number;
   unsupported: CatalogUnsupported | null;
+  /** A word of the name or author mixes the Latin, Cyrillic or Greek alphabet (how a name is made to look like another). */
+  mixedScript: boolean;
 }
 export interface CatalogListing {
   indexVersion: number;
   generated: string;
   extensions: CatalogEntry[];
+  /** Entries of the signed index that were left out because they break a rule. */
+  skipped: { id: string; version: string; reason: string }[];
 }
 /** Why the catalogue could not be used: a `kind` to write a sentence for, and the backend's own details. */
 export interface CatalogFailure {

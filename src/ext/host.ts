@@ -544,12 +544,16 @@ async function catalogSelfTest(): Promise<string> {
   const loaded = await api.extLoad(good.id);
   if (!loaded.script.includes("catalogSelfTest")) throw new Error("catalogue: the installed script is not the package's");
   let refused = "";
+  let why = "";
   try {
     await api.catalogPrepare(tampered.id, tampered.version);
   } catch (e) {
-    refused = asFailure(e).kind;
+    const f = asFailure(e);
+    refused = f.kind;
+    why = f.message;
   }
-  if (refused !== "package") throw new Error(`catalogue: a package that is not the signed one gave "${refused || "no error"}"`);
+  // The served package has the signed size, so only the hash can tell it from the signed one.
+  if (refused !== "package" || !why.includes("SHA-256")) throw new Error(`catalogue: a package that is not the signed one gave "${refused || "no error"}": ${why}`);
   await api.extRemove(good.id);
   return "catalogue: listed 2, installed 1, refused 1";
 }
