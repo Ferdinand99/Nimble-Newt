@@ -27,7 +27,7 @@ pub const CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; worker-sr
 /// workers, forms and `<base>` are shut for good: a window that can make a child frame can get `RTCPeerConnection` back
 /// from it, and CSP does not govern WebRTC (NN-02). Only inline styles are allowed, so the markup can be styled.
 /// Keep this equal to `PANEL_CSP` in src/ext/panelDoc.ts (a test checks, and checks the hash against the bootstrap).
-pub const PANEL_CSP: &str = "default-src 'none'; script-src 'sha256-tLd51Ui1YWXvAPey93QXpBe7F/I7wVC6iocsFeBLQ1E='; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; manifest-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
+pub const PANEL_CSP: &str = "default-src 'none'; script-src 'sha256-boO7QWi7mJ9EO5O5qZ0xnrwy5NUt44JNS3mkmMIvmSc='; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; manifest-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
 
 /// Which kind of sandbox document is staged: it decides the policy it is served with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

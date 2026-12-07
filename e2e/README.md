@@ -27,6 +27,11 @@ empty for everything but the vectors that navigate the frame itself and the conn
 engines have no policy that refuses them. A control with a loosened policy must reach the sink and run its script, so the checks cannot pass by
 accident.
 
+Hostnames are watched too (`dnsSink.ts`, started by the global setup): a listener on 127.0.0.1:53 answers every name with 127.0.0.1 and logs it, so a hint or a
+prefetch that only looks a name up (a name can carry data in its labels) is seen. It needs the right to bind port 53 and the resolver pointed at it
+(`nameserver 127.0.0.1` in `/etc/resolv.conf`); CI does both in the `Sandbox` job, and the checks that need it are skipped elsewhere, and fail in CI if it is missing.
+The host page's `frame-src` rule is read from `src-tauri/tauri.conf.json`, not written again here, and the run fails on a source it does not know how to stand in for.
+
 A second control, `payloads/panel-scripted.js`, runs a hostile **script** in a panel window under the panel's own policy (only the script rule
 opened) after the bootstrap has removed the network and WebRTC constructors. The network and storage attempts fail; the result for WebRTC from a
 frame the script makes is recorded. It is the reason panels do not run extension script (see `docs/extensions.md`).

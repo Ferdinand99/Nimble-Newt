@@ -90,6 +90,39 @@ describe("the panel bootstrap", () => {
         '<a id="l" data-action="a">link</a><button data-action="b">b</button><style>p{color:blue}</style><input data-action="c"><select><option>o</option></select><table><tbody><tr><td>cell</td></tr></tbody></table>',
     );
   });
+  it("filters CSS, form association, rel and autocomplete too", () => {
+    const { w, fromHost, root } = boot();
+    const bs = String.fromCharCode(92);
+    fromHost({
+      type: "set",
+      html:
+        `<style>@${bs}69mport "a";.x{b:u${bs}rl(a);c:${bs}75 rl(b);d:image-set(c);e:image("f");-webkit-text-security:disc}</style>` +
+        `<p style="b:URL(a);c:src(x)">p</p><input form="f" formaction="a" autocomplete="cc-number" rel="x" data-action="i"><a rel="preconnect">a</a>`,
+    });
+    const style = root.querySelector("style")!.textContent!;
+    expect(style).not.toContain(bs);
+    expect(style).not.toMatch(/(?:url|image-set|image|src)\s*\(|@import|text-security/i);
+    expect(root.querySelector("p")!.getAttribute("style")).toBe("b:blocked(a);c:blocked(x)");
+    const input = root.querySelector("input")!;
+    expect([...input.attributes].map((a) => a.name)).toEqual(["data-action"]);
+    expect(root.querySelector("a")!.hasAttribute("rel")).toBe(false);
+    void w;
+  });
+  it("takes nothing from the markup by its own name: forms are dropped by what they are, and the prototypes are read before any markup exists", () => {
+    const { w, sent, fromHost, root } = boot();
+    // What a <form name="createElement"> with controls named localName and attributes does to a script that asks the form or the document
+    // by name, simulated by making every such lookup throw: the filter must not make any of them.
+    const clobber = (proto: object, name: string) => Object.defineProperty(proto, name, { get: () => { throw new Error(`${name} was read by name`); }, configurable: true });
+    clobber(w.Element.prototype, "localName");
+    clobber(w.Element.prototype, "attributes");
+    w.Document.prototype.createElement = () => { throw new Error("createElement was read by name"); };
+    w.DocumentFragment.prototype.querySelectorAll = () => { throw new Error("querySelectorAll was read by name"); };
+    fromHost({ type: "set", html: '<form name="createElement" action="a" target="_top" data-kept="yes"><input name="localName"><input name="attributes"></form><p id="after">after</p>' });
+    expect(sent.at(-1)).toMatchObject({ event: "rendered", elements: 1, text: "after" });
+    fromHost({ type: "set", html: "<p>second</p>" });
+    expect(root.innerHTML).toBe("<p>second</p>");
+    expect(root.querySelector("form")).toBeNull();
+  });
   it("cancels a click on a link, so nothing can navigate the frame", () => {
     const { w, fromHost, root } = boot();
     fromHost({ type: "set", html: '<a id="l">link</a>' });

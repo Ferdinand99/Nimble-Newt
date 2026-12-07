@@ -4,7 +4,7 @@
 // handlers, and every load and send, whatever the markup says, and the test in e2e/ shows it holds with this step
 // left out. What this step adds is hygiene and a size limit the document cannot cheat on: no script, frames, objects,
 // forms, media, SVG, `<meta>`, `<link>` or `<base>`; no attribute that carries a URL (a panel has no links, images or
-// forms, so nothing needs one); no `style` text that fetches (`url()`, `@import`); inputs of a few harmless types; at
+// forms, so nothing needs one); no CSS escapes (a backslash) and no `url()`, `@import`, `image-set()`, `image()`, `src()` or `-webkit-text-security` in `style` text; no `rel` or `autocomplete`; inputs of a few harmless types; at
 // most `LIMITS.panelElements` elements nested at most `LIMITS.panelDepth` deep. `data-*` and `aria-*` stay: `data-action`
 // is how a control talks to the extension, `aria-*` is for screen readers. `style` elements and attributes stay, so the
 // markup can be styled.
@@ -23,7 +23,7 @@ const FORBID_ATTR = [
   "href", "src", "srcset", "sizes", "data", "action", "formaction", "ping", "target", "background", "poster", "srcdoc", "xlink:href",
   "is", "nonce", "slot", "part", "exportparts", "autofocus", "form", "formtarget", "formmethod", "formenctype", "accesskey",
   "contenteditable", "popover", "popovertarget", "popovertargetaction", "draggable", "inert", "usemap", "loading", "fetchpriority",
-  "referrerpolicy", "crossorigin", "list",
+  "referrerpolicy", "crossorigin", "list", "rel", "autocomplete",
 ];
 
 /** The `type` of an `<input>` that is kept; any other (file, image, password, hidden, submit, ...) becomes a plain text field. */
@@ -39,9 +39,18 @@ const CONFIG: Config & { RETURN_DOM: true } = {
   RETURN_DOM: true,
 };
 
-/** Takes the fetching parts out of CSS text. The policy refuses them anyway. */
+/**
+ * Takes the fetching parts out of CSS text, after the second look in the panel does the same (`defang` in panelDoc.ts). CSS escapes
+ * are refused outright: a panel has no use for them, and `u\rl(`, `\75 rl(` or `@\69mport` would hide a function name from any
+ * pattern. Then what fetches (`url()`, `image-set()`, `image()`, `src()`, `@import`) is renamed, and so is `-webkit-text-security`,
+ * which turns a text field into a password look-alike. The policy refuses all of it anyway; this is not the barrier.
+ */
 export function defang(css: string): string {
-  return css.replace(/@import/gi, "@blocked").replace(/url\s*\(/gi, "blocked(").replace(/image-set\s*\(/gi, "blocked(").replace(/expression\s*\(/gi, "blocked(");
+  return css
+    .replaceAll(String.fromCharCode(92), "")
+    .replace(/@import/gi, "@blocked")
+    .replace(/(url|image-set|image|src|expression)\s*\(/gi, "blocked(")
+    .replace(/text-security/gi, "blocked");
 }
 
 let purifier: Purifier | null = null;
@@ -79,5 +88,8 @@ export function cleanPanelHtml(html: string): CleanPanelHtml {
   };
   walk(body, 0);
   if (deepest > LIMITS.panelDepth) throw new Error(`the panel is nested too deeply (at most ${LIMITS.panelDepth} levels)`);
-  return { html: body.innerHTML, elements };
+  // What the panel is sent is what it will refuse above its own limit: `&` becomes `&amp;`, so markup under the app's byte limit can grow.
+  const out = body.innerHTML;
+  if (out.length > LIMITS.panelCleanChars) throw new Error(`the cleaned panel is too large (at most ${LIMITS.panelCleanChars} characters)`);
+  return { html: out, elements };
 }

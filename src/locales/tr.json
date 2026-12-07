@@ -599,6 +599,7 @@
  "ext.invalid": "Uzantı yüklenemiyor: {error}",
  "ext.builtinId": "Bu kimlik yerleşik bir uzantıya ait.",
  "ext.stopped": "“{name}” hatalı çalıştığı için durduruldu. Uzantılar bölümünden yeniden açın.",
+ "ext.panelClosed": "“{name}” paneli yanıt vermeyi bıraktığı için kapatıldı. Yeniden açabilirsiniz.",
  "ext.noHandler": "Uzantı “{command}” komutunu kaydetmedi.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Açık sekmenin metnini, seçimini ve dosya adını oku",

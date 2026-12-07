@@ -30,12 +30,28 @@ export const PANEL_BOOTSTRAP = `
   var ACTION = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
   var FILTER = true; // only the checks in e2e/ turn this off, to show what the policy does alone
   var send = function (m) { host.postMessage(m, "*"); };
-  var makeTemplate = function () { return document.createElement("template"); };
+  // Everything the markup could shadow is taken out of the prototypes before any markup exists: a <form name="createElement">
+  // (or a control named "localName" or "attributes" inside one) shadows properties of the form, and of the document it is
+  // in, so no property of an element or of the document that came from markup is read in this script by its own name.
+  var doc = document;
+  var getter = function (proto, name) { return Object.getOwnPropertyDescriptor(proto, name).get; };
+  var createEl = Document.prototype.createElement;
   var getAttr = Element.prototype.getAttribute;
+  var setAttr = Element.prototype.setAttribute;
   var closest = Element.prototype.closest;
   var contains = Node.prototype.contains;
   var removeAttr = Element.prototype.removeAttribute;
   var removeEl = Element.prototype.remove;
+  var getLocalName = getter(Element.prototype, "localName");
+  var getAttributes = getter(Element.prototype, "attributes");
+  var getMapLength = getter(NamedNodeMap.prototype, "length");
+  var mapItem = NamedNodeMap.prototype.item;
+  var getAttrName = getter(Attr.prototype, "name");
+  var getContent = getter(HTMLTemplateElement.prototype, "content");
+  var setInner = Object.getOwnPropertyDescriptor(Element.prototype, "innerHTML").set;
+  var textDesc = Object.getOwnPropertyDescriptor(Node.prototype, "textContent");
+  var findAll = DocumentFragment.prototype.querySelectorAll;
+  var BACKSLASH = String.fromCharCode(92);
 
   // Defence in depth, and not the barrier: there is no script here but this one, so these are never reached. The
   // network and WebRTC constructors are removed from the window anyway.
@@ -52,20 +68,34 @@ export const PANEL_BOOTSTRAP = `
   // navigation of this frame itself (a link the user clicks, a <meta http-equiv="refresh">): CSP has no way to refuse
   // that in WebView2 or WKWebView (checked in e2e/), so what could navigate is taken out here, and a click on a link is
   // cancelled. The markup is parsed once, in an inert template, and the very nodes that were checked are put in the page.
+  // Forms go first, by what they are (instanceof), then everything else by name through the captured getters.
   var BLOCK = /^(script|meta|base|link|iframe|frame|frameset|object|embed|applet|portal|fencedframe|form|img|picture|video|audio|source|track|canvas|map|area|dialog|svg|math|template|noscript|slot|title|head|body|html|keygen)$/;
-  var DROP = /^(on.*|href|src|srcset|action|formaction|ping|target|background|poster|srcdoc|xlink:href|data|is|nonce|slot|part|exportparts|popover|popovertarget|popovertargetaction)$/;
+  var DROP = /^(on.*|href|src|srcset|action|formaction|formmethod|formtarget|formenctype|formnovalidate|form|ping|target|background|poster|srcdoc|xlink:href|data|is|nonce|slot|part|exportparts|popover|popovertarget|popovertargetaction|rel|autocomplete)$/;
+  // CSS escapes are refused (a panel has no use for them, and they hide a function name from a filter), then what fetches
+  // or turns a field into a password look-alike is renamed. The policy governs CSS anyway; this is the second look.
+  function defang(css) {
+    return css.split(BACKSLASH).join("").replace(/@import/gi, "@blocked").replace(/(url|image-set|image|src|expression)[(]/gi, "blocked(").replace(/text-security/gi, "blocked");
+  }
   function filtered(markup) {
-    var t = makeTemplate();
-    t.innerHTML = markup;
-    var all = t.content.querySelectorAll("*");
+    var t = createEl.call(doc, "template");
+    setInner.call(t, markup);
+    var content = getContent.call(t);
+    var all = findAll.call(content, "*");
     for (var i = 0; i < all.length; i++) {
       var el = all[i];
-      if (BLOCK.test(el.localName)) { removeEl.call(el); continue; }
+      var tag = getLocalName.call(el);
+      if (el instanceof HTMLFormElement || BLOCK.test(tag)) { removeEl.call(el); continue; }
       var names = [];
-      for (var j = 0; j < el.attributes.length; j++) names.push(el.attributes[j].name);
-      for (var k = 0; k < names.length; k++) if (DROP.test(names[k].toLowerCase())) removeAttr.call(el, names[k]);
+      var map = getAttributes.call(el);
+      for (var j = 0, n = getMapLength.call(map); j < n; j++) names.push(getAttrName.call(mapItem.call(map, j)));
+      for (var k = 0; k < names.length; k++) {
+        var name = names[k].toLowerCase();
+        if (DROP.test(name)) removeAttr.call(el, names[k]);
+        else if (name === "style") setAttr.call(el, names[k], defang(getAttr.call(el, names[k])));
+      }
+      if (tag === "style") textDesc.set.call(el, defang(textDesc.get.call(el)));
     }
-    return t.content;
+    return content;
   }
   if (FILTER) {
     root.addEventListener("click", function (e) {
@@ -83,7 +113,7 @@ export const PANEL_BOOTSTRAP = `
   var TEXT = /^(text|search|email|url|tel|number)$/;
   var CHOICE = /^(checkbox|radio|range|color|date|time|datetime-local|month|week)$/;
   function kindOf(el) {
-    var tag = el.localName;
+    var tag = getLocalName.call(el);
     if (tag === "textarea") return "input";
     if (tag === "select") return "change";
     if (tag === "input") {
@@ -96,7 +126,8 @@ export const PANEL_BOOTSTRAP = `
   function valueOf(el) {
     var t = String(getAttr.call(el, "type") || "").toLowerCase();
     if (t === "checkbox" || t === "radio") return el.checked ? "true" : "false";
-    var v = el.localName === "input" || el.localName === "textarea" || el.localName === "select" ? el.value : getAttr.call(el, "data-value");
+    var tag = getLocalName.call(el);
+    var v = tag === "input" || tag === "textarea" || tag === "select" ? el.value : getAttr.call(el, "data-value");
     return typeof v === "string" ? v.slice(0, MAX_VALUE) : "";
   }
   // The element with a data-action that an event is about, if it sends this kind of event.
@@ -167,7 +198,7 @@ export const PANEL_BOOTSTRAP = `
  * a test checks it, and says what it must be after the script is changed.
  */
 export const PANEL_CSP =
-  "default-src 'none'; script-src 'sha256-tLd51Ui1YWXvAPey93QXpBe7F/I7wVC6iocsFeBLQ1E='; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; manifest-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
+  "default-src 'none'; script-src 'sha256-boO7QWi7mJ9EO5O5qZ0xnrwy5NUt44JNS3mkmMIvmSc='; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; manifest-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'";
 
 /** The look of a panel: the app's tokens (same names with an `nn-` prefix, light and dark), and plain defaults for common elements. */
 export const PANEL_STYLE = `
@@ -189,12 +220,13 @@ hr{border:0;border-top:1px solid var(--nn-line)}
 
 /**
  * The document of a panel, as the app stages it. `bootstrap` and `csp` can be replaced for the checks in e2e/ (a
- * control with a looser policy, a document without the pinned script).
+ * control with a looser policy, a document without the pinned script). `meta` leaves the policy out of the document, so that only
+ * the header of the scheme handler applies it (the self-test in the real app stages such a document).
  */
-export function panelDocument(bootstrap: string = PANEL_BOOTSTRAP, csp: string = PANEL_CSP): string {
+export function panelDocument(bootstrap: string = PANEL_BOOTSTRAP, csp: string = PANEL_CSP, meta = true): string {
   return [
     '<!doctype html><html lang="en" dir="ltr"><head><meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
+    meta ? `<meta http-equiv="Content-Security-Policy" content="${csp}">` : "",
     '<meta name="color-scheme" content="light dark"><title></title>',
     `<style>${PANEL_STYLE}</style></head><body><main id="nn-root"></main>`,
     `<script>${bootstrap}</script></body></html>`,

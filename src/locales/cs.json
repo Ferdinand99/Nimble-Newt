@@ -599,6 +599,7 @@
  "ext.invalid": "Rozšíření nelze nainstalovat: {error}",
  "ext.builtinId": "Tento identifikátor patří vestavěnému rozšíření.",
  "ext.stopped": "Rozšíření „{name}“ bylo zastaveno kvůli nesprávnému chování. Znovu ho zapnete v části Rozšíření.",
+ "ext.panelClosed": "Panel rozšíření „{name}“ byl zavřen, protože přestal odpovídat. Můžete ho otevřít znovu.",
  "ext.noHandler": "Rozšíření nezaregistrovalo příkaz „{command}“.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Číst text, výběr a název souboru otevřené karty",

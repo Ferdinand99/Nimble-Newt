@@ -56,6 +56,21 @@ window.nnSet = function (html, clean) {
 document.body.append(f);
 </script></body></html>`;
 
+/**
+ * The `frame-src` rule of the app (src-tauri/tauri.conf.json), which stops a navigation of a panel's frame, with the sources
+ * that name the scheme of the staged documents mapped to the doc server of the test. Anything else in the app's rule is a
+ * source this harness does not know how to stand in for, and fails the run: loosen the app's rule and the panel checks say so.
+ */
+function appFrameRule(docPort: number): string {
+  const conf = JSON.parse(readFileSync(fileURLToPath(new URL("../src-tauri/tauri.conf.json", import.meta.url)), "utf8")) as { app: { security: { csp: string } } };
+  const rule = conf.app.security.csp.split(";").map((d) => d.trim().split(" ")).find((d) => d[0] === "frame-src");
+  if (!rule) throw new Error("the app's policy has no frame-src rule, so nothing stops a panel's frame from navigating");
+  for (const source of rule.slice(1)) {
+    if (!["nnext:", "http://nnext.localhost", "https://nnext.localhost"].includes(source)) throw new Error(`the app's frame-src allows ${source}, which the panel checks do not stand in for`);
+  }
+  return `http://127.0.0.1:${docPort}`;
+}
+
 export interface PanelServers {
   hostPort: number;
   docPort: number;
@@ -79,7 +94,7 @@ export async function startPanelServers(): Promise<PanelServers> {
     if (!url.startsWith("/host.html")) return void res.writeHead(404).end();
     const headers: Record<string, string> = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" };
     // The app's own policy says which frames it may show: only the scheme that serves the staged documents (here: the doc server).
-    if (new URL(url, "http://x").searchParams.get("hostcsp") !== "0") headers["Content-Security-Policy"] = `default-src 'self'; script-src 'self' 'unsafe-inline'; frame-src http://127.0.0.1:${docPort}`;
+    if (new URL(url, "http://x").searchParams.get("hostcsp") !== "0") headers["Content-Security-Policy"] = `default-src 'self'; script-src 'self' 'unsafe-inline'; frame-src ${appFrameRule(docPort)}`;
     res.writeHead(200, headers).end(HOST_PAGE);
   });
   const doc = await listen((req, res) => {

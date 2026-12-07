@@ -599,6 +599,7 @@
  "ext.invalid": "Utvidelsen kan ikke installeres: {error}",
  "ext.builtinId": "Den id-en tilhører en innebygd utvidelse.",
  "ext.stopped": "«{name}» ble stoppet fordi den oppførte seg dårlig. Slå den på igjen under Utvidelser.",
+ "ext.panelClosed": "Panelet til «{name}» ble lukket fordi det sluttet å svare. Du kan åpne det igjen.",
  "ext.noHandler": "Utvidelsen registrerte ikke «{command}».",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Lese teksten, markeringen og filnavnet til den åpne fanen",

@@ -599,6 +599,7 @@
  "ext.invalid": "Nie można zainstalować rozszerzenia: {error}",
  "ext.builtinId": "Ten identyfikator należy do wbudowanego rozszerzenia.",
  "ext.stopped": "Rozszerzenie „{name}” zostało zatrzymane z powodu nieprawidłowego działania. Włącz je ponownie w Rozszerzeniach.",
+ "ext.panelClosed": "Panel „{name}” został zamknięty, bo przestał odpowiadać. Możesz otworzyć go ponownie.",
  "ext.noHandler": "Rozszerzenie nie zarejestrowało „{command}”.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Odczyt tekstu, zaznaczenia i nazwy pliku otwartej karty",

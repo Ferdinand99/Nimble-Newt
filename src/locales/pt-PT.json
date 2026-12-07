@@ -599,6 +599,7 @@
  "ext.invalid": "Não é possível instalar a extensão: {error}",
  "ext.builtinId": "Este ID pertence a uma extensão integrada.",
  "ext.stopped": "“{name}” foi interrompida por mau funcionamento. Ative-a novamente em Extensões.",
+ "ext.panelClosed": "O painel de “{name}” foi fechado porque deixou de responder. Pode abri-lo novamente.",
  "ext.noHandler": "A extensão não registou “{command}”.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Ler o texto, a seleção e o nome do ficheiro do separador aberto",

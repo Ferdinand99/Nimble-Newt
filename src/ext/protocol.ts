@@ -25,6 +25,8 @@ export const LIMITS = {
   eventChars: 300,
   /** A panel's markup, in bytes, as the extension sends it (before it is cleaned). */
   panelHtmlBytes: 256 * 1024,
+  /** The most characters the panel's document takes in one go, so the most the cleaned markup may have (it can be longer than what was sent: `&` becomes `&amp;`). Kept equal to MAX_HTML in panelDoc.ts by a test. */
+  panelCleanChars: 262_144,
   /** What is left of a panel's markup after cleaning: elements, and how deep they nest. */
   panelElements: 5_000,
   panelDepth: 64,

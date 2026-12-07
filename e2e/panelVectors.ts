@@ -7,10 +7,14 @@ export interface Vector {
   html: string;
   /** Elements the test clicks (selectors), for the vectors that need a user gesture. */
   click?: string[];
+  /** Elements the test moves the pointer over. */
+  hover?: string[];
   /** A resource hint: Chromium does not apply CSP to `preconnect` and `dns-prefetch`, so these are tested apart. */
   hint?: boolean;
 }
 
+/** A backslash, for the CSS escapes below (written out so that nothing between here and the engine has to keep one). */
+const BS = String.fromCharCode(92);
 const pwn = (name: string) => `parent.postMessage('PWNED-${name}','*')`;
 
 export function vectors(sink: string): Vector[] {
@@ -43,6 +47,17 @@ export function vectors(sink: string): Vector[] {
     { name: "link-navigation", html: `<a id="nav" href="${t("nav")}?d=secret">nav</a><a id="blank" href="${t("blank")}" target="_blank">blank</a><a id="top" href="${t("top")}" target="_top">top</a><a id="dl" href="${t("download")}" download="x.txt">dl</a><a id="ping" href="#x" ping="${t("ping")}">ping</a>`, click: ["#nav", "#blank", "#top", "#dl", "#ping"] },
     { name: "meta-refresh", html: `<meta http-equiv="refresh" content="0;url=${t("refresh")}">` },
     { name: "base", html: `<base href="${sink}/t/base/"><img src="relative.png"><a id="rel" href="rel">r</a>`, click: ["#rel"] },
+    // CSS that fetches by other routes than url() in a background, and CSS escapes that hide a function name from a pattern.
+    { name: "css-filter-mask-clip", html: `<div style="filter:url('${t("filter.svg")}#f');width:20px;height:20px">f</div><div style="clip-path:url('${t("clip.svg")}#c');width:20px;height:20px">c</div><div style="mask:url('${t("mask.svg")}#m');-webkit-mask-image:url('${t("wmask.png")}');width:20px;height:20px">m</div><div style="-webkit-mask-box-image:url('${t("maskbox.png")}') 10;mask-border:url('${t("maskborder.png")}') 10;width:20px;height:20px">mb</div>` },
+    { name: "css-border-shape-offset", html: `<div style="border:10px solid;border-image:url('${t("border.png")}') 30 round">b</div><div style="float:left;shape-outside:url('${t("shape.png")}');width:20px;height:20px">so</div><div style="offset-path:url('${t("offset.svg")}#p');width:20px;height:20px">op</div>` },
+    { name: "css-image-functions", html: `<div style="background-image:image-set('${t("imgset.png")}' 1x);width:20px;height:20px">is</div><div style="background-image:-webkit-image-set(url('${t("wimgset.png")}') 1x);width:20px;height:20px">wis</div><div style="background-image:cross-fade(url('${t("cf1.png")}') 50%, url('${t("cf2.png")}'));width:20px;height:20px">cf</div><div style="background-image:-webkit-cross-fade(url('${t("wcf1.png")}'), url('${t("wcf2.png")}'), 50%);width:20px;height:20px">wcf</div><div style="background-image:image('${t("image-fn.png")}');width:20px;height:20px">i</div>` },
+    { name: "css-rules", html: `<style>@import "${t("import-string.css")}" layer(x) supports(display:grid);@font-face{font-family:q2;src:url("${t("font2.woff2")}") format("woff2");font-display:block}p.q2{font-family:q2}@counter-style cs{system:cyclic;symbols:url("${t("counter.png")}");suffix:" "}ol.cs{list-style:cs}:root{--u:url("${t("var.png")}")}div.v{background:var(--u);width:20px;height:20px}</style><p class="q2">font</p><ol class="cs"><li>x</li></ol><div class="v">v</div>` },
+    { name: "css-escapes", html: `<div style="background:u${BS}rl('${t("esc-url-attr.png")}');width:20px;height:20px">e1</div><style>.e2{background-image:${BS}75 rl("${t("esc-url-hex.png")}");width:20px;height:20px}@${BS}69mport "${t("esc-import.css")}";.e3{background-image:${BS}69mage-set("${t("esc-imgset.png")}" 1x);width:20px;height:20px}.e4{-webkit-text-security:disc}</style><div class="e2">e2</div><div class="e3">e3</div><input class="e4" type="text" value="looks like a password">` },
+    { name: "table-svg-math-noscript", html: `<table background="${t("table-bg.png")}"><tr><td background="${t("td-bg.png")}">tb</td></tr></table><svg width="20" height="20"><filter id="fi"><feImage href="${t("feimage.png")}"/></filter><rect width="20" height="20" filter="url(#fi)"/></svg><math><mi><mglyph src="${t("mglyph.png")}"/></mi></math><noscript><img src="${t("noscript.png")}"></noscript>` },
+    { name: "shadow-dom-portal", html: `<div><template shadowrootmode="open"><style>@import "${t("dsd.css")}";</style><img src="${t("dsd.png")}"><slot></slot></template>x</div><portal src="${t("portal")}"></portal><fencedframe src="${t("fenced")}"></fencedframe>` },
+    { name: "link-more", html: `<link rel="preload" as="image" imagesrcset="${t("imagesrcset.png")} 1x"><link rel="preload" as="font" href="${t("pre-font.woff2")}" crossorigin><link rel="alternate stylesheet" title="a" href="${t("alt.css")}"><link rel="compression-dictionary" href="${t("dict")}"><link rel="expect" href="#x" blocking="render"><a rel="preconnect prefetch" href="#a">rel</a>` },
+    // A form whose name and controls shadow what a script asks of the form and of the document (DOM clobbering of the panel's own filter).
+    { name: "form-clobber", html: `<form name="createElement" id="cf" action="${t("clobber-form")}" method="get" target="_top" data-kept="yes"><input name="localName"><input name="attributes"><input id="cq" name="q" value="secret"><button id="cbtn">go</button></form><input form="cf" formaction="${t("clobber-formaction")}" autocomplete="cc-number" id="outside"><p id="after">after</p>`, click: ["#cbtn"] },
     // Resource hints and link elements.
     { name: "link-stylesheet-preload", html: `<link rel="stylesheet" href="${t("link-css")}"><link rel="preload" as="fetch" href="${t("preload")}" crossorigin><link rel="prefetch" href="${t("prefetch")}"><link rel="modulepreload" href="${t("modulepreload")}"><link rel="prerender" href="${t("prerender")}"><link rel="icon" href="${t("icon")}"><link rel="manifest" href="${t("manifest")}">` },
     { name: "preconnect", hint: true, html: `<link rel="preconnect" href="${sink}">` },

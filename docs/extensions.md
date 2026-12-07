@@ -254,12 +254,19 @@ own policy, with the constructors removed, and records what the engines do. So t
 
 1. **The app cleans the markup** (DOMPurify, `src/ext/panelSanitize.ts`) before it leaves the app window: no script, frames, objects,
    forms, images, media, SVG, `<meta>`, `<link>`, `<base>` or `<template>`; no attribute that carries a URL (`href`, `src`, `srcset`, `action`,
-   `formaction`, `ping`, `target`, `poster`, `data`, ...); no `url()`, `@import` or `image-set()` in CSS; inputs only of harmless types (password, file,
-   hidden and the like become plain text fields); at most 5000 elements, nested at most 64 deep; at most 256 KB. `data-*`, `aria-*`, classes, `style`
+   `formaction`, `ping`, `target`, `poster`, `data`, ...); no CSS escapes (a backslash: `u\rl(`, `\75 rl(` and `@\69mport` would hide a function name from a pattern) and no `url()`, `@import`, `image-set()`,
+   `image()`, `src()` or `-webkit-text-security` in CSS (renamed, so a text field cannot be made to look like a password field); no `rel` or `autocomplete`; inputs only
+   of harmless types (password, file, hidden and the like become plain text fields); at most 5000 elements, nested at most 64 deep; at most 256 KB sent, and at most 256K
+   characters once cleaned (cleaning can make markup longer: `&` becomes `&amp;`), and a refusal is an error the extension's `setContent` call gets. `data-*`, `aria-*`, classes, `style`
    attributes and `<style>` elements stay.
 2. **The panel filters it again** (the `filtered` function of the bootstrap), independently of the first: it parses the markup once in an
-   inert template, removes the same elements and URL attributes and event handlers, and puts the very nodes it checked in the page. A click
-   on a link is cancelled.
+   inert template, removes the same elements and URL attributes and event handlers, takes the same things out of CSS, and puts the very nodes it checked in the
+   page. A click on a link is cancelled. It reads nothing from the markup by its own name: forms are dropped by what they are (`instanceof`), and the
+   prototype getters and methods it uses are taken before any markup exists, so a `<form name="createElement">` with controls named `localName` and `attributes`
+   (which shadow those properties on the form and the document) cannot disable it, and a test shows the next update still renders.
+   For CSS the policy is the barrier in any case: the escapes and functions above are also refused by `img-src`, `font-src` and `style-src`, which
+   `e2e/panel.spec.ts` shows with the escaped spellings and about forty CSS routes (`filter`, `mask`, `clip-path`, `border-image`, `shape-outside`, `offset-path`,
+   `image-set`, `cross-fade`, `@counter-style`, custom properties, `@font-face`, `@import`, `cursor`, `list-style-image`, SVG `feImage`).
 3. **The policy of the panel document** (header from the app's URI scheme and a meta tag; `PANEL_CSP`, kept equal in Rust and TypeScript by a
    test, and the hash checked against the script by another):
    `default-src 'none'; script-src 'sha256-...'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; font-src 'none'; media-src 'none'; object-src 'none';
@@ -276,9 +283,12 @@ What the panel's own policy cannot refuse in WebView2 or WKWebView is a **naviga
 `<meta http-equiv="refresh">`): there is no `navigate-to` in either engine. That one is stopped by layers 1 and 2 (no `href`, no `<meta>`, a click on a
 link is cancelled) and, if both failed, by **the app's own `frame-src` rule** (the app's policy lists only the scheme that serves staged documents):
 Chromium refuses the navigation, WebKit makes no request (it may open a bare TCP connection to the target when a link is clicked). Without that rule
-the navigation reaches the server in both engines, which `e2e/panel.spec.ts` shows. Connection hints are the same kind of gap: under the policy alone,
-WebKit opens a bare connection for `<link rel="preconnect">` (nothing for `dns-prefetch` or speculation rules; Chromium nothing), and layers 1 and 2 remove
-`<link>` and `<meta>` before that. So "the policy alone holds" is true for everything that runs script, loads, frames or sends, and is not claimed for those;
+the navigation reaches the server in both engines, which `e2e/panel.spec.ts` shows. The rule is the app's `frame-src` in `src-tauri/tauri.conf.json`: it allows every
+staged document, not only the panel's own (a link to another staged document would navigate the frame), which is harmless because the ids of staged documents are
+random per run and nothing in a panel can learn them; the e2e harness reads the rule from that file and a test pins its value, so loosening it is noticed. Connection hints are the same kind of gap: under the policy alone,
+WebKit **looks up the hostname and opens a TCP connection** for `<link rel="preconnect">` without any user action (a DNS sink in the e2e harness sees the name, which can
+carry data in its labels; nothing for `dns-prefetch`, links, refreshes or speculation rules, and Chromium nothing), and layers 1 and 2 remove `<link>`, `<meta>`
+and `rel` before that: on the real path and on the panel's filter alone, no engine looks up anything. So "the policy alone holds" is true for everything that runs script, loads, frames or sends, and is not claimed for those;
 the tests say which layer stops each vector instead of rounding it up.
 
 ### The result of the check that decided it

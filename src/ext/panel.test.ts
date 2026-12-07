@@ -110,7 +110,7 @@ describe("PanelFrame", () => {
     await fromFrame({ event: "rendered", elements: 4, text: "Words 4" });
     await fromFrame({ event: "violation", directive: "img-src" });
     await fromFrame({ event: "violation", directive: "img-src" });
-    expect(frame.stats).toEqual({ rendered: 1, elements: 4, text: "Words 4", violations: { "img-src": 2 } });
+    expect(frame.stats).toEqual({ ready: 1, rendered: 1, elements: 4, text: "Words 4", violations: { "img-src": 2 } });
   });
 
   it("removes the frame and says so when it floods the app with messages", async () => {

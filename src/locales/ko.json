@@ -599,6 +599,7 @@
  "ext.invalid": "확장 프로그램을 설치할 수 없어요: {error}",
  "ext.builtinId": "기본 제공 확장 프로그램이 사용 중인 ID예요.",
  "ext.stopped": "“{name}”이 오작동하여 중지되었어요. 확장 프로그램에서 다시 켤 수 있어요.",
+ "ext.panelClosed": "“{name}”의 패널이 응답하지 않아 닫혔습니다. 다시 열 수 있습니다.",
  "ext.noHandler": "확장 프로그램이 “{command}”을 등록하지 않았어요.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "열린 탭의 텍스트, 선택 영역, 파일 이름 읽기",

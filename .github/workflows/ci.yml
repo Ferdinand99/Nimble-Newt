@@ -144,6 +144,12 @@ jobs:
           key: lf-bridge
       - run: cargo build -p nimble-core --example lf_bridge
       - run: npx playwright install --with-deps chromium webkit
+      # panel.spec.ts watches the DNS lookups of the two browsers (a leak by hostname does not show at a numeric address): a
+      # listener on 127.0.0.1:53 (started by the global setup) answers every name with 127.0.0.1, and the resolver points at it.
+      - name: Point the resolver at the test DNS sink
+        run: |
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
+          echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
       - run: npm run test:sandbox
 
   build:

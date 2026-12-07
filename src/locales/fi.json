@@ -599,6 +599,7 @@
  "ext.invalid": "Laajennusta ei voi asentaa: {error}",
  "ext.builtinId": "Tämä tunnus kuuluu sisäänrakennetulle laajennukselle.",
  "ext.stopped": "”{name}” pysäytettiin virheellisen toiminnan vuoksi. Ota se uudelleen käyttöön Laajennukset-näkymässä.",
+ "ext.panelClosed": "Laajennuksen “{name}” paneeli suljettiin, koska se lakkasi vastaamasta. Voit avata sen uudelleen.",
  "ext.noHandler": "Laajennus ei rekisteröinyt komentoa ”{command}”.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Lukea avoimen välilehden teksti, valinta ja tiedostonimi",

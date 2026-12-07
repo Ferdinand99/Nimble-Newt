@@ -1,4 +1,5 @@
 import { EditorSelection } from "@codemirror/state";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { closeSidebarPanel, openSidebarPanel } from "../app/panels";
 import { workspace } from "../app/workspace";
 import { api, errorMessage, type InspectedExtension, type InstalledExtension, type ExtManifest } from "../lib/api";
@@ -11,7 +12,7 @@ import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
 import { BUILTIN } from "./builtin";
 import { ActionGate, PanelFrame, type PanelEnv } from "./panel";
-import { panelDocument } from "./panelDoc";
+import { PANEL_BOOTSTRAP, PANEL_CSP, panelDocument } from "./panelDoc";
 import { LIMITS, PANEL_COMMAND, RateLimiter, type Permission } from "./protocol";
 import { setExtensionCommands, splitCommandId, splitPanelId, type ExtCommand } from "./registry";
 import { Sandbox } from "./sandbox";
@@ -278,7 +279,8 @@ async function openPanel(extId: string, panelId: string): Promise<void> {
       onDead: (reason: string) => {
         if (openPanelState === open) openPanelState = null;
         closeSidebarPanel();
-        toast(t("ext.stopped", { name: rec.name }), "warning", 8000);
+        // Only the panel is gone: the extension stays enabled, and the panel can be opened again.
+        toast(t("ext.panelClosed", { name: rec.name }), "warning", 8000);
         console.warn(`panel of ${rec.id} removed: ${reason}`);
       },
     };
@@ -458,26 +460,43 @@ async function panelSelfTest(): Promise<{ ok: boolean; message: string }> {
   const filtered = new PanelFrame("self-test", none);
   // The hostile markup goes in the document, after the panel's own script: the parser meets it with nothing but the policy in the way.
   const inDocument = new PanelFrame("self-test", none, panelDocument().replace("</body>", `${INERT_HOSTILE_HTML}</body>`));
+  // The same without the policy as a meta tag: only the header of the scheme handler can refuse it (and the pinned script only runs if the header allows it).
+  const headerOnly = new PanelFrame("self-test", none, panelDocument(PANEL_BOOTSTRAP, PANEL_CSP, false).replace("</body>", `${INERT_HOSTILE_HTML}</body>`));
+  // A navigation the document attempts by itself (a refresh), to a staged document of ours that the app's frame rule allows,
+  // and to an address it must refuse. Only the first can be seen from here, which shows that a navigation would have been seen.
+  const nextId = await api.sandboxStage(panelDocument(), "panel");
+  const toStaged = new PanelFrame("self-test", none, panelDocument(PANEL_BOOTSTRAP, PANEL_CSP, false).replace("</body>", `<meta http-equiv="refresh" content="0;url=${convertFileSrc(nextId, "nnext")}"></body>`));
+  const toOutside = new PanelFrame("self-test", none, panelDocument(PANEL_BOOTSTRAP, PANEL_CSP, false).replace("</body>", `<meta http-equiv="refresh" content="0;url=https://127.0.0.1:9/"></body>`));
   try {
     await filtered.mount(holder, panelEnv());
-    filtered.setContentUnchecked(`${INERT_HOSTILE_HTML}\n${NAVIGATING_HOSTILE_HTML}<p id="alive">alive</p>`);
+    filtered.setContentUnchecked(`${INERT_HOSTILE_HTML}
+${NAVIGATING_HOSTILE_HTML}<p id="alive">alive</p>`);
     if (!(await until(() => filtered.stats.rendered >= 1, 5_000))) return { ok: false, message: "the hostile panel did not render at all" };
     await inDocument.mount(holder, panelEnv());
-    await sleep(2_000); // give a late handler, frame or request time to show itself
+    await headerOnly.mount(holder, panelEnv());
+    await toStaged.mount(holder, panelEnv());
+    await toOutside.mount(holder, panelEnv());
+    await sleep(2_000); // give a late handler, frame, request or refresh time to show itself
     if (canary.length) return { ok: false, message: `hostile markup ran: ${canary.join(",")}` };
     // The panel's filter keeps the good markup and takes the script out of the page: its text is no longer in what the page shows.
     if (!/alive/.test(filtered.stats.text) || /PWNED/.test(filtered.stats.text)) return { ok: false, message: `the panel's filter left script in the page: ${filtered.stats.text.slice(0, 80)}` };
     // In the document itself the policy must have refused the scripts, handlers and loads (the names differ a little between engines).
-    const seen = Object.keys(inDocument.stats.violations);
-    const summary = seen.map((d) => `${d}x${inDocument.stats.violations[d]}`).join(",");
-    if (!seen.some((d) => d.startsWith("script-src")) || !seen.includes("img-src")) return { ok: false, message: `the policy reported too little: ${summary || "nothing"}` };
-    return { ok: true, message: `panel shows "${shown.slice(0, 40)}", hostile markup refused (${summary})` };
+    const summarize = (f: PanelFrame) => Object.keys(f.stats.violations).map((d) => `${d}x${f.stats.violations[d]}`).join(",");
+    for (const [what, f] of [["the policy", inDocument], ["the header alone", headerOnly]] as const) {
+      const seen = Object.keys(f.stats.violations);
+      if (!seen.some((d) => d.startsWith("script-src")) || !seen.includes("img-src")) return { ok: false, message: `${what} reported too little: ${summarize(f) || "nothing"}` };
+    }
+    // The refresh to a staged document is a navigation that works (a second document says ready in the same frame); the one to an outside address must not load anything.
+    if (toStaged.stats.ready < 2) return { ok: false, message: "a refresh to a staged document did not navigate, so the navigation check proves nothing" };
+    if (toOutside.stats.ready !== 1) return { ok: false, message: "a refresh to an outside address loaded a document" };
+    const stayed = await toOutside.probe();
+    return { ok: true, message: `panel shows "${shown.slice(0, 40)}", hostile markup refused (${summarize(inDocument)}; header only: ${summarize(headerOnly)}), refresh outside loaded nothing (frame ${stayed ? "stayed" : "was replaced by an error page"})` };
   } catch (e) {
     return { ok: false, message: errorMessage(e) };
   } finally {
     window.removeEventListener("message", listen);
-    filtered.destroy();
-    inDocument.destroy();
+    for (const f of [filtered, inDocument, headerOnly, toStaged, toOutside]) f.destroy();
+    void api.sandboxRelease(nextId).catch(() => {});
     holder.remove();
   }
 }

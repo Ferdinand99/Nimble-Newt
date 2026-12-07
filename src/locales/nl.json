@@ -599,6 +599,7 @@
  "ext.invalid": "De extensie kan niet worden geïnstalleerd: {error}",
  "ext.builtinId": "Die id is van een ingebouwde extensie.",
  "ext.stopped": "“{name}” is gestopt omdat de extensie zich misdroeg. Schakel de extensie weer in bij Extensies.",
+ "ext.panelClosed": "Het paneel van “{name}” is gesloten omdat het niet meer reageerde. Je kunt het opnieuw openen.",
  "ext.noHandler": "De extensie heeft “{command}” niet geregistreerd.",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "De tekst, selectie en bestandsnaam van het geopende tabblad lezen",

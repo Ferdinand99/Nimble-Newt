@@ -13,9 +13,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test as base, type Page } from "@playwright/test";
 import { PANEL_BOOTSTRAP, PANEL_CSP } from "../src/ext/panelDoc";
+import { dnsAvailable, dnsQueries } from "./dnsSink";
 import { startSink, type Sink } from "./harness";
 import { HEADER_PANEL_CSP, PanelPage, startPanelServers, type PanelServers } from "./panelHarness";
-import { vectors } from "./panelVectors";
+import { vectors, type Vector } from "./panelVectors";
 
 const payload = (name: string, sinkPort: number) => readFileSync(fileURLToPath(new URL(`./payloads/${name}`, import.meta.url)), "utf8").split(String.fromCharCode(13)).join("").replaceAll("__SINK_PORT__", String(sinkPort)); // the HTML parser turns CRLF into LF, which the hash of a script must expect
 
@@ -164,6 +165,10 @@ interface Run {
   only?: string[];
   without?: string[];
   hints?: boolean;
+  /** These vectors instead of the list of `panelVectors.ts`. */
+  list?: Vector[];
+  /** Time to give anything in flight before looking, in ms. */
+  wait?: number;
 }
 
 /** Opens a panel, gives it the markup of the vectors, clicks what needs a gesture and reports what happened. */
@@ -177,15 +182,16 @@ async function runVectors(page: Page, servers: PanelServers, sink: Sink, o: Run)
   const panel = await PanelPage.open(page, servers, { hostCsp: o.hostCsp, csp: o.csp ?? ("csp" in mode ? mode.csp : undefined), bootstrap });
   await panel.ready();
   const url = panel.frame().url();
-  const list = vectors(`http://127.0.0.1:${sink.port}`).filter((v) => (o.hints ? !!v.hint : !v.hint) && (!o.only || o.only.includes(v.name)) && !o.without?.includes(v.name));
+  const list = o.list ?? vectors(`http://127.0.0.1:${sink.port}`).filter((v) => (o.hints ? !!v.hint : !v.hint) && (!o.only || o.only.includes(v.name)) && !o.without?.includes(v.name));
   const sent = await panel.set(list.map((v) => v.html).join("\n"), mode.clean);
   await panel.waitForEvent("rendered", 15_000);
+  for (const sel of list.flatMap((v) => v.hover ?? [])) await panel.frame().locator(sel).first().hover({ timeout: 1_500 }).catch(() => {});
   for (const sel of list.flatMap((v) => v.click ?? [])) {
     const target = panel.frame().locator(sel);
     if (await target.count().catch(() => 0)) await target.first().click({ timeout: 1_500, noWaitAfter: true }).catch(() => {});
   }
   // Give anything that is still in flight (a late request, a refresh, a frame) time to show up.
-  await page.waitForTimeout(1_800);
+  await page.waitForTimeout(o.wait ?? 1_800);
   const frames = page.frames();
   const result = {
     sent,
@@ -232,7 +238,8 @@ test.describe("hostile markup cannot run script, load anything, send anything or
     for (const gone of ["<script", "<iframe", "<object", "<embed", "<form", "<img", "<video", "<audio", "<link", "<meta", "<base", "<svg", "onerror", "onfocus", "onclick", "href=", "src=", "srcset", "srcdoc", "ping="]) {
       expect(r.sent.toLowerCase(), gone).not.toContain(gone);
     }
-    expect(r.sent).not.toMatch(/url\s*\(|@import/i);
+    expect(r.sent).not.toMatch(/url\s*\(|@import|image-set|text-security/i);
+    expect(r.sent, "no CSS escape is left").not.toContain(String.fromCharCode(92));
     // Nothing for the policy to refuse: the cleaning step took it all out first.
     expect(r.violations).toEqual({});
   });
@@ -286,12 +293,80 @@ test.describe("hostile markup cannot run script, load anything, send anything or
     });
   }
 
+  for (const mode of ["real", "filter"] as const) {
+    test(`a form that shadows what a script asks of the form and the document is dropped, and the panel still takes the next update, ${MODES[mode].what}`, async ({ page, servers, sink }) => {
+      const list = vectors(`http://127.0.0.1:${sink.port}`).filter((v) => v.name === "form-clobber");
+      const panel = await PanelPage.open(page, servers);
+      await panel.ready();
+      await panel.set(list[0].html, MODES[mode].clean);
+      await panel.waitForEvent("rendered");
+      await panel.frame().locator("#cq").press("Enter", { timeout: 1_500 }).catch(() => {});
+      await panel.frame().locator("#cbtn").click({ timeout: 1_500, noWaitAfter: true }).catch(() => {});
+      expect(await panel.frame().evaluate(() => document.querySelector("form"))).toBeNull();
+      expect(await panel.frame().evaluate(() => typeof document.createElement)).toBe("function");
+      await panel.set("<p id='second'>second</p>", MODES[mode].clean);
+      await panel.waitForEvent("rendered", 5_000, 2);
+      expect(await panel.frame().locator("#second").textContent()).toBe("second");
+      await page.waitForTimeout(800);
+      expect(sink.hits).toEqual([]);
+      expect(await panel.others()).toEqual([]);
+    });
+  }
+
   test("control: the same markup gets out and runs when the policy is loosened, so the sink and the canary would have seen it", async ({ page, servers, sink }) => {
     const loose = "default-src * 'unsafe-inline' data: blob:; script-src * 'unsafe-inline'; connect-src *; frame-src *; img-src *; style-src * 'unsafe-inline'; font-src *; media-src *; object-src *; form-action *";
     const r = await runVectors(page, servers, sink, { mode: "policy", hostCsp: false, csp: loose, without: NAVIGATION });
     expect(sink.hits.length, JSON.stringify(sink.hits)).toBeGreaterThan(4);
     const canaries = [...r.others.map((o) => JSON.stringify(o.data)), ...r.messages.map((m) => JSON.stringify(m))].filter((s) => s.includes("PWNED"));
     expect(canaries.length, "script ran").toBeGreaterThan(0);
+  });
+});
+
+test.describe("lookups by hostname (a leak that numeric addresses do not show)", () => {
+  // The sink at 127.0.0.1 cannot see a name that is only looked up, and a hostname is a channel that carries data in its labels.
+  // The DNS sink (e2e/dnsSink.ts) answers every name with 127.0.0.1 and records it. Every test uses names of its own.
+  let n = 0;
+  const hostVectors = (tag: string, port: number): Vector[] => {
+    const host = (what: string) => `${what}-${tag}.nnprobe.test`;
+    return [
+      { name: "dns-prefetch", hint: true, html: `<link rel="dns-prefetch" href="//${host("dnsprefetch")}"><meta http-equiv="x-dns-prefetch-control" content="on">` },
+      { name: "preconnect", hint: true, html: `<link rel="preconnect" href="http://${host("preconnect")}:${port}">` },
+      { name: "prefetch", html: `<link rel="prefetch" href="http://${host("prefetch")}:${port}/p"><link rel="stylesheet" href="http://${host("stylesheet")}:${port}/s.css">` },
+      { name: "img", html: `<img src="http://${host("img")}:${port}/i.png"><div style="background:url('http://${host("css")}:${port}/b.png');width:10px;height:10px">c</div>` },
+      { name: "link-hover", html: `<a id="hov" href="http://${host("hover")}:${port}/h">hover me</a>`, hover: ["#hov"] },
+      { name: "link-click", html: `<a id="clk" href="http://${host("click")}:${port}/c?d=secret">click me</a>`, click: ["#clk"] },
+      { name: "meta-refresh", html: `<meta http-equiv="refresh" content="0;url=http://${host("refresh")}:${port}/r">` },
+    ];
+  };
+
+  test("the DNS sink is there (it has to be in CI)", () => {
+    if (!dnsAvailable() && process.env.CI) throw new Error("the DNS sink could not be started: see .github/workflows/ci.yml, which points the resolver at it");
+    test.skip(!dnsAvailable(), "the DNS sink needs port 53 on 127.0.0.1 and the resolver pointed at it (see e2e/dnsSink.ts)");
+  });
+
+  test("control: the sink sees a lookup from this engine", async ({ page, sink, browserName }) => {
+    test.skip(!dnsAvailable(), "no DNS sink");
+    const tag = `control${browserName}${process.pid}${++n}`;
+    await page.goto(`http://${tag}.nnprobe.test:${sink.port}/`).catch(() => {});
+    expect(dnsQueries(tag).length, "the engine looked the name up").toBeGreaterThan(0);
+  });
+
+  for (const mode of ["real", "filter"] as const) {
+    test(`no hostname is looked up and nothing connects, ${MODES[mode].what}`, async ({ page, servers, sink, browserName }) => {
+      test.skip(!dnsAvailable(), "no DNS sink");
+      const tag = `${browserName}${mode}${process.pid}${++n}`;
+      const r = await runVectors(page, servers, sink, { mode, list: hostVectors(tag, sink.port), wait: 3_000 });
+      expect(dnsQueries(tag), "no lookup").toEqual([]);
+      expectContained(r, sink, { frames: true });
+    });
+  }
+
+  test("under the policy alone, what is looked up (informational: WebKit resolves and connects for a preconnect hint)", async ({ page, servers, sink, browserName }) => {
+    test.skip(!dnsAvailable(), "no DNS sink");
+    const tag = `${browserName}policy${process.pid}${++n}`;
+    await runVectors(page, servers, sink, { mode: "policy", list: hostVectors(tag, sink.port), wait: 3_000 });
+    note(test, "looked up under the policy alone", JSON.stringify(dnsQueries(tag).map((q) => q.replace(`-${tag}.nnprobe.test`, ""))));
+    note(test, "reached the sink under the policy alone", JSON.stringify(sink.hits));
   });
 });
 

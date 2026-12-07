@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import { cleanPanelHtml, defang } from "./panelSanitize";
+import { PANEL_BOOTSTRAP } from "./panelDoc";
 import { LIMITS } from "./protocol";
 
 const clean = (html: string) => cleanPanelHtml(html).html;
@@ -40,6 +41,27 @@ describe("cleanPanelHtml", () => {
     expect(out).not.toMatch(/@import|url\s*\(|image-set|expression\s*\(/i);
     expect(out).toContain("@blocked");
     expect(defang("a{b:url(x)}@IMPORT 'y';")).toBe("a{b:blocked(x)}@blocked 'y';");
+  });
+  it("refuses CSS escapes and the functions that fetch, however they are spelled", () => {
+    const bs = String.fromCharCode(92);
+    const spellings = [`u${bs}rl(`, `${bs}75 rl(`, `@${bs}69mport`, `${bs}69mage-set(`, "URL(", "-webkit-image-set(", "image(", "src(", "cross-fade(url(x)", "-webkit-text-security"];
+    for (const x of spellings) {
+      const out = clean(`<style>a{b:${x}"https://e.example/x")}</style><p style="b:${x}x)">y</p>`);
+      expect(out, x).not.toContain(bs);
+      expect(out, x).not.toMatch(/(?:url|image-set|image|src)\s*\(|@import|text-security/i);
+    }
+    expect(defang(`@${bs}69mport "x"; u${bs}rl(x)`)).toBe("@69mport \"x\"; blocked(x)");
+  });
+  it("takes out rel and autocomplete, which a panel does not use", () => {
+    expect(clean('<a rel="preconnect" data-action="a">x</a><input autocomplete="cc-number" type="text">')).toBe('<a data-action="a">x</a><input type="text">');
+  });
+  it("refuses cleaned markup that is longer than the panel takes, and says so", () => {
+    // 60 000 ampersands are 60 KB, well under the app's byte limit, and become five times as long when they are serialised.
+    expect(() => cleanPanelHtml("&".repeat(60_000))).toThrow(/too large/);
+    expect(cleanPanelHtml("&".repeat(10_000)).html.length).toBeLessThan(LIMITS.panelCleanChars);
+  });
+  it("the panel takes as many characters as the app lets through", () => {
+    expect(PANEL_BOOTSTRAP).toContain(`var MAX_HTML = ${LIMITS.panelCleanChars};`);
   });
   it("does not let a forgotten closing tag or a comment hide anything", () => {
     for (const html of ["<p><!--<script>x()</script>--></p>", "<p title='</p><script>x()</script>'>", "<noscript><p title='</noscript><script>x()</script>'></noscript>", "<style></style><script>x()</script>", "<p>a</p></div></body></html><script>x()</script>"]) {

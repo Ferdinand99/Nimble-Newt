@@ -599,6 +599,7 @@
  "ext.invalid": "No se puede instalar la extensión: {error}",
  "ext.builtinId": "Ese identificador pertenece a una extensión integrada.",
  "ext.stopped": "«{name}» se detuvo por un comportamiento incorrecto. Vuelve a activarla en Extensiones.",
+ "ext.panelClosed": "El panel de «{name}» se cerró porque dejó de responder. Puedes abrirlo de nuevo.",
  "ext.noHandler": "La extensión no registró «{command}».",
  "ext.failed": "{name}: {error}",
  "ext.perm.editorRead": "Leer el texto, la selección y el nombre de archivo de la pestaña abierta",

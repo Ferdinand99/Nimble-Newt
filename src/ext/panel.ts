@@ -53,7 +53,8 @@ export class PanelFrame {
   private readyHook: (() => void) | null = null;
   private onMessage = (ev: MessageEvent) => this.receive(ev);
   /** What the document reported, for the self-test in the real app and for the tests. */
-  readonly stats = { rendered: 0, elements: 0, text: "", violations: {} as Record<string, number> };
+  readonly stats = { ready: 0, rendered: 0, elements: 0, text: "", violations: {} as Record<string, number> };
+  private pings = new Map<string, () => void>();
 
   constructor(
     /** Used for the frame's accessible name. */
@@ -92,6 +93,22 @@ export class PanelFrame {
       this.destroy();
       throw e;
     }
+  }
+
+  /** Asks the document to answer a ping now; `false` when it does not within `ms` (for the self-test: a frame that was navigated away does not). */
+  probe(ms = 2_000): Promise<boolean> {
+    if (!this.frame) return Promise.resolve(false);
+    const nonce = [...crypto.getRandomValues(new Uint8Array(8))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return new Promise((resolve) => {
+      const done = (answered: boolean) => {
+        clearTimeout(timer);
+        this.pings.delete(nonce);
+        resolve(answered);
+      };
+      const timer = setTimeout(() => done(false), ms);
+      this.pings.set(nonce, () => done(true));
+      this.post({ type: "ping", nonce });
+    });
   }
 
   focus(): void {
@@ -163,8 +180,10 @@ export class PanelFrame {
   private handle(m: PanelMessage): void {
     switch (m.event) {
       case "ready":
+        this.stats.ready++;
         return void this.readyHook?.();
       case "pong": {
+        this.pings.get(m.nonce)?.();
         const t = this.waiting.get(m.nonce);
         if (t !== undefined) {
           clearTimeout(t);
