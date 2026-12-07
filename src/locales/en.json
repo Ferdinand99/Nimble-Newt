@@ -541,6 +541,7 @@
  "large.exportAsPatch": "As a Patch (ed Script)",
  "large.exportAsText": "As Text",
  "large.exportHow": "A patch is an ed script for a copy of the version you opened; apply it with patch -e (it needs ed; on Windows use WSL). A note next to it names that version. The text lists every change with its line numbers in that version, to apply by hand on any system.",
+ "large.baseExists": "{name} already exists. Replace it?",
  "cmd.view.folder": "Folder Panel",
  "cmd.file.openFolder": "Open Folder as Workspace…",
  "folder.title": "Folder",

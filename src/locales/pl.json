@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Jako łatkę (skrypt ed)",
  "large.exportAsText": "Jako tekst",
  "large.exportHow": "Łatka to skrypt ed dla kopii otwartej wersji; zastosuj ją poleceniem patch -e (wymaga ed; w Windows użyj WSL). Notatka obok podaje tę wersję. Tekst wymienia każdą zmianę z numerami wierszy w tej wersji, do ręcznego zastosowania w dowolnym systemie.",
+ "large.baseExists": "{name} już istnieje. Zastąpić?",
  "cmd.view.folder": "Panel folderu",
  "cmd.file.openFolder": "Otwórz folder jako obszar roboczy…",
  "folder.title": "Folder",

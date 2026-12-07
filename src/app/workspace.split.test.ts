@@ -52,7 +52,7 @@ vi.mock("../lib/api", async (importOriginal) => {
           id: "lf1",
           info: { encoding: "UTF-8", eol: "LF" },
           status: { done: true, size: 1, indexedBytes: 1, indexedLines: 1, totalLines: 1 },
-          edit: { editable: true, reason: null, dirty: false, lines: 1, canUndo: false, canRedo: false, changes: 0, usedBytes: 0, limitBytes: 1, saving: false },
+          edit: { editable: true, reason: null, dirty: false, lines: 1, canUndo: false, canRedo: false, changes: 0, usedBytes: 0, limitBytes: 1, saving: false, generation: 1, resetGeneration: 0 },
         };
       }),
       lfClose: vi.fn(async () => {}),

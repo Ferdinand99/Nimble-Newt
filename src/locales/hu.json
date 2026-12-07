@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Patchként (ed-szkript)",
  "large.exportAsText": "Szövegként",
  "large.exportHow": "A patch egy ed-szkript a megnyitott verzió egy másolatához; alkalmazza a patch -e paranccsal (ed szükséges; Windowson használja a WSL-t). A mellette lévő jegyzet megnevezi a verziót. A szöveg minden módosítást felsorol az adott verzió sorszámaival, kézi alkalmazáshoz bármilyen rendszeren.",
+ "large.baseExists": "{name} már létezik. Lecseréli?",
  "cmd.view.folder": "Mappapanel",
  "cmd.file.openFolder": "Mappa megnyitása munkaterületként…",
  "folder.title": "Mappa",

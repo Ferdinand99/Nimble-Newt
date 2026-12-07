@@ -541,6 +541,7 @@
  "large.exportAsPatch": "패치로 (ed 스크립트)",
  "large.exportAsText": "텍스트로",
  "large.exportHow": "패치는 연 버전의 복사본에 쓰는 ed 스크립트이며 patch -e로 적용합니다(ed 필요, Windows에서는 WSL 사용). 옆의 메모에 해당 버전이 적혀 있습니다. 텍스트는 각 변경 내용을 해당 버전의 줄 번호와 함께 나열하므로 어떤 시스템에서든 직접 적용할 수 있습니다.",
+ "large.baseExists": "{name}이(가) 이미 있습니다. 바꿀까요?",
  "cmd.view.folder": "폴더 패널",
  "cmd.file.openFolder": "폴더를 작업 공간으로 열기…",
  "folder.title": "폴더",

@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Come patch (script ed)",
  "large.exportAsText": "Come testo",
  "large.exportHow": "Una patch è uno script ed per una copia della versione aperta; applicala con patch -e (richiede ed; su Windows usa WSL). Una nota accanto indica quella versione. Il testo elenca ogni modifica con i numeri di riga in quella versione, da applicare a mano su qualsiasi sistema.",
+ "large.baseExists": "{name} esiste già. Sostituirlo?",
  "cmd.view.folder": "Pannello cartella",
  "cmd.file.openFolder": "Apri cartella come area di lavoro…",
  "folder.title": "Cartella",

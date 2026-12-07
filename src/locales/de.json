@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Als Patch (ed-Skript)",
  "large.exportAsText": "Als Text",
  "large.exportHow": "Ein Patch ist ein ed-Skript für eine Kopie der geöffneten Version; wenden Sie ihn mit patch -e an (benötigt ed; unter Windows WSL verwenden). Eine Notiz daneben nennt die Version. Der Text listet jede Änderung mit ihren Zeilennummern in dieser Version auf, zum Anwenden von Hand auf jedem System.",
+ "large.baseExists": "{name} ist bereits vorhanden. Ersetzen?",
  "cmd.view.folder": "Ordnerleiste",
  "cmd.file.openFolder": "Ordner als Arbeitsbereich öffnen…",
  "folder.title": "Ordner",

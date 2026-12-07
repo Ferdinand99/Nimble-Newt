@@ -541,6 +541,7 @@
  "large.exportAsPatch": "匯出為修補檔（ed 指令碼）",
  "large.exportAsText": "匯出為文字",
  "large.exportHow": "修補檔是用於所開啟版本副本的 ed 指令碼，以 patch -e 套用（需要 ed；在 Windows 上請使用 WSL）。旁邊的說明檔註明了該版本。文字列出每項變更及其在該版本中的行號，可在任何系統上手動套用。",
+ "large.baseExists": "{name} 已存在。要取代嗎？",
  "cmd.view.folder": "資料夾面板",
  "cmd.file.openFolder": "將資料夾作為工作區開啟…",
  "folder.title": "資料夾",

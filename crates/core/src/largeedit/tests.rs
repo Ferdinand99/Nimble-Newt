@@ -1721,3 +1721,26 @@ fn the_temporary_file_is_private_until_it_replaces_the_file() {
     assert_eq!(mode, 0o644, "the file's own mode in the end");
     eprintln!("temporary file seen {} times while saving", seen.len());
 }
+
+#[test]
+fn a_read_that_starts_the_file_over_is_reported_apart_from_growth() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = write(dir.path(), "log.txt", b"a\nb\n");
+    let d = open(&path, opts(4, 1), None);
+    assert_eq!(d.edit_state().reset_generation, 0);
+    append(&path, b"c\n");
+    d.refresh().unwrap();
+    d.file().index_all(&NO).unwrap();
+    let st = d.edit_state();
+    assert_eq!(st.reset_generation, 0, "growth is not a reset");
+    // Rotated: another file under the name.
+    let tmp = dir.path().join("new.txt");
+    std::fs::write(&tmp, b"other\n").unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    d.refresh().unwrap();
+    d.file().index_all(&NO).unwrap();
+    let st2 = d.edit_state();
+    assert!(st2.generation > st.generation);
+    assert_eq!(st2.reset_generation, st2.generation);
+    assert_eq!(doc_texts(&d), ["other"]);
+}

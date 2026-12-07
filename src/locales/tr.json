@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Yama olarak (ed betiği)",
  "large.exportAsText": "Metin olarak",
  "large.exportHow": "Yama, açtığınız sürümün bir kopyası için bir ed betiğidir; patch -e ile uygulayın (ed gerekir; Windows'ta WSL kullanın). Yanındaki not o sürümü belirtir. Metin, her değişikliği o sürümdeki satır numaralarıyla listeler; herhangi bir sistemde elle uygulanabilir.",
+ "large.baseExists": "{name} zaten var. Değiştirilsin mi?",
  "cmd.view.folder": "Klasör Paneli",
  "cmd.file.openFolder": "Klasörü Çalışma Alanı Olarak Aç…",
  "folder.title": "Klasör",

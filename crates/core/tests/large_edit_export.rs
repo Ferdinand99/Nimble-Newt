@@ -131,7 +131,9 @@ fn same_but_for_ed(got: &[u8], want: &[u8], crlf_without_final_newline: bool) ->
                 .filter(|c| *c != b'\r')
                 .collect::<Vec<u8>>()
         };
-        strip(got) == strip(&w)
+        // Only the CR of that one line may be missing: one CR fewer, and otherwise the same bytes.
+        let crs = |b: &[u8]| b.iter().filter(|c| **c == b'\r').count();
+        strip(got) == strip(&w) && crs(got) + 1 == crs(&w)
     }
 }
 
@@ -293,6 +295,28 @@ fn the_base_note_and_the_text_export_name_the_version_they_apply_to() {
         ),
         "{text}"
     );
+    // The decimal value is the one `cksum -a crc32b` prints.
+    let crc = base
+        .split("CRC-32 ")
+        .nth(1)
+        .and_then(|r| r.split_once(" in decimal"))
+        .map(|(v, _)| v.to_string())
+        .unwrap();
+    let (hex, dec) = crc.split_once(" (").unwrap();
+    assert_eq!(u32::from_str_radix(hex, 16).unwrap().to_string(), dec);
+    // An existing note is not replaced without asking, and the file itself is never an export target.
+    assert!(matches!(
+        d.export_patch(&s),
+        Err(nimble_core::Error::Conflict(_))
+    ));
+    assert_eq!(d.export_patch_with(&s, true).unwrap(), 3);
+    assert!(d.export_patch(&p).is_err());
+    assert!(d.export_text(&p).is_err());
+    assert!(d.export_text(&dir.path().join("bom.txt.base.txt")).is_err());
+    assert_eq!(
+        std::fs::read(&p).unwrap(),
+        b"\xEF\xBB\xBFone\r\ntwo\r\nthree\r\nfour\r\n"
+    );
     // Nothing to export without edits.
     let clean = open(&p);
     assert!(clean.export_text(&dir.path().join("x.txt")).is_err());
@@ -383,9 +407,14 @@ fn a_detached_document_refuses_every_write_and_a_clean_one_reads_the_file_again(
     let p2 = dir.path().join("g.txt");
     std::fs::write(&p2, b"aaa\nbbb\n").unwrap();
     let d2 = open(&p2);
+    // A redo step of the old version, which the read of the new one must drop.
+    d2.edit(0, 1, vec!["x".into()]).unwrap();
+    d2.undo().unwrap();
+    assert!(d2.edit_state().can_redo);
     std::fs::write(&p2, b"AAA\nBBB\n").unwrap();
     let copy = dir.path().join("g2.txt");
     assert!(d2.save(Some(&copy), false, &NO).is_err());
+    assert!(!d2.edit_state().can_redo && !d2.edit_state().can_undo);
     d2.file().index_all(&NO).unwrap();
     let st = d2.edit_state();
     assert!(st.editable && !st.dirty, "{st:?}");

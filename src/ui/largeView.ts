@@ -11,6 +11,16 @@ const PAGE = 200;
 const MAX_PAGES = 120;
 const MAX_CHARS = 5000;
 
+/** The field a line is edited in. */
+interface Editing {
+  line: number;
+  /** The text the line had when the field opened. */
+  original: string;
+  input: HTMLInputElement;
+  /** The generation of the version the field showed: edits from the field are sent with it. */
+  gen: number;
+}
+
 export interface ViewerHooks {
   /** Called when the visible line, total or indexing progress changed. */
   onChange(): void;
@@ -66,7 +76,8 @@ export class LargeViewer {
   /** The line the keyboard acts on (0-based): the one last clicked, gone to or found. */
   private current: number | null = null;
   /** The line being edited in a field. */
-  private editing: { line: number; original: string; input: HTMLInputElement } | null = null;
+  /** The line being edited in a field, and the generation of the version the field showed. */
+  private editing: Editing | null = null;
   /** An edit is on its way to the backend: keys in the field wait for it. */
   private busy = false;
   private rendering = false;
@@ -510,7 +521,7 @@ export class LargeViewer {
         if (this.editing?.input === input && document.activeElement !== input) await this.commitEdit();
       });
     });
-    this.editing = { line: n, original: line.text, input };
+    this.editing = { line: n, original: line.text, input, gen: this.edit.generation };
     this.current = n;
     this.ensureVisible(n);
     await this.render();
@@ -528,7 +539,7 @@ export class LargeViewer {
       void this.render();
       return true;
     }
-    const ok = await this.apply(e.line, 1, [e.input.value], [e.original]);
+    const ok = await this.apply(e.line, 1, [e.input.value], [e.original], e.gen);
     if (ok && this.editing === e) this.editing = null;
     void this.render();
     return ok;
@@ -547,14 +558,16 @@ export class LargeViewer {
    * when the file was read again meanwhile (follow mode) and those lines are still the same, the edit is made on the
    * version that is there now instead of being lost.
    */
-  private async apply(first: number, count: number, lines: string[], expect?: string[]): Promise<boolean> {
+  private async apply(first: number, count: number, lines: string[], expect?: string[], gen = this.edit.generation): Promise<boolean> {
     this.busy = true;
     try {
       try {
-        this.setEdit(await api.lfEdit(this.opened.id, this.edit.generation, first, count, lines));
+        this.setEdit(await api.lfEdit(this.opened.id, gen, first, count, lines));
       } catch (err) {
         if (!isLargeFailure(err, "stale") || !expect || expect.length !== count) throw err;
         this.setEdit(await api.lfEditState(this.opened.id));
+        // Only after the file grew: lines of a version that was started over are other lines, whatever their text.
+        if (this.edit.resetGeneration > gen) throw err;
         for (let i = 0; i < count; i++) {
           const now = await api.lfLine(this.opened.id, first + i);
           if (now.text !== expect[i]) throw err;
@@ -596,7 +609,7 @@ export class LargeViewer {
   }
 
   /** What a key in the field does, once the edits before it are done. Keys meant for a field that is gone by then are dropped. */
-  private async runAction(action: LineAction, ed: { line: number; original: string; input: HTMLInputElement }): Promise<void> {
+  private async runAction(action: LineAction, ed: Editing): Promise<void> {
     if (action === "cancel") return this.cancelEdit();
     if (this.editing !== ed) return;
     const input = ed.input;
@@ -606,7 +619,7 @@ export class LargeViewer {
       case "split": {
         const [a, b] = splitAt(value, input.selectionStart ?? 0, input.selectionEnd ?? 0);
         this.editing = null;
-        if (await this.apply(n, 1, [a, b], [ed.original])) return this.beginEditNow(n + 1, 0);
+        if (await this.apply(n, 1, [a, b], [ed.original], ed.gen)) return this.beginEditNow(n + 1, 0);
         this.editing = ed;
         return void this.render();
       }
@@ -627,7 +640,7 @@ export class LargeViewer {
         }
         if (!o.editable) return void toast(t(lineProblemKey(o.reason), { encoding: this.opened.info.encoding }), "info");
         this.editing = null;
-        const ok = action === "joinPrev" ? await this.apply(other, 2, [o.text + value], [o.text, ed.original]) : await this.apply(n, 2, [value + o.text], [ed.original, o.text]);
+        const ok = action === "joinPrev" ? await this.apply(other, 2, [o.text + value], [o.text, ed.original], ed.gen) : await this.apply(n, 2, [value + o.text], [ed.original, o.text], ed.gen);
         if (ok) return this.beginEditNow(Math.min(n, other), action === "joinPrev" ? o.text.length : value.length);
         this.editing = ed;
         return void this.render();

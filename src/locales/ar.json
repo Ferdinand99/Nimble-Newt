@@ -541,6 +541,7 @@
  "large.exportAsPatch": "كرقعة (نص ed)",
  "large.exportAsText": "كنص",
  "large.exportHow": "الرقعة نص ed لنسخة من الإصدار الذي فتحته؛ طبّقها باستخدام patch -e (يتطلب ed؛ على Windows استخدم WSL). تذكر ملاحظة بجانبها ذلك الإصدار. يسرد النص كل تعديل مع أرقام أسطره في ذلك الإصدار، لتطبيقه يدويًا على أي نظام.",
+ "large.baseExists": "{name} موجود بالفعل. هل تريد استبداله؟",
  "cmd.view.folder": "لوحة المجلد",
  "cmd.file.openFolder": "فتح مجلد كمساحة عمل…",
  "folder.title": "المجلد",

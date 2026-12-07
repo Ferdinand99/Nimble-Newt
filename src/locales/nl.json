@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Als patch (ed-script)",
  "large.exportAsText": "Als tekst",
  "large.exportHow": "Een patch is een ed-script voor een kopie van de geopende versie; pas het toe met patch -e (vereist ed; gebruik op Windows WSL). Een notitie ernaast noemt die versie. De tekst somt elke wijziging op met de regelnummers in die versie, om met de hand toe te passen op elk systeem.",
+ "large.baseExists": "{name} bestaat al. Vervangen?",
  "cmd.view.folder": "Mappaneel",
  "cmd.file.openFolder": "Map openen als werkruimte…",
  "folder.title": "Map",

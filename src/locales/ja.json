@@ -541,6 +541,7 @@
  "large.exportAsPatch": "パッチとして (ed スクリプト)",
  "large.exportAsText": "テキストとして",
  "large.exportHow": "パッチは、開いたバージョンのコピー用の ed スクリプトです。patch -e で適用してください (ed が必要です。Windows では WSL を使用)。隣のメモにそのバージョンが記されています。テキストは各変更をそのバージョンの行番号とともに一覧にしたもので、どのシステムでも手作業で適用できます。",
+ "large.baseExists": "{name} は既に存在します。置き換えますか?",
  "cmd.view.folder": "フォルダパネル",
  "cmd.file.openFolder": "フォルダをワークスペースとして開く…",
  "folder.title": "フォルダ",

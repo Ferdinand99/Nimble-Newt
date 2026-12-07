@@ -128,11 +128,14 @@ refusal. There are two forms:
 - **As Text**: a UTF-8 text file with the same header, then every change with its line range in the opened version and
   the full new text (each new line after `> `), to apply by hand with any editor on any system, last change first.
 
+An export never replaces the document's own file, and an existing `NAME.base.txt` is replaced only after asking.
+
 Things to know before applying the patch:
 
 - An `ed` script has no context. Applied to any other version than the one in the note (for example the rewritten file
   that is now on disk) it changes the wrong lines, without a warning. Check the size, line count and CRC-32 first
-  (`cksum -a crc32b` with GNU coreutils 9.1 or later, or any CRC-32 tool).
+  (the note gives the CRC-32 in hex and in decimal: `crc32 FILE` prints the hex value, `cksum -a crc32b FILE` with GNU
+  coreutils 9.6 or later the decimal one).
 - `ed` ends the file with a line break, and a last line that had none gets a plain LF when lines are added after it
   (a save would give it the file's own ending). Otherwise the result is byte for byte what Save would have written.
 - `ed` works on bytes split at every 0x0A, and the script is UTF-8 for a UTF-16 file: convert a UTF-16 copy to UTF-8

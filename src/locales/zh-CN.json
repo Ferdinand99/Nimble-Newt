@@ -541,6 +541,7 @@
  "large.exportAsPatch": "导出为补丁（ed 脚本）",
  "large.exportAsText": "导出为文本",
  "large.exportHow": "补丁是用于所打开版本副本的 ed 脚本，用 patch -e 应用（需要 ed；在 Windows 上请使用 WSL）。旁边的说明文件注明了该版本。文本列出每处更改及其在该版本中的行号，可在任何系统上手动应用。",
+ "large.baseExists": "{name} 已存在。要替换吗？",
  "cmd.view.folder": "文件夹面板",
  "cmd.file.openFolder": "将文件夹作为工作区打开…",
  "folder.title": "文件夹",

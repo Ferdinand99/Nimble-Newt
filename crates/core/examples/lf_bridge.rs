@@ -109,7 +109,11 @@ fn run(reg: &Registry, cmd: &str, a: &Value) -> Result<Value, Value> {
         }
         "lf_save_progress" => answer(reg.save_progress(id()?)),
         "lf_check" => answer(reg.check(id()?)),
-        "lf_export_patch" => answer(reg.export_patch(id()?, &arg::<String>(a, "path")?)),
+        "lf_export_patch" => answer(reg.export_patch(
+            id()?,
+            &arg::<String>(a, "path")?,
+            arg::<Option<bool>>(a, "replaceNote")?.unwrap_or(false),
+        )),
         "lf_export_text" => answer(reg.export_text(id()?, &arg::<String>(a, "path")?)),
         _ => Err(json!(format!("unknown command {cmd}"))),
     }

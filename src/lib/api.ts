@@ -250,6 +250,8 @@ export interface LargeEditState {
   reason: "indexing" | "saving" | "oddLength" | "detached" | null;
   /** The version of the file the state belongs to: sent back with every edit, so an edit of lines of a version that was read again since (follow mode) is refused. */
   generation: number;
+  /** The generation of the last read that started the file over (rotated, truncated or rewritten): an edit of lines shown before it is never moved onto the new version. */
+  resetGeneration: number;
   dirty: boolean;
   lines: number | null;
   canUndo: boolean;
@@ -336,7 +338,8 @@ export const api = {
   /** Saves the edits; with `path`, to another file (Save As). Without `force` a file that changed on disk (also one named by `path`) is not overwritten. `generation` may be left out by a caller that never showed the lines. */
   lfSave: (id: number, generation: number | null, path: string | null, force: boolean, op: number) => invoke<LargeSaved>("lf_save", { id, generation, path, force, op }),
   /** Writes the edits as a patch (an `ed` script against the file as it was opened) to `path`; the number of changes in it. */
-  lfExportPatch: (id: number, path: string) => invoke<number>("lf_export_patch", { id, path }),
+  /** An existing `PATH.base.txt` is replaced only with `replaceNote` (otherwise a "conflict" failure). */
+  lfExportPatch: (id: number, path: string, replaceNote = false) => invoke<number>("lf_export_patch", { id, path, replaceNote }),
   /** Writes the edits as text (every changed region with its line range in the opened version and the new text) to `path`. */
   lfExportText: (id: number, path: string) => invoke<number>("lf_export_text", { id, path }),
   lfSaveProgress: (id: number) => invoke<[number, number]>("lf_save_progress", { id }),

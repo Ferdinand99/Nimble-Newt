@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Jako patch (skript ed)",
  "large.exportAsText": "Jako text",
  "large.exportHow": "Patch je skript ed pro kopii otevřené verze; použijte ho pomocí patch -e (vyžaduje ed; ve Windows použijte WSL). Poznámka vedle něj uvádí verzi. Text vypisuje každou změnu s čísly řádků v této verzi, k ručnímu použití v jakémkoli systému.",
+ "large.baseExists": "{name} již existuje. Nahradit?",
  "cmd.view.folder": "Panel složky",
  "cmd.file.openFolder": "Otevřít složku jako pracovní prostor…",
  "folder.title": "Složka",

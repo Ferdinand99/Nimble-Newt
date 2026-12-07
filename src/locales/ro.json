@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Ca patch (script ed)",
  "large.exportAsText": "Ca text",
  "large.exportHow": "Un patch este un script ed pentru o copie a versiunii deschise; aplicați-l cu patch -e (necesită ed; pe Windows folosiți WSL). O notă alăturată indică versiunea. Textul enumeră fiecare modificare cu numerele de linie din acea versiune, pentru a o aplica manual pe orice sistem.",
+ "large.baseExists": "{name} există deja. Îl înlocuiți?",
  "cmd.view.folder": "Panoul de dosare",
  "cmd.file.openFolder": "Deschide un dosar ca spațiu de lucru…",
  "folder.title": "Dosar",

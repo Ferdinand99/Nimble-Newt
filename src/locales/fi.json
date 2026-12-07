@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Korjaustiedostona (ed-skripti)",
  "large.exportAsText": "Tekstinä",
  "large.exportHow": "Korjaustiedosto on ed-skripti avatun version kopiota varten; käytä sitä komennolla patch -e (vaatii ed:n; Windowsissa käytä WSL:ää). Vieressä oleva muistiinpano nimeää version. Teksti luettelee jokaisen muutoksen rivinumeroineen kyseisessä versiossa, käsin tehtäväksi millä tahansa järjestelmällä.",
+ "large.baseExists": "{name} on jo olemassa. Korvataanko se?",
  "cmd.view.folder": "Kansiopaneeli",
  "cmd.file.openFolder": "Avaa kansio työtilaksi…",
  "folder.title": "Kansio",

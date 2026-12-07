@@ -541,6 +541,7 @@
  "large.exportAsPatch": "כטלאי (סקריפט ed)",
  "large.exportAsText": "כטקסט",
  "large.exportHow": "טלאי הוא סקריפט ed לעותק של הגרסה שפתחתם; החילו אותו עם patch -e (דורש ed; ב־Windows השתמשו ב־WSL). הערה לצדו מציינת את הגרסה. הטקסט מפרט כל שינוי עם מספרי השורות שלו בגרסה הזו, להחלה ידנית בכל מערכת.",
+ "large.baseExists": "{name} כבר קיים. להחליף אותו?",
  "cmd.view.folder": "חלונית תיקייה",
  "cmd.file.openFolder": "פתיחת תיקייה כסביבת עבודה…",
  "folder.title": "תיקייה",

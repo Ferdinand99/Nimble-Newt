@@ -302,11 +302,12 @@ impl Registry {
             .map_err(failure)
     }
 
-    /// Writes the edits as a patch to `path` (see [`LargeDoc::export_patch`]); the number of changes in it.
-    pub fn export_patch(&self, id: u64, path: &str) -> Edit<u64> {
+    /// Writes the edits as a patch to `path` (see [`LargeDoc::export_patch_with`]); the number of changes in it. An
+    /// existing note next to it is replaced only with `replace_note` (kind "conflict" otherwise).
+    pub fn export_patch(&self, id: u64, path: &str, replace_note: bool) -> Edit<u64> {
         self.get_edit(id)?
             .doc
-            .export_patch(Path::new(path))
+            .export_patch_with(Path::new(path), replace_note)
             .map_err(failure)
     }
 }

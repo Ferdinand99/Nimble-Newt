@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Som patch (ed-script)",
  "large.exportAsText": "Som tekst",
  "large.exportHow": "En patch er et ed-script til en kopi af den version, du åbnede; anvend den med patch -e (kræver ed; på Windows bruges WSL). En note ved siden af angiver versionen. Teksten viser hver ændring med linjenumrene i den version, så du kan foretage dem i hånden på ethvert system.",
+ "large.baseExists": "{name} findes allerede. Vil du erstatte den?",
  "cmd.view.folder": "Mappepanel",
  "cmd.file.openFolder": "Åbn mappe som arbejdsområde…",
  "folder.title": "Mappe",

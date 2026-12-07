@@ -1490,8 +1490,16 @@ export class Workspace {
     const path = await saveDialog({ title: t("large.exportPatch"), defaultPath: how === "patch" ? `${base}.ed` : `${base}.edits.txt` });
     if (!path) return;
     try {
-      if (how === "patch") await api.lfExportPatch(l.opened.id, path);
-      else await api.lfExportText(l.opened.id, path);
+      if (how === "patch") {
+        try {
+          await api.lfExportPatch(l.opened.id, path);
+        } catch (e) {
+          // The note next to the script (PATH.base.txt) is there already: replaced only when the user says so.
+          if (!isLargeFailure(e, "conflict")) throw e;
+          if (!(await confirmSheet(t("large.exportPatch"), t("large.baseExists", { name: `${basename(path)}.base.txt` }), t("conflict.overwrite"), true))) return;
+          await api.lfExportPatch(l.opened.id, path, true);
+        }
+      } else await api.lfExportText(l.opened.id, path);
       toast(t("large.exported", { name: basename(path) }), "info", 8000);
     } catch (e) {
       toast(errorMessage(e), "error");

@@ -541,6 +541,7 @@
  "large.exportAsPatch": "Como patch (script ed)",
  "large.exportAsText": "Como texto",
  "large.exportHow": "Um patch é um script ed para uma cópia da versão que abriu; aplique-o com patch -e (requer ed; no Windows, use o WSL). Uma nota ao lado indica essa versão. O texto lista cada alteração com os números de linha nessa versão, para aplicar à mão em qualquer sistema.",
+ "large.baseExists": "{name} já existe. Substituir?",
  "cmd.view.folder": "Painel de pastas",
  "cmd.file.openFolder": "Abrir pasta como espaço de trabalho…",
  "folder.title": "Pasta",

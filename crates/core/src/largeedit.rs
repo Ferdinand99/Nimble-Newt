@@ -441,6 +441,9 @@ pub struct EditState {
     /// The index generation the state belongs to: hand it back with an edit, so an edit made on lines that were read
     /// before the file was read again (follow mode) is refused instead of landing on other lines.
     pub generation: u64,
+    /// The generation that came with the last read that started the file over (a rotated or truncated log, or a file
+    /// rewritten in place): lines shown before it are other lines than the ones there now, whatever their text.
+    pub reset_generation: u64,
     pub dirty: bool,
     /// Lines of the edited text, once known.
     pub lines: Option<u64>,
@@ -659,6 +662,8 @@ pub struct LargeDoc {
     /// A save found that the file was changed in place: the lines the overlay refers to are gone. The edits can only be
     /// exported now (see [`LargeDoc::export_patch`]).
     detached: AtomicBool,
+    /// See [`EditState::reset_generation`].
+    reset_gen: AtomicU64,
     #[cfg(test)]
     pub(crate) fail_after: AtomicU64,
     /// Runs after Replace All has scanned and before it takes the write lock (tests use it to change the file then).
@@ -687,6 +692,7 @@ impl LargeDoc {
                 fp: Mutex::new(fp),
                 gen: AtomicU64::new(1),
                 detached: AtomicBool::new(false),
+                reset_gen: AtomicU64::new(0),
                 #[cfg(test)]
                 fail_after: AtomicU64::new(u64::MAX),
                 #[cfg(test)]
@@ -824,6 +830,7 @@ impl LargeDoc {
             limit_bytes: MAX_OVERLAY_BYTES,
             saving: self.saving.load(Ordering::Acquire),
             generation: self.generation(),
+            reset_generation: self.reset_gen.load(Ordering::Acquire),
         }
     }
 
@@ -869,7 +876,10 @@ impl LargeDoc {
         if st.reset || st.size != before {
             // The index now describes another version of the file: what was shown and done before refers to the old one,
             // and the version to compare with before a save is this one. The undo history of the old one goes too.
-            self.gen.fetch_add(1, Ordering::AcqRel);
+            let now = self.gen.fetch_add(1, Ordering::AcqRel) + 1;
+            if st.reset {
+                self.reset_gen.store(now, Ordering::Release);
+            }
             *g = None;
             *lock(&self.fp) = fingerprint_of(&self.file.handle()).ok();
         }
@@ -1924,9 +1934,12 @@ impl LargeDoc {
             drop(out);
             drop(tmp);
             drop(g);
-            let _g = wlock(&self.ov);
+            let mut g = wlock(&self.ov);
+            // The undo history refers to the version that is gone.
+            *g = None;
             self.file.reopen()?;
-            self.gen.fetch_add(1, Ordering::AcqRel);
+            let now = self.gen.fetch_add(1, Ordering::AcqRel) + 1;
+            self.reset_gen.store(now, Ordering::Release);
             *lock(&self.fp) = fingerprint_of(&self.file.handle()).ok();
             return Err(Error::Stale(
                 "the file was changed by another program and has been read again; nothing was written".into(),
@@ -2164,6 +2177,19 @@ fn hunks(ov: &Overlay) -> (Vec<Hunk<'_>>, Option<&NewLine>) {
 }
 
 impl LargeDoc {
+    /// An export never replaces the document's own file (nor the note next to it).
+    fn check_export_target(&self, to: &Path) -> Result<()> {
+        let own = self.file.path();
+        let mut own_note = own.as_os_str().to_owned();
+        own_note.push(".base.txt");
+        if same_file(to, &own) || same_file(to, Path::new(&own_note)) {
+            return Err(Error::Msg(
+                "the edits cannot be exported over the file itself; pick another name".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// How the opened version looks, for the exports: what a patch applies to.
     fn base_header(&self, ov: &Overlay) -> String {
         let ix = &ov.ix;
@@ -2184,9 +2210,10 @@ impl LargeDoc {
             _ => "LF",
         };
         format!(
-            "File: {name}\nBase: the version that was opened, {} bytes, {} lines, CRC-32 {:08x}\nEncoding: {}\nByte order mark: {bom}\nLine ending: {eol}\n",
+            "File: {name}\nBase: the version that was opened, {} bytes, {} lines, CRC-32 {:08x} ({} in decimal)\nEncoding: {}\nByte order mark: {bom}\nLine ending: {eol}\n",
             ix.size,
             ix.lines,
+            ix.crc,
             ix.crc,
             enc.label()
         )
@@ -2254,6 +2281,19 @@ impl LargeDoc {
     /// is in the file's encoding (UTF-8 for UTF-16 files); line endings are the ones a save would write. Returns the number
     /// of changes.
     pub fn export_patch(&self, to: &Path) -> Result<u64> {
+        self.export_patch_with(to, false)
+    }
+
+    /// Like [`LargeDoc::export_patch`]. An existing `SCRIPT.base.txt` is replaced only with `replace_note`; without, the
+    /// export is refused with [`Error::Conflict`] naming it, and nothing is written.
+    pub fn export_patch_with(&self, to: &Path, replace_note: bool) -> Result<u64> {
+        self.check_export_target(to)?;
+        let mut side = to.as_os_str().to_owned();
+        side.push(".base.txt");
+        let side = PathBuf::from(side);
+        if !replace_note && std::fs::symlink_metadata(&side).is_ok() {
+            return Err(Error::Conflict(side.display().to_string()));
+        }
         let g = rlock(&self.ov);
         let Some(ov) = g.as_ref().filter(|o| o.dirty()) else {
             return Err(Error::Msg("there are no edits to export".into()));
@@ -2271,15 +2311,14 @@ impl LargeDoc {
         base.push_str(&self.base_header(ov));
         base.push_str(concat!(
             "\nThe script has no context: it only works on a copy of exactly this version (check the size, line count and\n",
-            "CRC-32 above, e.g. with `crc32` or `cksum -a crc32b`). Applied to any other version it changes the wrong lines\n",
+            "CRC-32 above: `crc32 FILE` prints it in hex, `cksum -a crc32b FILE` with GNU coreutils 9.6 or later in\n",
+            "decimal). Applied to any other version it changes the wrong lines\n",
             "without a warning. Apply it with `patch -e COPY SCRIPT` (GNU patch runs `ed`, which must be installed) or with\n",
             "`ed`. A file in UTF-16, or with a byte order mark, must be converted to UTF-8 without a BOM first, and back\n",
             "afterwards. ed ends the file with a line break.\n",
         ));
         fileio::write_bytes_atomic(to, &script)?;
-        let mut side = to.as_os_str().to_owned();
-        side.push(".base.txt");
-        fileio::write_bytes_atomic(Path::new(&side), base.as_bytes())?;
+        fileio::write_bytes_atomic(&side, base.as_bytes())?;
         Ok(n)
     }
 
@@ -2287,6 +2326,7 @@ impl LargeDoc {
     /// apply to, then every changed region with its line range in that version and the full new text. Returns the number
     /// of changes.
     pub fn export_text(&self, to: &Path) -> Result<u64> {
+        self.check_export_target(to)?;
         let g = rlock(&self.ov);
         let Some(ov) = g.as_ref().filter(|o| o.dirty()) else {
             return Err(Error::Msg("there are no edits to export".into()));

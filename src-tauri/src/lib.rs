@@ -616,8 +616,14 @@ async fn lf_export_patch(
     files: State<'_, LargeFiles>,
     id: u64,
     path: String,
+    replace_note: Option<bool>,
 ) -> Result<u64, LargeFailure> {
-    large(&files, move |r| r.export_patch(id, &path), other).await
+    large(
+        &files,
+        move |r| r.export_patch(id, &path, replace_note.unwrap_or(false)),
+        other,
+    )
+    .await
 }
 
 // ---- hashes -------------------------------------------------------------------
