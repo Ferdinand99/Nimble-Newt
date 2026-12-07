@@ -631,6 +631,7 @@
  "cat.skipped": "Entries left out of the list because they break its rules: {count}",
  "cat.mixedScript": "A word of the name or author mixes alphabets, which can imitate another name.",
  "cat.retryHint": "If the catalogue was just updated, try again in a few minutes.",
+ "cat.failedChecks": "Not available (failed checks)",
  "lossy.title": "Some characters don't fit in {encoding}",
  "lossy.message": "“{name}” has characters that {encoding} can't represent. Saving it as is would replace them with “?”.",
  "lossy.utf8": "Save as UTF-8",

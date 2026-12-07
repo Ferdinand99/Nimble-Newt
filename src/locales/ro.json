@@ -631,6 +631,7 @@
  "cat.skipped": "Intrări omise din listă pentru că încalcă regulile: {count}",
  "cat.mixedScript": "Un cuvânt din nume sau din autor amestecă alfabete, ceea ce poate imita un alt nume.",
  "cat.retryHint": "Dacă catalogul tocmai a fost actualizat, încearcă din nou peste câteva minute.",
+ "cat.failedChecks": "Indisponibil (verificări eșuate)",
  "lossy.title": "Unele caractere nu încap în {encoding}",
  "lossy.message": "„{name}” conține caractere pe care {encoding} nu le poate reprezenta. Dacă îl salvezi așa cum este, vor fi înlocuite cu „?”.",
  "lossy.utf8": "Salvează ca UTF-8",

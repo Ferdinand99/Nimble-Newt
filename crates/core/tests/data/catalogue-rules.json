@@ -707,6 +707,934 @@
    }
   },
   {
+   "name": "a zero-width non-joiner in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u200cb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width non-joiner in the author",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u200cb",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width non-joiner in the description",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u200cb",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width non-joiner in a command title",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u200cb",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width joiner in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u200db",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width joiner in the author",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u200db",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width joiner in the description",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u200db",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a zero-width joiner in a command title",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u200db",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a left-to-right mark in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u200eb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a left-to-right mark in the author",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u200eb",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a left-to-right mark in the description",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u200eb",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a left-to-right mark in a command title",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u200eb",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left mark in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u200fb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left mark in the author",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u200fb",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left mark in the description",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u200fb",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left mark in a command title",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u200fb",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "an Arabic letter mark in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u061cb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "an Arabic letter mark in the author",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u061cb",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "an Arabic letter mark in the description",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u061cb",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "an Arabic letter mark in a command title",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u061cb",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Mongolian variation selector in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u180bb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Mongolian variation selector in the author",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u180bb",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Mongolian variation selector in the description",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u180bb",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Mongolian variation selector in a command title",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u180bb",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Persian with zero-width non-joiners (as in the editor's own fa.json)",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "\u06af\u0641\u062a\u200c\u0648\u06af\u0648",
+    "version": "1.0.0",
+    "description": "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0627\u06cc\u0646 \u0631\u0627 \u0628\u0628\u06cc\u0646\u0645\u060c \u0646\u0647\u200c\u0622\u0646 \u0631\u0627.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "an emoji zero-width joiner sequence in the name",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Dev \ud83d\udc69\u200d\ud83d\udcbb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "Hebrew with right-to-left marks",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "\u05e9\u05dc\u05d5\u05dd\u200f",
+    "version": "1.0.0",
+    "description": "\u05d8\u05e7\u05e1\u05d8 \u05d1\u05e2\u05d1\u05e8\u05d9\u05ea\u200f (RTL)\u200f.",
+    "author": "\u05d0\u05d3\u05d4\u200f",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "an Arabic description with an Arabic letter mark",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "\u0645\u0631\u062d\u0628\u0627\u061c \u0628\u0627\u0644\u0639\u0627\u0644\u0645",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Devanagari name with a zero-width joiner",
+   "ok": true,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "\u0915\u094d\u200d\u0937",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
    "name": "an empty name",
    "ok": false,
    "manifest": {
@@ -1763,518 +2691,6 @@
    }
   },
   {
-   "name": "a zero-width non-joiner in the name",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "a\u200cb",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width non-joiner in the author",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "a\u200cb",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width non-joiner in the description",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "a\u200cb",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width non-joiner in a command title",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "a\u200cb",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width joiner in the name",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "a\u200db",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width joiner in the author",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "a\u200db",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width joiner in the description",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "a\u200db",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a zero-width joiner in a command title",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "a\u200db",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a left-to-right mark in the name",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "a\u200eb",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a left-to-right mark in the author",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "a\u200eb",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a left-to-right mark in the description",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "a\u200eb",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a left-to-right mark in a command title",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "a\u200eb",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a right-to-left mark in the name",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "a\u200fb",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a right-to-left mark in the author",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "a\u200fb",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a right-to-left mark in the description",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "a\u200fb",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "a right-to-left mark in a command title",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "a\u200fb",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
    "name": "a line separator in the name",
    "ok": false,
    "manifest": {
@@ -3299,6 +3715,134 @@
    }
   },
   {
+   "name": "a right-to-left isolate in the name",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u2067b",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left isolate in the author",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u2067b",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left isolate in the description",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u2067b",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a right-to-left isolate in a command title",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u2067b",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
    "name": "a Hangul filler in the name",
    "ok": false,
    "manifest": {
@@ -3811,134 +4355,6 @@
    }
   },
   {
-   "name": "an Arabic letter mark in the name",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "a\u061cb",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "an Arabic letter mark in the author",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "a\u061cb",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "an Arabic letter mark in the description",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "a\u061cb",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "Go",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
-   "name": "an Arabic letter mark in a command title",
-   "ok": false,
-   "manifest": {
-    "id": "com.example.rules",
-    "name": "Rules",
-    "version": "1.0.0",
-    "description": "A description.",
-    "author": "Ada",
-    "minAppVersion": "0.2.0",
-    "main": "main.js",
-    "permissions": [
-     "editor.read",
-     "ui"
-    ],
-    "contributes": {
-     "commands": [
-      {
-       "id": "go",
-       "title": "a\u061cb",
-       "shortcut": "CmdOrCtrl+Alt+H"
-      }
-     ],
-     "menus": [
-      {
-       "command": "go",
-       "menu": "tools"
-      }
-     ]
-    }
-   }
-  },
-  {
    "name": "a Mongolian vowel separator in the name",
    "ok": false,
    "manifest": {
@@ -4054,6 +4470,262 @@
       {
        "id": "go",
        "title": "a\u180eb",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Khmer inherent vowel in the name",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u17b4b",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Khmer inherent vowel in the author",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u17b4b",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Khmer inherent vowel in the description",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u17b4b",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Khmer inherent vowel in a command title",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u17b4b",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Hangul choseong filler in the name",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "a\u115fb",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Hangul choseong filler in the author",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "a\u115fb",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Hangul choseong filler in the description",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "a\u115fb",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "Go",
+       "shortcut": "CmdOrCtrl+Alt+H"
+      }
+     ],
+     "menus": [
+      {
+       "command": "go",
+       "menu": "tools"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a Hangul choseong filler in a command title",
+   "ok": false,
+   "manifest": {
+    "id": "com.example.rules",
+    "name": "Rules",
+    "version": "1.0.0",
+    "description": "A description.",
+    "author": "Ada",
+    "minAppVersion": "0.2.0",
+    "main": "main.js",
+    "permissions": [
+     "editor.read",
+     "ui"
+    ],
+    "contributes": {
+     "commands": [
+      {
+       "id": "go",
+       "title": "a\u115fb",
        "shortcut": "CmdOrCtrl+Alt+H"
       }
      ],

@@ -92,3 +92,33 @@ export function listedEntries(entries: CatalogEntry[]): CatalogEntry[] {
   }
   return [...best.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
 }
+
+/** One row of the list: an entry the app can show, or an extension whose newest version failed the checks. */
+export type ListRow = { kind: "entry"; entry: CatalogEntry } | { kind: "failed"; id: string; name: string; version: string };
+
+const PLAIN_VERSION = /^\d+\.\d+\.\d+(?:[-+].*)?$/;
+
+/**
+ * The rows of the list: `listedEntries`, except that an extension whose **newest** version was left out (it failed the app's checks:
+ * `skipped`) is shown as "not available (failed checks)" and not as its older version. A user must not be offered version 1.0.0 as
+ * the newest when the index lists 1.0.1, which may be the fix of a flaw in 1.0.0. A skipped version that cannot be read as a version
+ * counts as newer, to be on the safe side. An extension with nothing but skipped versions is shown too.
+ */
+export function listRows(entries: CatalogEntry[], skipped: { id: string; version: string }[]): ListRow[] {
+  const best = new Map(listedEntries(entries).map((e) => [e.id, e] as const));
+  const failed = new Map<string, string>();
+  for (const s of skipped) {
+    if (!s.id) continue;
+    const seen = failed.get(s.id);
+    const higher = seen === undefined || !PLAIN_VERSION.test(s.version) || (PLAIN_VERSION.test(seen) && compareVersions(s.version, seen) > 0);
+    if (higher) failed.set(s.id, s.version);
+  }
+  const rows = new Map<string, ListRow>([...best].map(([id, entry]) => [id, { kind: "entry", entry }]));
+  for (const [id, version] of failed) {
+    const cur = best.get(id);
+    const newer = !cur || !PLAIN_VERSION.test(version) || compareVersions(version, cur.version) > 0;
+    if (newer) rows.set(id, { kind: "failed", id, name: cur?.name ?? id, version });
+  }
+  const name = (r: ListRow) => (r.kind === "entry" ? r.entry.name : r.name);
+  return [...rows.values()].sort((a, b) => name(a).localeCompare(name(b)));
+}

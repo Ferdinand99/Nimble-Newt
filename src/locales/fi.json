@@ -631,6 +631,7 @@
  "cat.skipped": "Luettelosta pois jätetyt kohteet, koska ne rikkovat sääntöjä: {count}",
  "cat.mixedScript": "Nimen tai tekijän sana sekoittaa aakkosia, millä voi jäljitellä toista nimeä.",
  "cat.retryHint": "Jos luettelo juuri päivitettiin, yritä uudelleen muutaman minuutin kuluttua.",
+ "cat.failedChecks": "Ei saatavilla (ei läpäissyt tarkistuksia)",
  "lossy.title": "Jotkin merkit eivät mahdu koodaukseen {encoding}",
  "lossy.message": "”{name}” sisältää merkkejä, joita {encoding} ei voi esittää. Jos tallennat sen sellaisenaan, ne korvataan merkillä ”?”.",
  "lossy.utf8": "Tallenna UTF-8-muodossa",

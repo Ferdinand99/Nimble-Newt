@@ -11,7 +11,7 @@ const SHA256: &str = "227373c2910d963a0b5c2139a654fded0c6504055f954059087b06fe77
 
 fn entry() -> CatalogEntry {
     serde_json::from_value(serde_json::json!({
-        "id": "com.ferdinand99.sample-hello", "name": "Sample: Hello", "description": "x", "author": "Nimble Newt",
+        "id": "com.ferdinand99.sample-hello", "name": "Sample: Hello", "description": "x", "author": "Nimble Newt", "license": "MIT",
         "version": "1.0.0", "minAppVersion": "0.2.0", "permissions": ["editor.read", "ui"],
         "url": "https://raw.githubusercontent.com/Ferdinand99/Nimble-Newt-Extensions/catalog/extensions/com.ferdinand99.sample-hello/1.0.0/com.ferdinand99.sample-hello-1.0.0.nnext",
         "sha256": SHA256, "size": PACKAGE.len(),

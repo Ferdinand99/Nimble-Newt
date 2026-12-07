@@ -631,6 +631,7 @@
  "cat.skipped": "A szabályokat sértő, ezért kihagyott bejegyzések: {count}",
  "cat.mixedScript": "A név vagy a szerző egyik szava keveri az ábécéket, ami másik nevet utánozhat.",
  "cat.retryHint": "Ha a katalógust éppen most frissítették, próbáld újra néhány perc múlva.",
+ "cat.failedChecks": "Nem elérhető (nem felelt meg az ellenőrzéseknek)",
  "lossy.title": "Néhány karakter nem fér el a(z) {encoding} kódolásban",
  "lossy.message": "A(z) „{name}” olyan karaktereket tartalmaz, amelyeket a(z) {encoding} nem tud ábrázolni. Ha így menti, „?” karakterre cseréli őket.",
  "lossy.utf8": "Mentés UTF-8-ként",

@@ -631,6 +631,7 @@
  "cat.skipped": "Entradas omitidas de la lista por incumplir sus reglas: {count}",
  "cat.mixedScript": "Una palabra del nombre o del autor mezcla alfabetos, lo que puede imitar otro nombre.",
  "cat.retryHint": "Si el catálogo se acaba de actualizar, vuelve a intentarlo en unos minutos.",
+ "cat.failedChecks": "No disponible (no superó las comprobaciones)",
  "lossy.title": "Algunos caracteres no caben en {encoding}",
  "lossy.message": "«{name}» tiene caracteres que {encoding} no puede representar. Si lo guardas tal cual, se sustituirán por «?».",
  "lossy.utf8": "Guardar como UTF-8",

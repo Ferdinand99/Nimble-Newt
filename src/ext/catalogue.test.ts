@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { asFailure, compareVersions, listedEntries, failureKey, needsRetryHint, rowAction, unsupportedText } from "./catalogue";
+import { asFailure, compareVersions, listedEntries, listRows, failureKey, needsRetryHint, rowAction, unsupportedText } from "./catalogue";
 import en from "../locales/en.json";
 
 describe("catalogue helpers", () => {
@@ -60,5 +60,27 @@ describe("catalogue helpers", () => {
       mk("d", "D", "3.1.0", { kind: "newerApp", detail: "9.1.0" }),
     ]) as unknown as { id: string; version: string }[];
     expect(out.map((x) => `${x.id} ${x.version}`)).toEqual(["a 1.2.0", "b 1.0.0", "c 1.5.0", "d 3.1.0"]);
+  });
+  it("shows an extension whose newest version failed the checks as not available, never as its older version", () => {
+    const mk = (id: string, version: string, unsupported = null) => ({ id, name: id.toUpperCase(), version, unsupported }) as never;
+    const rows = listRows(
+      [mk("a", "1.0.0"), mk("b", "1.0.0"), mk("c", "2.0.0"), mk("d", "1.0.0")],
+      [
+        { id: "a", version: "1.0.1" }, // newer than the listed one: blocked
+        { id: "b", version: "0.9.0" }, // older: the listed one stays
+        { id: "c", version: "2.0.0" }, // the same version (a duplicate): the listed one stays
+        { id: "d", version: "not a version" }, // cannot be compared: blocked, to be safe
+        { id: "e", version: "1.0.0" }, // nothing listed at all
+        { id: "", version: "9.9.9" }, // no id: only counted
+      ],
+    );
+    const text = rows.map((r) => (r.kind === "entry" ? `${r.entry.id} ${r.entry.version}` : `${r.id} FAILED ${r.version} ${r.name}`));
+    expect(text).toEqual(["a FAILED 1.0.1 A", "b 1.0.0", "c 2.0.0", "d FAILED not a version D", "e FAILED 1.0.0 e"]);
+    expect(en).toHaveProperty(["cat.failedChecks"]);
+  });
+
+  it("takes the highest of several skipped versions of one extension", () => {
+    const rows = listRows([{ id: "a", name: "A", version: "1.0.0", unsupported: null } as never], [{ id: "a", version: "1.2.0" }, { id: "a", version: "1.10.0" }, { id: "a", version: "1.3.0" }]);
+    expect(rows).toEqual([{ kind: "failed", id: "a", name: "A", version: "1.10.0" }]);
   });
 });

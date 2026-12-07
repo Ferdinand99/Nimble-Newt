@@ -631,6 +631,7 @@
  "cat.skipped": "因违反规则而从列表中省略的条目：{count}",
  "cat.mixedScript": "名称或作者中的某个词混用了多种字母表，可能是在冒充其他名称。",
  "cat.retryHint": "如果目录刚刚更新，请几分钟后再试。",
+ "cat.failedChecks": "不可用（未通过检查）",
  "lossy.title": "部分字符无法用{encoding}表示",
  "lossy.message": "“{name}”包含{encoding}无法表示的字符。按原样保存会将它们替换为“?”。",
  "lossy.utf8": "保存为 UTF-8",

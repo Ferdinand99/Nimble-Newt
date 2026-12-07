@@ -1,7 +1,7 @@
 import { api, type CatalogEntry, type CatalogListing } from "../lib/api";
 import { h } from "../lib/dom";
 import { t } from "../lib/i18n";
-import { asFailure, listedEntries, failureKey, needsRetryHint, rowAction, unsupportedText } from "../ext/catalogue";
+import { asFailure, failureKey, listRows, needsRetryHint, rowAction, unsupportedText, type ListRow } from "../ext/catalogue";
 import { openSheet } from "./dialog";
 
 /** The children that are there: a part that is not shown is `null`. */
@@ -60,18 +60,25 @@ export async function openCatalogueSheet(): Promise<void> {
       h("div", { class: "list-row-text" },
         h("div", { class: "list-row-label" }, e.name, " ", h("span", { class: "muted" }, e.version)),
         h("div", { class: "list-row-hint" }, e.description),
-        h("div", { class: "list-row-hint" }, `${e.author ? e.author + " · " : ""}${perms}`),
+        h("div", { class: "list-row-hint" }, `${e.author ? e.author + " · " : ""}${e.license} · ${perms}`),
         e.mixedScript ? h("div", { class: "list-row-hint", style: "color:var(--bad-text)" }, t("cat.mixedScript")) : null),
       h("div", { style: "display:flex;gap:8px;align-items:center" }, control));
   };
 
+  /** An extension whose newest version failed the app's checks: named, not offered, and not replaced by an older version. */
+  const failedRow = (r: Extract<ListRow, { kind: "failed" }>) =>
+    h("li", { class: "list-row", style: "align-items:flex-start" },
+      h("div", { class: "list-row-text" },
+        h("div", { class: "list-row-label" }, r.name, " ", h("span", { class: "muted" }, r.version))),
+      h("div", { style: "display:flex;gap:8px;align-items:center" }, h("span", { style: "color:var(--bad-text)" }, t("cat.failedChecks"))));
+
   const show = (listing: CatalogListing) => {
     const rerender = () => show(listing);
-    const rows = listedEntries(listing.extensions);
+    const rows = listRows(listing.extensions, listing.skipped);
     body.replaceChildren(
       ...kids(
       note(),
-      rows.length ? h("ul", { class: "inset-list" }, ...rows.map((e) => row(e, rerender))) : h("p", { class: "muted" }, t("cat.empty")),
+      rows.length ? h("ul", { class: "inset-list" }, ...rows.map((r) => (r.kind === "entry" ? row(r.entry, rerender) : failedRow(r)))) : h("p", { class: "muted" }, t("cat.empty")),
       listing.skipped.length ? h("p", { class: "muted", style: "font-size:0.75rem" }, t("cat.skipped", { count: listing.skipped.length })) : null,
       h("p", { class: "muted", style: "margin-top:8px;font-size:0.75rem" }, t("cat.generated", { date: listing.generated })),
       ),

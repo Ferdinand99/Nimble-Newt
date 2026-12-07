@@ -223,24 +223,31 @@ pub(crate) fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-/// Characters that draw nothing, or that change the way the text around them is drawn or ordered: the invisible format
-/// characters (soft hyphen, zero-width space, joiners and marks, the left-to-right and right-to-left marks, embeddings, overrides
-/// and isolates, the invisible operators, the byte-order mark, the interlinear annotation marks, the language tags), the line and
-/// paragraph separators, the Mongolian and Khmer invisible vowels and variation selector, and the Hangul fillers. A name that
-/// holds one can look like another name (`txt.exe` after a right-to-left override) or hide text. Refused in every name, author,
-/// description and title; the same list is written in `tools/catalog.mjs` of the catalogue repository and both are tested against
+/// Characters that draw nothing, or that reorder or hide the text around them, and that no name, author, description or title needs:
+/// the soft hyphen, the Hangul and Khmer fillers, the Mongolian vowel separator, the zero-width space, the line and paragraph
+/// separators, the embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069), the word joiner and the invisible
+/// operators and the deprecated format characters (U+2060 to U+206F), the byte-order mark, the interlinear annotation marks and
+/// the language tags. A name that holds one can look like another name (`txt.exe` after a right-to-left override) or hide text.
+///
+/// **Not** refused, because ordinary text needs them: the zero-width non-joiner and joiner (U+200C, U+200D: Persian, Indic scripts,
+/// emoji sequences), the left-to-right and right-to-left marks (U+200E, U+200F) and the Arabic letter mark (U+061C: Hebrew, Arabic,
+/// Persian) and the Mongolian variation selectors (U+180B to U+180D). They can only reorder or join the text next to them, and a
+/// word that mixes alphabets is flagged for review instead.
+///
+/// Applied when an extension is **installed or reviewed** and in the catalogue. An extension that is already installed is read
+/// with the rules it was installed under (`parse_manifest(.., false)`): a stricter rule never makes an installed extension
+/// disappear. The same list is written in `tools/rules.mjs` of the catalogue repository and both are tested against
 /// `tests/data/catalogue-rules.json`.
 pub fn is_invisible(c: char) -> bool {
     matches!(
         c as u32,
         0x00AD
-            | 0x061C
             | 0x115F
             | 0x1160
             | 0x17B4
             | 0x17B5
-            | 0x180B..=0x180E
-            | 0x200B..=0x200F
+            | 0x180E
+            | 0x200B
             | 0x2028..=0x202E
             | 0x2060..=0x206F
             | 0x3164
@@ -252,6 +259,19 @@ pub fn is_invisible(c: char) -> bool {
 }
 
 pub(crate) fn check_text(
+    field: &str,
+    s: &str,
+    min: usize,
+    max: usize,
+    allow_newline: bool,
+) -> Result<()> {
+    check_text_with(true, field, s, min, max, allow_newline)
+}
+
+/// [`check_text`], with the rule about invisible characters switched off when `strict` is false (the rules an extension that is
+/// already installed was installed under).
+fn check_text_with(
+    strict: bool,
     field: &str,
     s: &str,
     min: usize,
@@ -271,7 +291,7 @@ pub(crate) fn check_text(
     {
         return bad(format!("{field} must not contain control characters"));
     }
-    if s.chars().any(is_invisible) {
+    if strict && s.chars().any(is_invisible) {
         return bad(format!(
             "{field} must not contain invisible or direction-changing characters"
         ));
@@ -370,7 +390,7 @@ fn check_shortcut(s: &str) -> Result<()> {
 }
 
 /// Parses and checks every manifest rule except `minAppVersion`.
-fn parse_manifest(json: &str) -> Result<Manifest> {
+fn parse_manifest(json: &str, strict: bool) -> Result<Manifest> {
     if json.len() > MAX_MANIFEST_BYTES {
         return bad("manifest is too large (at most 16 KB)");
     }
@@ -412,9 +432,9 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
             m.version
         ));
     }
-    check_text("name", &m.name, 1, 60, false)?;
-    check_text("description", &m.description, 0, 280, true)?;
-    check_text("author", &m.author, 0, 80, false)?;
+    check_text_with(strict, "name", &m.name, 1, 60, false)?;
+    check_text_with(strict, "description", &m.description, 0, 280, true)?;
+    check_text_with(strict, "author", &m.author, 0, 80, false)?;
     check_main(&m.main)?;
     let mut perms = HashSet::new();
     for p in &m.permissions {
@@ -438,7 +458,8 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
         if !ids.insert(c.id.as_str()) {
             return bad(format!("command id \"{}\" is used more than once", c.id));
         }
-        check_text(
+        check_text_with(
+            strict,
             &format!("title of command \"{}\"", c.id),
             &c.title,
             1,
@@ -463,7 +484,8 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
         if !panel_ids.insert(p.id.as_str()) {
             return bad(format!("panel id \"{}\" is used more than once", p.id));
         }
-        check_text(
+        check_text_with(
+            strict,
             &format!("title of panel \"{}\"", p.id),
             &p.title,
             1,
@@ -488,7 +510,7 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
 /// Validates a manifest document against every rule of the design note and against the running
 /// app version (`minAppVersion`).
 pub fn validate_manifest(json: &str, app_version: &str) -> Result<Manifest> {
-    let m = parse_manifest(json)?;
+    let m = parse_manifest(json, true)?;
     if let Some(min) = &m.min_app_version {
         let min_v = semver::Version::parse(min).map_err(|_| {
             Error::Msg(format!(
@@ -989,7 +1011,8 @@ impl ExtensionStore {
         }
         let text = String::from_utf8(std::fs::read(&path)?)
             .map_err(|_| Error::Msg("manifest.json is not valid UTF-8".into()))?;
-        parse_manifest(&text)
+        // Read with the rules it was installed under: a stricter rule never makes an installed extension disappear.
+        parse_manifest(&text, false)
     }
 
     /// Installed extensions sorted by id, plus a human-readable line for every folder that was
@@ -1118,6 +1141,7 @@ impl ExtensionStore {
         let manifest = parse_manifest(
             std::str::from_utf8(manifest_bytes)
                 .map_err(|_| Error::Msg("manifest.json is not valid UTF-8".into()))?,
+            false,
         )?;
         if manifest.id != id {
             return bad("the manifest id does not match the folder name");
@@ -1540,6 +1564,73 @@ mod tests {
         let t = TD::new().unwrap();
         let s = ExtensionStore::new(t.path().join("extensions"));
         (t, s)
+    }
+
+    /// A stricter text rule (invisible characters, 0.5) must not make an extension that is already installed vanish or stop:
+    /// what is on disk was accepted under the rules of the version that installed it. The same manifest is refused when it is
+    /// reviewed for an install.
+    #[test]
+    fn an_extension_installed_under_an_older_text_rule_still_lists_and_starts() {
+        let (t, s) = store();
+        let dir = t.path().join("extensions").join("com.example.hello");
+        fs::create_dir_all(&dir).unwrap();
+        let mut m = manifest_json();
+        m["name"] = json!("Hello\u{200B}Old");
+        m["description"] = json!("flag \u{E0041} override \u{202E} done");
+        m["contributes"]["commands"][0]["title"] = json!("Say\u{2060}hi");
+        fs::write(dir.join("manifest.json"), m.to_string()).unwrap();
+        fs::write(
+            dir.join("main.js"),
+            "nimble.commands.register('sayHi', () => {});",
+        )
+        .unwrap();
+        let (list, problems) = s.list();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].manifest.name, "Hello\u{200B}Old");
+        let loaded = s.load("com.example.hello").unwrap();
+        assert!(loaded.script.contains("sayHi"));
+        // The same text is refused for a new install or an update.
+        assert!(validate_manifest(&m.to_string(), APP).is_err());
+        let src = t.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("manifest.json"), m.to_string()).unwrap();
+        fs::write(src.join("main.js"), "x").unwrap();
+        assert!(s
+            .inspect(&src, APP)
+            .unwrap_err()
+            .to_string()
+            .contains("invisible"));
+    }
+
+    /// Ordinary text that needs the zero-width non-joiner and joiner, the direction marks and the Arabic letter mark is accepted.
+    #[test]
+    fn persian_hebrew_and_emoji_text_is_accepted() {
+        for (name, text) in [
+            (
+                "Persian",
+                "\u{645}\u{6CC}\u{200C}\u{62E}\u{648}\u{627}\u{647}\u{645}",
+            ),
+            ("an emoji sequence", "Dev \u{1F469}\u{200D}\u{1F4BB}"),
+            (
+                "Hebrew with marks",
+                "\u{5E9}\u{5DC}\u{5D5}\u{5DD}\u{200F} (RTL)\u{200F}",
+            ),
+            (
+                "Arabic with a letter mark",
+                "\u{645}\u{631}\u{62D}\u{628}\u{627}\u{61C}",
+            ),
+            ("Devanagari", "\u{915}\u{94D}\u{200D}\u{937}"),
+            ("direction marks", "a\u{200E}b\u{200F}c"),
+        ] {
+            let j = with(|v| {
+                v["name"] = json!(text);
+                v["description"] = json!(text);
+                v["author"] = json!(text);
+                v["contributes"]["commands"][0]["title"] = json!(text);
+            });
+            validate_manifest(&j, APP).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
     }
 
     fn store_is_empty(s: &ExtensionStore) -> bool {

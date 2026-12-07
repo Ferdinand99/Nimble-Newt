@@ -631,6 +631,7 @@
  "cat.skipped": "因違反規則而從清單中省略的項目：{count}",
  "cat.mixedScript": "名稱或作者中的某個詞混用了多種字母表，可能是在冒充其他名稱。",
  "cat.retryHint": "如果目錄剛剛更新，請幾分鐘後再試。",
+ "cat.failedChecks": "無法使用（未通過檢查）",
  "lossy.title": "部分字元無法以 {encoding} 表示",
  "lossy.message": "「{name}」包含 {encoding} 無法表示的字元。照原樣儲存會將它們取代為「?」。",
  "lossy.utf8": "儲存為 UTF-8",

@@ -109,7 +109,7 @@ server.listen(0, "127.0.0.1", () => {
   const port = server.address().port;
   const base = `http://127.0.0.1:${port}/cat/`;
   const entry = (id, bytes) => ({
-    id, name: id.split(".").pop(), description: "Self-test extension.", author: "CI", version: "1.0.0", permissions: ["ui"],
+    id, name: id.split(".").pop(), description: "Self-test extension.", author: "CI", license: "MIT", version: "1.0.0", permissions: ["ui"],
     url: `${base}extensions/${id}/1.0.0/${id}-1.0.0.nnext`, sha256: sha(bytes), size: bytes.length,
   });
   const indexVersion = Math.floor(Date.now() / 1000);

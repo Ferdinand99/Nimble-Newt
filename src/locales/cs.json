@@ -631,6 +631,7 @@
  "cat.skipped": "Položky vynechané ze seznamu, protože porušují pravidla: {count}",
  "cat.mixedScript": "Slovo v názvu nebo u autora míchá abecedy, což může napodobit jiný název.",
  "cat.retryHint": "Pokud byl katalog právě aktualizován, zkuste to znovu za několik minut.",
+ "cat.failedChecks": "Nedostupné (neprošlo kontrolami)",
  "lossy.title": "Některé znaky se do kódování {encoding} nevejdou",
  "lossy.message": "Soubor „{name}“ obsahuje znaky, které {encoding} neumí vyjádřit. Uložení v této podobě by je nahradilo znakem „?“.",
  "lossy.utf8": "Uložit jako UTF-8",

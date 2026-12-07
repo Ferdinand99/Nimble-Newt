@@ -631,6 +631,7 @@
  "cat.skipped": "Oppføringer som er utelatt fordi de bryter reglene: {count}",
  "cat.mixedScript": "Et ord i navnet eller utgiveren blander alfabeter, noe som kan etterligne et annet navn.",
  "cat.retryHint": "Hvis katalogen nettopp er oppdatert, prøv igjen om noen minutter.",
+ "cat.failedChecks": "Ikke tilgjengelig (feilet kontrollene)",
  "lossy.title": "Noen tegn passer ikke i {encoding}",
  "lossy.message": "«{name}» har tegn som {encoding} ikke kan representere. Hvis du lagrer som den er, blir de erstattet med «?».",
  "lossy.utf8": "Lagre som UTF-8",

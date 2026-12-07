@@ -648,7 +648,7 @@ mod tests {
 
         fn entry(&self, version: &str, bytes: &[u8], perms: &[&str]) -> serde_json::Value {
             json!({
-                "id": ID, "name": "Hello", "description": "Says hello.", "author": "Ada", "version": version,
+                "id": ID, "name": "Hello", "description": "Says hello.", "author": "Ada", "license": "MIT", "version": version,
                 "permissions": perms, "url": format!("{}extensions/{ID}/{version}/{ID}-{version}.nnext", self.base),
                 "sha256": sha(bytes), "size": bytes.len(),
             })

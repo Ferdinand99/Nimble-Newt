@@ -631,6 +631,7 @@
  "cat.skipped": "Kurallara aykırı olduğu için listeden çıkarılan girdiler: {count}",
  "cat.mixedScript": "Adın veya yazarın bir sözcüğü alfabeleri karıştırıyor; bu başka bir adı taklit edebilir.",
  "cat.retryHint": "Katalog az önce güncellendiyse birkaç dakika sonra yeniden deneyin.",
+ "cat.failedChecks": "Kullanılamıyor (denetimleri geçemedi)",
  "lossy.title": "Bazı karakterler {encoding} kodlamasına sığmıyor",
  "lossy.message": "“{name}” dosyasında {encoding} kodlamasının gösteremediği karakterler var. Olduğu gibi kaydedersen bu karakterler “?” ile değiştirilir.",
  "lossy.utf8": "UTF-8 olarak kaydet",

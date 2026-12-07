@@ -631,6 +631,7 @@
  "cat.skipped": "Aus der Liste ausgelassene Einträge, weil sie die Regeln verletzen: {count}",
  "cat.mixedScript": "Ein Wort im Namen oder beim Autor mischt Alphabete, was einen anderen Namen nachahmen kann.",
  "cat.retryHint": "Wurde der Katalog gerade erst aktualisiert, versuchen Sie es in ein paar Minuten erneut.",
+ "cat.failedChecks": "Nicht verfügbar (Prüfungen nicht bestanden)",
  "lossy.title": "Einige Zeichen passen nicht in {encoding}",
  "lossy.message": "„{name}“ enthält Zeichen, die {encoding} nicht darstellen kann. Beim Speichern in dieser Form würden sie durch „?“ ersetzt.",
  "lossy.utf8": "Als UTF-8 speichern",

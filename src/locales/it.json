@@ -631,6 +631,7 @@
  "cat.skipped": "Voci escluse dall’elenco perché violano le regole: {count}",
  "cat.mixedScript": "Una parola del nome o dell’autore mescola alfabeti, cosa che può imitare un altro nome.",
  "cat.retryHint": "Se il catalogo è stato appena aggiornato, riprova tra qualche minuto.",
+ "cat.failedChecks": "Non disponibile (controlli non superati)",
  "lossy.title": "Alcuni caratteri non rientrano in {encoding}",
  "lossy.message": "«{name}» contiene caratteri che {encoding} non può rappresentare. Se lo salvi così com'è, verranno sostituiti con “?”.",
  "lossy.utf8": "Salva come UTF-8",

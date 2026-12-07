@@ -123,6 +123,9 @@ pub struct CatalogEntry {
     pub description: String,
     #[serde(default)]
     pub author: String,
+    /// The licence of the extension, an SPDX licence expression such as `MIT` or `Apache-2.0 OR MIT`. The catalogue's CI checks it
+    /// against the SPDX list; the editor checks its form and shows it.
+    pub license: String,
     pub version: String,
     #[serde(default)]
     pub min_app_version: Option<String>,
@@ -375,7 +378,13 @@ pub fn verify_index_at(
             Err(why) => skipped.push(SkippedEntry {
                 id,
                 version,
-                reason: printable(&why.to_string(), 200),
+                reason: printable(
+                    &match &why {
+                        CatalogError::Malformed(m) => m.clone(),
+                        other => other.to_string(),
+                    },
+                    200,
+                ),
             }),
         }
     }
@@ -439,6 +448,12 @@ fn check_entry(e: &CatalogEntry, base: &str) -> std::result::Result<(), CatalogE
     field(check_text("name", &e.name, 1, 60, false))?;
     field(check_text("description", &e.description, 0, 280, true))?;
     field(check_text("author", &e.author, 0, 80, false))?;
+    if !is_license_text(&e.license) {
+        return malformed(format!(
+            "{}: license is not an SPDX licence expression",
+            e.id
+        ));
+    }
     if semver::Version::parse(&e.version).is_err() {
         return malformed(format!("{}: version is not a semantic version", e.id));
     }
@@ -469,6 +484,18 @@ fn check_entry(e: &CatalogEntry, base: &str) -> std::result::Result<(), CatalogE
         return malformed(format!("{}: size is not between 1 byte and 5 MB", e.id));
     }
     Ok(())
+}
+
+/// The form of an SPDX licence expression: letters, digits, dots, dashes, plus signs, brackets and single spaces, 1 to 128 characters,
+/// no space at either end. Whether every id is on the SPDX list is checked by the catalogue's CI; this is only so that what is shown
+/// is a plain licence text.
+pub fn is_license_text(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && s == s.trim()
+        && !s.contains("  ")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '(' | ')' | '-' | ' '))
 }
 
 /// A request address must be a file under the catalogue's own address: same scheme, host and port, a path inside the
@@ -793,7 +820,7 @@ mod tests {
             .collect();
         json!({
             "id": "com.example.hello", "name": "Hello", "description": "Says hello.", "author": "Ada",
-            "version": "1.0.0", "minAppVersion": "0.4.0", "permissions": ["editor.read", "ui"],
+            "license": "MIT", "version": "1.0.0", "minAppVersion": "0.4.0", "permissions": ["editor.read", "ui"],
             "url": format!("{BASE}extensions/com.example.hello/1.0.0/com.example.hello-1.0.0.nnext"),
             "sha256": digest, "size": pkg.len(),
         })
@@ -1058,6 +1085,30 @@ mod tests {
                 with(&|e| e["name"] = json!("\u{FEFF}Hello")),
             ),
             ("wrong type", with(&|e| e["size"] = json!("big"))),
+            (
+                "no licence",
+                with(&|e| {
+                    e.as_object_mut().unwrap().remove("license");
+                }),
+            ),
+            ("an empty licence", with(&|e| e["license"] = json!(""))),
+            (
+                "a licence with a semicolon",
+                with(&|e| e["license"] = json!("MIT; rm -rf")),
+            ),
+            (
+                "a licence with a line break",
+                with(&|e| {
+                    e["license"] = json!(
+                        "MIT
+ISC"
+                    )
+                }),
+            ),
+            (
+                "a licence that is too long",
+                with(&|e| e["license"] = json!("M".repeat(129))),
+            ),
         ];
         for url in [
             "http://cat.example/Newt-Ext/extensions/a.nnext",
@@ -1271,11 +1322,12 @@ mod tests {
         for c in [
             '\u{AD}',
             '\u{200B}',
-            '\u{200D}',
-            '\u{200E}',
             '\u{202A}',
             '\u{202E}',
             '\u{2066}',
+            '\u{2067}',
+            '\u{2069}',
+            '\u{2060}',
             '\u{2028}',
             '\u{2029}',
             '\u{FEFF}',
@@ -1291,6 +1343,11 @@ mod tests {
         }
         for ok in [
             "Hello",
+            "می\u{200C}خواهم",
+            "Dev \u{1F469}\u{200D}\u{1F4BB}",
+            "שלום\u{200F}",
+            "مرحبا\u{61C}",
+            "a\u{200E}b",
             "Zażółć gęślą",
             "日本語のテキスト",
             "Привет",

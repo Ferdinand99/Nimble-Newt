@@ -155,6 +155,8 @@ export interface CatalogEntry {
   name: string;
   description: string;
   author: string;
+  /** SPDX licence expression of the extension, as the catalogue states it. */
+  license: string;
   version: string;
   minAppVersion?: string | null;
   permissions: string[];

@@ -436,12 +436,17 @@ In this order, and nothing of the index is used before the signature has been ch
    refused, so that a signed index with a huge number (a mistake of the maintainer, or a stolen key) cannot raise the record out of
    reach of every genuine index. Whether an index is *older* is never decided by the clock; a computer whose clock is more than a day
    behind sees an "invalid" catalogue until the clock is right.
-6. **Entries.** Every entry is validated on its own (id, version, texts, permissions, address, 64 hex digits, 1 byte to 5 MB), an id
+6. **Entries.** Every entry is validated on its own (id, version, texts, licence, permissions, address, 64 hex digits, 1 byte to 5 MB), an id
    and version may be listed once, at most 300 entries. An entry that breaks a rule (the signature covers it, so it is the curator's
    mistake) is **left out and counted**: the sheet says how many entries were left out, and the rest of the catalogue works. A
    permission this version does not know, or a `minAppVersion` above the running app, does not invalidate the entry either: it is
    shown as unavailable and cannot be installed. The texts follow the rules for every manifest (see **Rules for texts and manifests**
-   below); a word in a name or author that mixes the Latin, Cyrillic and Greek alphabets is marked in the list.
+   below); a word in a name or author that mixes the Latin, Cyrillic and Greek alphabets is marked in the list. **When the newest version of an
+   extension is among the entries that were left out, the extension is shown as "Not available (failed checks)" with that version, and
+   the older version is not offered in its place** (it may be the one the newer version fixes); the sheet also says how many entries were
+   left out. Every entry has a **licence** (`license`: an SPDX expression such as `MIT` or `Apache-2.0 OR MIT`, which the catalogue's CI
+   checks against the SPDX list); the editor checks its form (letters, digits, dots, dashes, plus signs, brackets, single spaces, at most 128
+   characters; an entry without one is left out) and shows it in the list next to the author.
 7. **The package** is downloaded only for an entry of the index that is open, named by id and version (the page never supplies an
    address), must be exactly the size and SHA-256 of its signed entry, and is then **reviewed by the same code as a package from a
    file** (`ext_inspect`: unpacking limits, manifest rules). Its manifest must say what the index says (id, version, permissions);
@@ -453,15 +458,25 @@ In this order, and nothing of the index is used before the signature has been ch
 
 `check_text` (`crates/core/src/extensions.rs`) is the rule for every name, author, description and title, in a manifest from a file
 and in the catalogue alike: the length in characters, no control characters (a new line only in a description), not blank, and no
-**invisible or direction-changing characters** (`is_invisible`: soft hyphen, Arabic letter mark, Hangul and Khmer fillers, Mongolian
-variation selectors, zero-width space, joiners and the left-to-right and right-to-left marks, line and paragraph separators,
-embeddings, overrides and isolates, the invisible operators, the byte-order mark, the interlinear annotation marks and the language
-tags), so that a name cannot read `txt.exe` behind a right-to-left override or hide text. Look-alikes in other alphabets cannot be
-refused (many names are not Latin), so a word that mixes Latin, Cyrillic or Greek letters is marked in the catalogue's list and a
-reviewer of the catalogue looks at it.
+**invisible or reordering characters** (`is_invisible`): the soft hyphen, the Hangul and Khmer fillers, the Mongolian vowel separator,
+the zero-width space, the line and paragraph separators, the embeddings, overrides and isolates (U+202A to U+202E, U+2066 to U+2069),
+the word joiner and the invisible operators (U+2060 to U+206F), the byte-order mark, the interlinear annotation marks and the language
+tags. A name cannot read `txt.exe` behind a right-to-left override or hide text.
+
+Text that needs them is **not** refused: the zero-width non-joiner and joiner (U+200C, U+200D: Persian, Indic scripts, emoji sequences),
+the left-to-right and right-to-left marks (U+200E, U+200F), the Arabic letter mark (U+061C) and the Mongolian variation selectors
+(U+180B to U+180D). The editor's own `fa.json` uses the non-joiner in hundreds of lines. They can only join or reorder the text next to them,
+and look-alikes cannot be refused anyway (many names are not Latin), so a word that mixes Latin, Cyrillic or Greek letters is marked in the
+catalogue's list and a reviewer of the catalogue looks at it.
+
+**The stricter rule applies when an extension is installed, updated or reviewed, and in the catalogue, not to what is already
+installed.** An installed extension is read with the rules it was installed under (`parse_manifest(.., false)` for listing and starting it),
+so a rule that becomes stricter in a later version never makes an installed extension disappear from the list or stop working. A test
+installs one with the characters the new rule refuses and checks that it still lists and starts, and that the same text is refused for an
+install.
 
 The catalogue repository checks every entry with the same rules before anything is merged (`tools/rules.mjs`, a port of
-`validate_manifest` and `check_text`). The two sides agree because both run `crates/core/tests/data/catalogue-rules.json` (181 cases:
+`validate_manifest` and `check_text`). The two sides agree because both run `crates/core/tests/data/catalogue-rules.json` (202 cases:
 what the program answers) against their code; when a rule changes, change both and the cases (copy the file).
 
 ### What it does not protect against
@@ -495,8 +510,11 @@ says "The catalogue isn't set up in this build" and makes no request. To make it
 How the signing key is kept from code that was downloaded: the publish workflow has two jobs. `build` has no secrets and a read-only
 token (`npm ci --ignore-scripts`, tests, validation, the site). `publish` has the environment's secrets and a token that can write the
 `catalog` branch, runs no Node and no npm, installs a pinned minisign after checking its SHA-256, checks that the archive from `build`
-is the one `build` hashed, checks the site with `jq` and `sha256sum`, signs, and pushes. It runs only for `main`. A pull request is checked with
-the tools of its base branch. The catalogue repository keeps `published.json` (every id, version and hash ever published, only
+is the one `build` hashed (that only guards the handoff: `build` produces both), checks every entry of the index against the `entry.json` of
+the same commit with `jq` and `sha256sum` (id, version, name, description, author, licence, permissions, size and hash, and that the entries are
+the newest three versions of what `extensions/` holds, which is what reviewers approved), signs, and pushes. It runs only for `main`. A pull request is checked with
+the tools of its base branch. If the `catalog` branch exists but has no readable `published.json`, the publish and the pull request checks fail instead of starting the record
+over (it is only started when there is no `catalog` branch, the first publish). The catalogue repository keeps `published.json` (every id, version and hash ever published, only
 growing) so a withdrawn version cannot come back with other bytes, and a publish is refused when its commit does not come after the commit
 of the last publish.
 
@@ -519,7 +537,7 @@ and the failure is safe and rare.
   or missing signature; an older index, also after a restart; oversize bodies with and without `Content-Length` and endless ones; a
   redirect to another host, which gets no request; a package with another hash, size or manifest; entries that are not in the open
   index; entries that need a newer app; timeouts, errors and no server; a build without a key makes no request.
-- `crates/core/tests/catalog_rules.rs`: 181 manifests with the answer of the program, which the catalogue repository runs against its
+- `crates/core/tests/catalog_rules.rs`: 202 manifests with the answer of the program, which the catalogue repository runs against its
   own rules (see above).
 - Also in `crates/core/src/catalog.rs` and `src-tauri/src/catalog.rs`: a real legacy signature (minisign `-l`) is refused by the flag
   of `verify_index` and not by accident of its shape; the anti-rollback record per key id; the version cap; an entry that is left out;

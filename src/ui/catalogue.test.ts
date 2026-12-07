@@ -23,7 +23,7 @@ vi.mock("./dialog", () => ({
 import { openCatalogueSheet } from "./catalogue";
 
 const entry = (over: Record<string, unknown> = {}) => ({
-  id: "com.example.hello", name: "Hello", description: "Says hello.", author: "Ada", version: "1.0.0", minAppVersion: null,
+  id: "com.example.hello", name: "Hello", description: "Says hello.", author: "Ada", license: "Apache-2.0 OR MIT", version: "1.0.0", minAppVersion: null,
   permissions: ["editor.read", "ui"], url: "https://example.invalid/x.nnext", sha256: "0".repeat(64), size: 10, unsupported: null, mixedScript: false, ...over,
 });
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -45,7 +45,7 @@ describe("the catalogue sheet", () => {
     const text = document.body.textContent!;
     expect(text).toContain("Hello");
     expect(text).toContain("Says hello.");
-    expect(text).toContain("perm:editor.read · perm:ui");
+    expect(text).toContain("Ada · Apache-2.0 OR MIT · perm:editor.read · perm:ui");
     expect(text).toContain("raw.githubusercontent.com");
     expect(text).toContain("2026-12-07T10:00:00Z");
     expect(document.querySelector("button")!.textContent).toBe("Install");
@@ -102,8 +102,25 @@ describe("the catalogue sheet", () => {
     const text = document.body.textContent!;
     expect(text).toContain("left out of the list");
     expect(text).toContain("mixes alphabets");
-    expect(document.body.querySelectorAll("li").length).toBe(2);
-    expect(text).not.toContain("com.example.bad");
+    // The two entries and, for the extension that was left out, a row that says so (not an older version of something else).
+    expect(document.body.querySelectorAll("li").length).toBe(3);
+    expect(text).toContain("com.example.bad");
+    expect(text).toContain("Not available (failed checks)");
+  });
+
+  it("shows an extension whose newest version failed the checks as not available, not as its older version", async () => {
+    open.mockResolvedValue({
+      indexVersion: 5, generated: "d",
+      skipped: [{ id: "com.example.hello", version: "1.0.1", reason: "description has a line separator" }],
+      extensions: [entry()],
+    });
+    await openCatalogueSheet();
+    await settle();
+    const text = document.body.textContent!;
+    expect(text).toContain("Not available (failed checks)");
+    expect(text).toContain("1.0.1");
+    expect(document.body.querySelector("button.btn-primary")).toBeNull();
+    expect(text).not.toContain("Says hello.");
   });
 
   it("shows a refusal of the signature or of an older index as such, with the hint that a publish takes a few minutes", async () => {

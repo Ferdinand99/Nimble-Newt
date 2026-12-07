@@ -631,6 +631,7 @@
  "cat.skipped": "Wpisy pominięte na liście, bo łamią reguły: {count}",
  "cat.mixedScript": "Słowo w nazwie lub u autora miesza alfabety, co może naśladować inną nazwę.",
  "cat.retryHint": "Jeśli katalog został właśnie zaktualizowany, spróbuj ponownie za kilka minut.",
+ "cat.failedChecks": "Niedostępne (nie przeszło kontroli)",
  "lossy.title": "Niektóre znaki nie mieszczą się w kodowaniu {encoding}",
  "lossy.message": "„{name}” zawiera znaki, których kodowanie {encoding} nie potrafi zapisać. Zapis w tej postaci zastąpi je znakiem „?”.",
  "lossy.utf8": "Zapisz jako UTF-8",

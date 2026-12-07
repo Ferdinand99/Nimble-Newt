@@ -631,6 +631,7 @@
  "cat.skipped": "규칙에 어긋나 목록에서 제외된 항목: {count}",
  "cat.mixedScript": "이름이나 작성자의 단어에 여러 문자 체계가 섞여 있어 다른 이름을 흉내 낼 수 있습니다.",
  "cat.retryHint": "카탈로그가 방금 업데이트되었다면 몇 분 뒤에 다시 시도하세요.",
+ "cat.failedChecks": "사용할 수 없음(검사 실패)",
  "lossy.title": "일부 문자는 {encoding}에 맞지 않아요",
  "lossy.message": "“{name}”에 {encoding}에서 표현할 수 없는 문자가 있어요. 그대로 저장하면 “?”로 바뀌어요.",
  "lossy.utf8": "UTF-8로 저장",
