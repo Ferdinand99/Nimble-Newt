@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.5.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.4.1...v0.5.0) (2026-12-07)
+
+
+### Features
+
+* **compare:** compare a tab with its saved version ([#71](https://github.com/Ferdinand99/Nimble-Newt/issues/71)) ([73c5606](https://github.com/Ferdinand99/Nimble-Newt/commit/73c56069252356580e7b2453a6e855dceb519592))
+* **editorconfig:** follow the project's .editorconfig ([#70](https://github.com/Ferdinand99/Nimble-Newt/issues/70)) ([5d0cae3](https://github.com/Ferdinand99/Nimble-Newt/commit/5d0cae3794e54372eb28eddc1d8ff8b395063b4d))
+* **extensions:** browse and install from a signed catalogue ([#77](https://github.com/Ferdinand99/Nimble-Newt/issues/77)) ([a5712fc](https://github.com/Ferdinand99/Nimble-Newt/commit/a5712fccec627029a888165a44ba58a8a151913a))
+* **extensions:** sandboxed panels that run no extension script ([#76](https://github.com/Ferdinand99/Nimble-Newt/issues/76)) ([0084b21](https://github.com/Ferdinand99/Nimble-Newt/commit/0084b21a08e206058e7fed16afa5524b84b86916))
+* **extensions:** ship the real catalogue public key ([#80](https://github.com/Ferdinand99/Nimble-Newt/issues/80)) ([94ccb2b](https://github.com/Ferdinand99/Nimble-Newt/commit/94ccb2bc231f9aa2008fde1c996d1df8a34f8c32))
+* **git:** show changes against HEAD in the gutter and the branch in the status bar ([#72](https://github.com/Ferdinand99/Nimble-Newt/issues/72)) ([8d3c15e](https://github.com/Ferdinand99/Nimble-Newt/commit/8d3c15e22fe506210a536e4370f1bc0ae7ca59ab))
+* **large-files:** edit files above 256 MB without loading them ([#75](https://github.com/Ferdinand99/Nimble-Newt/issues/75)) ([e3f2d93](https://github.com/Ferdinand99/Nimble-Newt/commit/e3f2d93e99273bd08a52e61e07f05428e61f23f7))
+* **spellcheck:** check spelling in prose, comments and strings ([#73](https://github.com/Ferdinand99/Nimble-Newt/issues/73)) ([ecfb485](https://github.com/Ferdinand99/Nimble-Newt/commit/ecfb485c39c9525c7ac37b8af287f25c15d1234a))
+* **split:** show two different tabs side by side, both editable ([#74](https://github.com/Ferdinand99/Nimble-Newt/issues/74)) ([7a38d93](https://github.com/Ferdinand99/Nimble-Newt/commit/7a38d93ff98dfcda2138eaaca8e1c250934c796f))
+
+
+### Bug Fixes
+
+* 0.5 release review fixes ([#78](https://github.com/Ferdinand99/Nimble-Newt/issues/78)) ([1cbaafb](https://github.com/Ferdinand99/Nimble-Newt/commit/1cbaafb54193477bb0cdbb2c7a49dcca291d1c19))
+* ask again after any change to dropped large-file edits; compare extension names without case ([#79](https://github.com/Ferdinand99/Nimble-Newt/issues/79)) ([6359069](https://github.com/Ferdinand99/Nimble-Newt/commit/635906943e123abcdc1ec41b2b4d707149ec560a))
+* **deps:** update serde_json to 1.0.157 for RUSTSEC-2026-0649 ([#82](https://github.com/Ferdinand99/Nimble-Newt/issues/82)) ([629738e](https://github.com/Ferdinand99/Nimble-Newt/commit/629738ea5456efb0ff8b01cb694439fcc6113372))
+
 ## [0.4.1](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.4.0...v0.4.1) (2026-12-06)
 
 
