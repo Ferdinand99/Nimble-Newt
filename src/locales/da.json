@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Læse tekst, markering og filnavn i den åbne fane",
  "ext.perm.editorWrite": "Ændre teksten i den åbne fane",
  "ext.perm.ui": "Vise beskeder og bede dig om input",
+ "ext.perm.uiPanel": "Vise et panel med eget indhold i sidepanelet",
  "ext.perm.clipboard": "Lægge tekst på udklipsholderen",
  "ext.perm.storage": "Gemme en lille mængde egne data",
  "lossy.title": "Nogle tegn passer ikke i {encoding}",

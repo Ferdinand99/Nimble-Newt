@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "開いているタブのテキスト、選択範囲、ファイル名を読み取る",
  "ext.perm.editorWrite": "開いているタブのテキストを変更する",
  "ext.perm.ui": "メッセージを表示し、入力を求める",
+ "ext.perm.uiPanel": "サイドバーに独自の内容を持つパネルを表示する",
  "ext.perm.clipboard": "テキストをクリップボードに置く",
  "ext.perm.storage": "少量の独自データを保持する",
  "lossy.title": "一部の文字は {encoding} に収まりません",

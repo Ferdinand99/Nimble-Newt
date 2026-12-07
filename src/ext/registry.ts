@@ -18,3 +18,9 @@ export function splitCommandId(id: string): { ext: string; command: string } | n
   const m = /^ext:([a-z0-9]+(?:\.[a-z0-9-]+)+):([A-Za-z][A-Za-z0-9_-]{0,39})$/.exec(id);
   return m ? { ext: m[1], command: m[2] } : null;
 }
+
+/** `ext:<extension id>:panel:<panel id>`: opens a panel the extension contributes. */
+export function splitPanelId(id: string): { ext: string; panel: string } | null {
+  const m = /^ext:([a-z0-9]+(?:\.[a-z0-9-]+)+):panel:([A-Za-z][A-Za-z0-9_-]{0,39})$/.exec(id);
+  return m ? { ext: m[1], panel: m[2] } : null;
+}

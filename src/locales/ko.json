@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "열린 탭의 텍스트, 선택 영역, 파일 이름 읽기",
  "ext.perm.editorWrite": "열린 탭의 텍스트 변경",
  "ext.perm.ui": "메시지 표시 및 입력 요청",
+ "ext.perm.uiPanel": "사이드바에 자체 내용을 가진 패널 표시",
  "ext.perm.clipboard": "클립보드에 텍스트 복사",
  "ext.perm.storage": "자체 데이터를 소량 저장",
  "lossy.title": "일부 문자는 {encoding}에 맞지 않아요",

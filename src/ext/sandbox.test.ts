@@ -214,11 +214,12 @@ describe("Sandbox", () => {
       ["editor.insertText", { text: "x" }],
       ["editor.replaceAll", { text: "x" }],
       ["clipboard.writeText", { text: "x" }],
+      ["panel.setContent", { html: "<p>x</p>" }],
     ];
 
     it.each(acting)("refuses %s while no command is running, and answers it during one", async (method, params) => {
       const handle = vi.fn(async () => "v");
-      const { sb, posted, fromFrame, onDead } = await boot(["editor.read", "editor.write", "clipboard.write"], handle);
+      const { sb, posted, fromFrame, onDead } = await boot(["editor.read", "editor.write", "clipboard.write", "ui.panel"], handle);
       await fromFrame({ event: "ready" });
       await fromFrame({ id: 5, method, params });
       expect(handle).not.toHaveBeenCalled();
@@ -240,6 +241,38 @@ describe("Sandbox", () => {
       expect(handle).toHaveBeenCalledTimes(2);
       expect(sb.hasCommand("go")).toBe(true);
       expect(posted).toHaveBeenLastCalledWith({ id: 7, result: null }, "*");
+    });
+
+    it("announces the panel handler without a running command, and refuses panel calls without ui.panel", async () => {
+      const handle = vi.fn(async () => "v");
+      const { sb, posted, fromFrame } = await boot(["ui.panel"], handle);
+      await fromFrame({ event: "ready" });
+      expect(sb.hasCommand("$panel")).toBe(false);
+      await fromFrame({ id: 5, method: "panel.listen", params: {} });
+      expect(sb.hasCommand("$panel")).toBe(true);
+      expect(handle).not.toHaveBeenCalled(); // the sandbox itself takes note of it
+      expect(posted).toHaveBeenLastCalledWith({ id: 5, result: null }, "*");
+      // Showing something in the panel is acting for the user, so it needs a run (a command or a panel event).
+      await fromFrame({ id: 6, method: "panel.setContent", params: { html: "<p>late</p>" } });
+      expect(handle).not.toHaveBeenCalled();
+      expect(posted).toHaveBeenLastCalledWith({ id: 6, error: expect.stringContaining("only allowed while a command") }, "*");
+      expect(sb.busy).toBe(false);
+      void sb.run("$panel", { type: "open" });
+      expect(sb.busy).toBe(true);
+      await fromFrame({ id: 7, method: "panel.setContent", params: { html: "<p>now</p>" } });
+      expect(handle).toHaveBeenCalledWith("panel.setContent", { html: "<p>now</p>" });
+    });
+
+    it("refuses panel calls for an extension without ui.panel", async () => {
+      const handle = vi.fn(async () => "v");
+      const { sb, posted, fromFrame } = await boot(["ui", "editor.read"], handle);
+      await fromFrame({ event: "ready" });
+      void sb.run("go");
+      await fromFrame({ id: 5, method: "panel.setContent", params: { html: "x" } });
+      await fromFrame({ id: 6, method: "panel.listen", params: {} });
+      expect(handle).not.toHaveBeenCalled();
+      expect(sb.hasCommand("$panel")).toBe(false);
+      expect(posted).toHaveBeenLastCalledWith({ id: 6, error: expect.stringContaining('"ui.panel"') }, "*");
     });
 
     it("allows one dialog at a time, also when a timer of the extension asks for another", async () => {

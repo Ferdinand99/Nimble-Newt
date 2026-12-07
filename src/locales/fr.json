@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Lire le texte, la sélection et le nom de fichier de l’onglet ouvert",
  "ext.perm.editorWrite": "Modifier le texte de l’onglet ouvert",
  "ext.perm.ui": "Afficher des messages et demander une saisie",
+ "ext.perm.uiPanel": "Afficher un panneau avec son propre contenu dans la barre latérale",
  "ext.perm.clipboard": "Placer du texte dans le presse-papiers",
  "ext.perm.storage": "Conserver une petite quantité de données qui lui sont propres",
  "lossy.title": "Certains caractères ne passent pas en {encoding}",

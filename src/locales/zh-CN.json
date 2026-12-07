@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "读取已打开标签页的文本、所选内容和文件名",
  "ext.perm.editorWrite": "更改已打开标签页的文本",
  "ext.perm.ui": "显示信息并请求你输入",
+ "ext.perm.uiPanel": "在侧边栏中显示带有自身内容的面板",
  "ext.perm.clipboard": "将文本放入剪贴板",
  "ext.perm.storage": "保存少量自己的数据",
  "lossy.title": "部分字符无法用{encoding}表示",

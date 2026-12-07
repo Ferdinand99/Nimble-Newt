@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Odczyt tekstu, zaznaczenia i nazwy pliku otwartej karty",
  "ext.perm.editorWrite": "Zmiana tekstu otwartej karty",
  "ext.perm.ui": "Wyświetlanie komunikatów i pytanie o dane",
+ "ext.perm.uiPanel": "Wyświetlać w panelu bocznym panel z własną zawartością",
  "ext.perm.clipboard": "Wstawianie tekstu do schowka",
  "ext.perm.storage": "Przechowywanie niewielkiej ilości własnych danych",
  "lossy.title": "Niektóre znaki nie mieszczą się w kodowaniu {encoding}",

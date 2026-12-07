@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Lukea avoimen välilehden teksti, valinta ja tiedostonimi",
  "ext.perm.editorWrite": "Muuttaa avoimen välilehden tekstiä",
  "ext.perm.ui": "Näyttää viestejä ja pyytää sinulta syötettä",
+ "ext.perm.uiPanel": "Näyttää sivupalkissa paneelin, jolla on oma sisältö",
  "ext.perm.clipboard": "Asettaa tekstiä leikepöydälle",
  "ext.perm.storage": "Säilyttää pienen määrän omaa dataa",
  "lossy.title": "Jotkin merkit eivät mahdu koodaukseen {encoding}",

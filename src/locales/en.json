@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Read the text, selection and file name of the open tab",
  "ext.perm.editorWrite": "Change the text of the open tab",
  "ext.perm.ui": "Show messages and ask you for input",
+ "ext.perm.uiPanel": "Show a panel with its own content in the side bar",
  "ext.perm.clipboard": "Put text on the clipboard",
  "ext.perm.storage": "Keep a small amount of its own data",
  "lossy.title": "Some characters don't fit in {encoding}",

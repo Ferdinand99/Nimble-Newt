@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Citește textul, selecția și numele fișierului din fila deschisă",
  "ext.perm.editorWrite": "Modifică textul din fila deschisă",
  "ext.perm.ui": "Afișează mesaje și îți cere date",
+ "ext.perm.uiPanel": "Afișează în bara laterală un panou cu conținut propriu",
  "ext.perm.clipboard": "Pune text în clipboard",
  "ext.perm.storage": "Păstrează o cantitate mică de date proprii",
  "lossy.title": "Unele caractere nu încap în {encoding}",

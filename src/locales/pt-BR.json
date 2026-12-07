@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Ler o texto, a seleção e o nome do arquivo da aba aberta",
  "ext.perm.editorWrite": "Alterar o texto da aba aberta",
  "ext.perm.ui": "Mostrar mensagens e pedir informações a você",
+ "ext.perm.uiPanel": "Mostrar um painel com conteúdo próprio na barra lateral",
  "ext.perm.clipboard": "Colocar texto na área de transferência",
  "ext.perm.storage": "Guardar uma pequena quantidade de dados próprios",
  "lossy.title": "Alguns caracteres não cabem em {encoding}",

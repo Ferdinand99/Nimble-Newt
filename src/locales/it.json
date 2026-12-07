@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Leggere testo, selezione e nome file della scheda aperta",
  "ext.perm.editorWrite": "Modificare il testo della scheda aperta",
  "ext.perm.ui": "Mostrare messaggi e chiederti dati",
+ "ext.perm.uiPanel": "Mostrare un pannello con un contenuto proprio nella barra laterale",
  "ext.perm.clipboard": "Mettere testo negli appunti",
  "ext.perm.storage": "Conservare una piccola quantità di dati propri",
  "lossy.title": "Alcuni caratteri non rientrano in {encoding}",

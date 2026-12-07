@@ -20,6 +20,7 @@ pub const MAX_SCRIPT_BYTES: u64 = 1024 * 1024;
 pub const MAX_PACKAGE_BYTES: u64 = 5 * 1024 * 1024;
 pub const MAX_PACKAGE_ENTRIES: usize = 200;
 pub const MAX_COMMANDS: usize = 50;
+pub const MAX_PANELS: usize = 4;
 pub const MAX_STORAGE_KEY: usize = 100;
 pub const MAX_STORAGE_VALUE: usize = 64 * 1024;
 pub const MAX_STORAGE_TOTAL: u64 = 1024 * 1024;
@@ -60,6 +61,9 @@ pub enum Permission {
     ClipboardWrite,
     #[serde(rename = "storage")]
     Storage,
+    /// A side panel with HTML and CSS from the extension, shown in its own sandboxed frame.
+    #[serde(rename = "ui.panel")]
+    UiPanel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +89,14 @@ pub struct MenuItem {
     pub menu: MenuKind,
 }
 
+/// A side panel the user can open. The title is what the palette and the panel's header show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PanelDef {
+    pub id: String,
+    pub title: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Contributes {
@@ -92,6 +104,8 @@ pub struct Contributes {
     pub commands: Vec<CommandDef>,
     #[serde(default)]
     pub menus: Vec<MenuItem>,
+    #[serde(default)]
+    pub panels: Vec<PanelDef>,
 }
 
 fn default_main() -> String {
@@ -331,7 +345,7 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
             });
             if !known {
                 return bad(format!(
-                    "permissions: unknown permission {p} (known: editor.read, editor.write, ui, clipboard.write, storage)"
+                    "permissions: unknown permission {p} (known: editor.read, editor.write, ui, ui.panel, clipboard.write, storage)"
                 ));
             }
         }
@@ -395,6 +409,31 @@ fn parse_manifest(json: &str) -> Result<Manifest> {
         if let Some(s) = &c.shortcut {
             check_shortcut(s)?;
         }
+    }
+    if m.contributes.panels.len() > MAX_PANELS {
+        return bad(format!("panels: at most {MAX_PANELS} panels are allowed"));
+    }
+    let mut panel_ids = HashSet::new();
+    for p in &m.contributes.panels {
+        if !command_re().is_match(&p.id) {
+            return bad(format!(
+                "panel id \"{}\" is invalid (a letter, then letters, digits, _ or -, at most 40 characters)",
+                p.id
+            ));
+        }
+        if !panel_ids.insert(p.id.as_str()) {
+            return bad(format!("panel id \"{}\" is used more than once", p.id));
+        }
+        check_text(
+            &format!("title of panel \"{}\"", p.id),
+            &p.title,
+            1,
+            60,
+            false,
+        )?;
+    }
+    if !m.contributes.panels.is_empty() && !perms.contains(&Permission::UiPanel) {
+        return bad("panels: an extension with panels needs the permission \"ui.panel\"");
     }
     for item in &m.contributes.menus {
         if !ids.contains(item.command.as_str()) {
@@ -1601,9 +1640,68 @@ mod tests {
                     "editor.write",
                     "ui",
                     "clipboard.write",
-                    "storage"
+                    "storage",
+                    "ui.panel"
                 ])
             }),
+            APP,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn panels_need_the_permission_and_follow_the_id_rules() {
+        let with_panel = |f: &dyn Fn(&mut serde_json::Value)| {
+            with(|v| {
+                v["permissions"] = json!(["ui.panel"]);
+                v["contributes"]["panels"] = json!([{ "id": "main", "title": "Main" }]);
+                f(v);
+            })
+        };
+        let m = validate_manifest(&with_panel(&|_| {}), APP).unwrap();
+        assert_eq!(m.contributes.panels.len(), 1);
+        assert_eq!(m.contributes.panels[0].id, "main");
+        // Without the permission the panel cannot open, so the manifest is refused.
+        rejects(
+            |v| v["contributes"]["panels"] = json!([{ "id": "main", "title": "Main" }]),
+            "ui.panel",
+        );
+        for id in ["1abc", "a b", "", "a.b", &"a".repeat(41)] {
+            let e = err_of(&with_panel(&|v| {
+                v["contributes"]["panels"][0]["id"] = json!(id)
+            }));
+            assert!(e.contains("panel id"), "{id}: {e}");
+        }
+        let e =
+            err_of(&with_panel(
+                &|v| {
+                    v["contributes"]["panels"] =
+                        json!([{ "id": "a", "title": "A" }, { "id": "a", "title": "B" }])
+                },
+            ));
+        assert!(e.contains("more than once"), "{e}");
+        let e = err_of(&with_panel(&|v| {
+            v["contributes"]["panels"][0]["title"] = json!("")
+        }));
+        assert!(e.contains("title of panel"), "{e}");
+        let e = err_of(&with_panel(&|v| {
+            v["contributes"]["panels"][0]["title"] = json!("t".repeat(61))
+        }));
+        assert!(e.contains("title of panel"), "{e}");
+        let e = err_of(&with_panel(&|v| {
+            v["contributes"]["panels"][0]["x"] = json!(1)
+        }));
+        assert!(e.contains("x"), "{e}");
+        let five: Vec<_> = (0..5)
+            .map(|i| json!({ "id": format!("p{i}"), "title": "T" }))
+            .collect();
+        let e = err_of(&with_panel(&|v| v["contributes"]["panels"] = json!(five)));
+        assert!(e.contains("at most 4"), "{e}");
+        let four: Vec<_> = (0..4)
+            .map(|i| json!({ "id": format!("p{i}"), "title": "T" }))
+            .collect();
+        validate_manifest(
+            &with_panel(&|v| v["contributes"]["panels"] = json!(four)),
             APP,
         )
         .unwrap();

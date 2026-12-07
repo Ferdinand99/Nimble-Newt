@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "A megnyitott lap szövegének, kijelölésének és fájlnevének olvasása",
  "ext.perm.editorWrite": "A megnyitott lap szövegének módosítása",
  "ext.perm.ui": "Üzenetek megjelenítése és bevitel kérése",
+ "ext.perm.uiPanel": "Saját tartalmú panel megjelenítése az oldalsávban",
  "ext.perm.clipboard": "Szöveg elhelyezése a vágólapon",
  "ext.perm.storage": "Kis mennyiségű saját adat megőrzése",
  "lossy.title": "Néhány karakter nem fér el a(z) {encoding} kódolásban",

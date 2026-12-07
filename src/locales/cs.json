@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Číst text, výběr a název souboru otevřené karty",
  "ext.perm.editorWrite": "Měnit text otevřené karty",
  "ext.perm.ui": "Zobrazovat zprávy a žádat vás o vstup",
+ "ext.perm.uiPanel": "Zobrazit v postranním panelu vlastní panel s jeho obsahem",
  "ext.perm.clipboard": "Vkládat text do schránky",
  "ext.perm.storage": "Uchovávat malé množství vlastních dat",
  "lossy.title": "Některé znaky se do kódování {encoding} nevejdou",

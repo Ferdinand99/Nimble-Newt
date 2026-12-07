@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Text, Auswahl und Dateinamen des geöffneten Tabs lesen",
  "ext.perm.editorWrite": "Den Text des geöffneten Tabs ändern",
  "ext.perm.ui": "Meldungen anzeigen und dich um Eingaben bitten",
+ "ext.perm.uiPanel": "Ein Panel mit eigenem Inhalt in der Seitenleiste anzeigen",
  "ext.perm.clipboard": "Text in die Zwischenablage legen",
  "ext.perm.storage": "Eine kleine Menge eigener Daten speichern",
  "lossy.title": "Einige Zeichen passen nicht in {encoding}",

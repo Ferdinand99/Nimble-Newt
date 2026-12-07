@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "Açık sekmenin metnini, seçimini ve dosya adını oku",
  "ext.perm.editorWrite": "Açık sekmenin metnini değiştir",
  "ext.perm.ui": "İletileri göster ve sizden girdi iste",
+ "ext.perm.uiPanel": "Kenar çubuğunda kendi içeriğine sahip bir panel göstermek",
  "ext.perm.clipboard": "Panoya metin koy",
  "ext.perm.storage": "Küçük miktarda kendi verisini sakla",
  "lossy.title": "Bazı karakterler {encoding} kodlamasına sığmıyor",

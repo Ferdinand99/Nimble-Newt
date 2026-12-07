@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "קריאת הטקסט, הבחירה ושם הקובץ של הלשונית הפתוחה",
  "ext.perm.editorWrite": "שינוי הטקסט של הלשונית הפתוחה",
  "ext.perm.ui": "הצגת הודעות ובקשת קלט",
+ "ext.perm.uiPanel": "הצגת לוח עם תוכן משלו בסרגל הצד",
  "ext.perm.clipboard": "הכנסת טקסט ללוח",
  "ext.perm.storage": "שמירת כמות קטנה של נתונים משלו",
  "lossy.title": "חלק מהתווים אינם נכנסים ב-{encoding}",

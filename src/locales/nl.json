@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "De tekst, selectie en bestandsnaam van het geopende tabblad lezen",
  "ext.perm.editorWrite": "De tekst van het geopende tabblad wijzigen",
  "ext.perm.ui": "Berichten tonen en om invoer vragen",
+ "ext.perm.uiPanel": "Een paneel met eigen inhoud tonen in de zijbalk",
  "ext.perm.clipboard": "Tekst op het klembord plaatsen",
  "ext.perm.storage": "Een kleine hoeveelheid eigen gegevens opslaan",
  "lossy.title": "Sommige tekens passen niet in {encoding}",

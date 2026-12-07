@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BUILTIN } from "./builtin";
-import { isExtensionCommand, splitCommandId } from "./registry";
+import { isExtensionCommand, splitCommandId, splitPanelId } from "./registry";
 
 describe("registry", () => {
   it("splits extension command ids and rejects look-alikes", () => {
@@ -9,6 +9,15 @@ describe("registry", () => {
     for (const bad of ["file.save", "ext:", "ext:a:b", "ext:app.x:", "ext:app.x:1bad", "ext:app.x:a:b", "ext:../x:y"]) expect(splitCommandId(bad), bad).toBeNull();
     expect(isExtensionCommand("ext:app.wordcount:count")).toBe(true);
     expect(isExtensionCommand("edit.undo")).toBe(false);
+  });
+});
+
+describe("panel ids", () => {
+  it("splits panel ids, and a panel id is never a command id", () => {
+    expect(splitPanelId("ext:app.wordcount:panel:counts")).toEqual({ ext: "app.wordcount", panel: "counts" });
+    expect(splitCommandId("ext:app.wordcount:panel:counts")).toBeNull();
+    expect(isExtensionCommand("ext:app.wordcount:panel:counts")).toBe(true);
+    for (const bad of ["ext:app.x:panel:", "ext:app.x:panel:1a", "ext:app.x:count", "ext:app.x:panel:a:b", "ext:../x:panel:a", "file.save", "ext:app.x:panel:" + "a".repeat(41)]) expect(splitPanelId(bad), bad).toBeNull();
   });
 });
 
@@ -39,6 +48,20 @@ describe("built-in extensions", () => {
       expect(e.manifest.permissions.includes("editor.write")).toBe(usesWrite);
       expect(e.manifest.permissions.includes("editor.read")).toBe(usesRead);
       expect(e.manifest.permissions.includes("ui")).toBe(usesUi);
+      const usesPanel = /nimble\.panel\./.test(e.code);
+      expect(e.manifest.permissions.includes("ui.panel")).toBe(usesPanel);
+      expect(usesPanel).toBe((e.manifest.panels ?? []).length > 0);
+    }
+  });
+  it("declare panels by the same rules as installed ones, and handle their events", () => {
+    for (const e of BUILTIN) {
+      for (const p of e.manifest.panels ?? []) {
+        expect(p.id).toMatch(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/);
+        expect(p.title.length).toBeGreaterThan(0);
+        expect(p.title.length).toBeLessThanOrEqual(60);
+        expect(p.titleNb.length).toBeLessThanOrEqual(60);
+        expect(e.code).toContain("nimble.panel.onEvent(");
+      }
     }
   });
 });

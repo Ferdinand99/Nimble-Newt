@@ -604,6 +604,7 @@
  "ext.perm.editorRead": "讀取已開啟分頁的文字、選取內容與檔案名稱",
  "ext.perm.editorWrite": "變更已開啟分頁的文字",
  "ext.perm.ui": "顯示訊息並請你輸入",
+ "ext.perm.uiPanel": "在側邊欄中顯示帶有自身內容的面板",
  "ext.perm.clipboard": "將文字放入剪貼簿",
  "ext.perm.storage": "儲存少量自己的資料",
  "lossy.title": "部分字元無法以 {encoding} 表示",

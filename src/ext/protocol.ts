@@ -1,8 +1,8 @@
 // The message protocol between the app and a sandboxed extension. Pure and tested: the host
 // refuses anything that does not pass these checks.
 
-export type Permission = "editor.read" | "editor.write" | "ui" | "clipboard.write" | "storage";
-export const PERMISSIONS: Permission[] = ["editor.read", "editor.write", "ui", "clipboard.write", "storage"];
+export type Permission = "editor.read" | "editor.write" | "ui" | "ui.panel" | "clipboard.write" | "storage";
+export const PERMISSIONS: Permission[] = ["editor.read", "editor.write", "ui", "ui.panel", "clipboard.write", "storage"];
 
 export const LIMITS = {
   textBytes: 4 * 1024 * 1024,
@@ -23,7 +23,26 @@ export const LIMITS = {
   unresponsiveMs: 5_000,
   /** Longest text of an `error` or `worker-failed` event the app keeps. */
   eventChars: 300,
+  /** A panel's markup, in bytes, as the extension sends it (before it is cleaned). */
+  panelHtmlBytes: 256 * 1024,
+  /** What is left of a panel's markup after cleaning: elements, and how deep they nest. */
+  panelElements: 5_000,
+  panelDepth: 64,
+  /** At most this many `panel.setContent` calls per second from one extension. */
+  panelSetsPerSecond: 10,
+  /** The shortest time between two actions of the user in a panel that are passed on to the extension; the rest are dropped. */
+  panelActionGapMs: 300,
+  /** Longest `value` of an action in a panel (a text field, a choice). */
+  panelValueChars: 1_000,
+  /** The app pings a panel's document this often; one that has not answered a ping after `panelUnresponsiveMs` is removed. */
+  panelPingMs: 2_000,
+  panelUnresponsiveMs: 5_000,
+  /** How long a panel's document gets to start. */
+  panelStartTimeoutMs: 5_000,
 } as const;
+
+/** The command the app runs to tell an extension about its panel (it opened, the user clicked). Not a name an extension can register. */
+export const PANEL_COMMAND = "$panel";
 
 /** Which permission a method needs; `null` means no permission is needed. Unknown methods are not listed. */
 export const METHOD_PERMISSION: Record<string, Permission | null> = {
@@ -39,6 +58,8 @@ export const METHOD_PERMISSION: Record<string, Permission | null> = {
   "ui.prompt": "ui",
   "ui.pick": "ui",
   "clipboard.writeText": "clipboard.write",
+  "panel.setContent": "ui.panel",
+  "panel.listen": "ui.panel",
   "storage.get": "storage",
   "storage.set": "storage",
   "storage.remove": "storage",
@@ -100,6 +121,9 @@ export function checkRequest(data: unknown, granted: readonly Permission[]): Che
       case "clipboard.writeText":
         if (bytes(str("text", LIMITS.textBytes)!) > LIMITS.textBytes) throw new Error("text is too large");
         break;
+      case "panel.setContent":
+        if (bytes(str("html", LIMITS.panelHtmlBytes)!) > LIMITS.panelHtmlBytes) throw new Error("html is too large");
+        break;
       case "storage.get":
       case "storage.remove":
         str("key", LIMITS.keyChars);
@@ -133,6 +157,42 @@ export function checkEvent(data: Record<string, unknown>): SandboxEvent | null {
       return { event: data.event, message: typeof data.message === "string" ? data.message.slice(0, LIMITS.eventChars) : "" };
     case "timeout":
       return Number.isSafeInteger(data.id) ? { event: "timeout", id: data.id as number } : null;
+    default:
+      return null;
+  }
+}
+
+/** What the document of a panel reports (see panelDoc.ts), after `checkPanelMessage`. */
+export type PanelMessage =
+  | { event: "ready" }
+  | { event: "pong"; nonce: string }
+  | { event: "escape" }
+  | { event: "rendered"; elements: number; text: string }
+  | { event: "violation"; directive: string }
+  | { event: "action"; type: "click" | "input" | "change"; action: string; value: string };
+
+const ACTION_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+
+/** Validates a message from a panel's document; anything else, or anything malformed, is `null` and gets dropped. */
+export function checkPanelMessage(data: unknown): PanelMessage | null {
+  if (!isObj(data)) return null;
+  switch (data.event) {
+    case "ready":
+    case "escape":
+      return { event: data.event };
+    case "pong":
+      return typeof data.nonce === "string" && data.nonce.length <= 64 ? { event: "pong", nonce: data.nonce } : null;
+    case "rendered":
+      return Number.isSafeInteger(data.elements) && typeof data.text === "string" ? { event: "rendered", elements: data.elements as number, text: data.text.slice(0, 300) } : null;
+    case "violation":
+      return typeof data.directive === "string" ? { event: "violation", directive: data.directive.slice(0, 40) } : null;
+    case "action": {
+      const { type, action, value } = data;
+      if (type !== "click" && type !== "input" && type !== "change") return null;
+      if (typeof action !== "string" || !ACTION_RE.test(action)) return null;
+      if (typeof value !== "string" || value.length > LIMITS.panelValueChars) return null;
+      return { event: "action", type, action, value };
+    }
     default:
       return null;
   }
