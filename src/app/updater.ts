@@ -5,6 +5,7 @@ import { t } from "../lib/i18n";
 import { settings } from "../lib/settings";
 import { openSheet } from "../ui/dialog";
 import { toast } from "../ui/toast";
+import { confirmLargeEdits, type DroppedEdits } from "./largeEdits";
 import { workspace } from "./workspace";
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
@@ -90,6 +91,11 @@ export async function showAvailable(): Promise<void> {
 
 async function install(): Promise<void> {
   if (state.kind !== "available") return;
+  // The installer may end the process, and the session does not keep the edits of a large file: ask first. Cancelling
+  // leaves the update available.
+  const dropped: DroppedEdits = new Map();
+  if (!(await confirmLargeEdits(dropped))) return;
+  if (state.kind !== "available") return;
   state = { kind: "installing" };
   const bar = h("div", { class: "progress indeterminate" }, h("i"));
   const label = h("p", {}, t("update.downloading"));
@@ -134,6 +140,11 @@ async function install(): Promise<void> {
     state = { kind: "idle" };
     listener(null);
     if (restart) {
+      // The sheet was open for a while: a large file may have been edited since the check before the download.
+      if (!(await confirmLargeEdits(dropped))) {
+        toast(t("update.appliedOnRestart"), "info");
+        return;
+      }
       await workspace.flush();
       await api.restartApp();
     } else {
