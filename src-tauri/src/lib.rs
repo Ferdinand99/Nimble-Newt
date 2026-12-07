@@ -1067,6 +1067,21 @@ fn catalog_discard(state: State<'_, catalog::CatalogState>, path: String) {
     state.discard(&path);
 }
 
+/// Whether CI pointed this build at a catalogue on this computer (`NIMBLE_CATALOG_SELFTEST`, `test-hooks` builds only), so
+/// the self-test also runs the catalogue. A normal build answers `false`.
+#[tauri::command]
+fn catalog_selftest_enabled(state: State<'_, catalog::CatalogState>) -> bool {
+    #[cfg(feature = "test-hooks")]
+    {
+        state.is_selftest()
+    }
+    #[cfg(not(feature = "test-hooks"))]
+    {
+        let _ = state;
+        false
+    }
+}
+
 #[tauri::command]
 fn ext_remove(
     store: State<'_, nimble_core::extensions::ExtensionStore>,
@@ -1387,7 +1402,12 @@ pub fn run() {
             app.manage(nimble_core::extensions::ExtensionStore::new(
                 dir.join("extensions"),
             ));
-            app.manage(catalog::CatalogState::new(catalog::Policy::app(), &dir));
+            #[cfg(feature = "test-hooks")]
+            let catalog_policy =
+                catalog::Policy::from_selftest_env().unwrap_or_else(catalog::Policy::app);
+            #[cfg(not(feature = "test-hooks"))]
+            let catalog_policy = catalog::Policy::app();
+            app.manage(catalog::CatalogState::new(catalog_policy, &dir));
             app.manage(Arc::new(SpellChecker::new(dir.join("spelling"))));
             app.manage(SessionStore::new(dir).map_err(|e| e.to_string())?);
             let args = existing_files(
@@ -1487,6 +1507,7 @@ pub fn run() {
             catalog_open,
             catalog_prepare,
             catalog_discard,
+            catalog_selftest_enabled,
             ext_remove,
             ext_set_enabled,
             ext_load,

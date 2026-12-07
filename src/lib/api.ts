@@ -427,6 +427,8 @@ export const api = {
   catalogOpen: () => invoke<CatalogListing>("catalog_open"),
   catalogPrepare: (id: string, version: string) => invoke<PreparedPackage>("catalog_prepare", { id, version }),
   catalogDiscard: (path: string) => invoke<void>("catalog_discard", { path }),
+  /** CI only: true when the build was pointed at a catalogue on this computer, so the self-test runs the catalogue too. */
+  catalogSelftestEnabled: () => invoke<boolean>("catalog_selftest_enabled"),
   extRemove: (id: string) => invoke<void>("ext_remove", { id }),
   extSetEnabled: (id: string, enabled: boolean) => invoke<void>("ext_set_enabled", { id, enabled }),
   extLoad: (id: string) => invoke<LoadedExtension>("ext_load", { id }),

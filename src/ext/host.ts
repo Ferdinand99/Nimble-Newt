@@ -527,6 +527,33 @@ ${NAVIGATING_HOSTILE_HTML}<p id="alive">alive</p>`);
   }
 }
 
+/**
+ * Part of the CI self-test, only when the build was pointed at a catalogue on this computer (a mock server with a throw-away
+ * key): the real backend opens the signed index, downloads and reviews an entry, installs it, and refuses an entry whose package
+ * is not the one the index describes. Throws when anything differs; the answer is a line for the log.
+ */
+async function catalogSelfTest(): Promise<string> {
+  const listing = await api.catalogOpen();
+  const good = listing.extensions.find((e) => e.id === "com.example.catalog-selftest");
+  const tampered = listing.extensions.find((e) => e.id === "com.example.catalog-tampered");
+  if (!good || !tampered || listing.extensions.length !== 2) throw new Error(`catalogue: unexpected listing ${JSON.stringify(listing.extensions.map((e) => e.id))}`);
+  const prepared = await api.catalogPrepare(good.id, good.version);
+  if (prepared.inspected.manifest.id !== good.id) throw new Error("catalogue: the reviewed package is another extension");
+  await api.extInstall(prepared.path, false, prepared.inspected);
+  await api.catalogDiscard(prepared.path);
+  const loaded = await api.extLoad(good.id);
+  if (!loaded.script.includes("catalogSelfTest")) throw new Error("catalogue: the installed script is not the package's");
+  let refused = "";
+  try {
+    await api.catalogPrepare(tampered.id, tampered.version);
+  } catch (e) {
+    refused = asFailure(e).kind;
+  }
+  if (refused !== "package") throw new Error(`catalogue: a package that is not the signed one gave "${refused || "no error"}"`);
+  await api.extRemove(good.id);
+  return "catalogue: listed 2, installed 1, refused 1";
+}
+
 /** Used by CI, only in a build with the backend's `test-hooks` feature: runs the built-in Word Count through the real sandbox, then its panel, and reports the result. */
 export async function selfTest(): Promise<void> {
   let ok = false;
@@ -548,6 +575,10 @@ export async function selfTest(): Promise<void> {
       const panel = await panelSelfTest();
       ok = panel.ok;
       message = panel.ok ? `${message} | ${panel.message}` : `panel: ${panel.message}`;
+    }
+    if (ok && (await api.catalogSelftestEnabled())) {
+      const cat = await catalogSelfTest();
+      message = `${message} | ${cat}`;
     }
   } catch (e) {
     ok = false;

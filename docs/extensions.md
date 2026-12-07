@@ -482,6 +482,11 @@ says "The catalogue isn't set up in this build" and makes no request. To make it
 - `crates/core/tests/catalog_package.rs`: a package built by the catalogue repository's tools installs (the two sides write and read
   the zip format independently).
 - `src/ext/catalogue.test.ts`, `src/ui/catalogue.test.ts`: what the sheet shows and does, for every failure kind.
+- The **real app** in CI (Windows, macOS, Linux; the "Extension self-test" step of `ci.yml`, a build with the `test-hooks` feature, never
+  a release build): `scripts/catalog-selftest-server.mjs` serves a signed index and two packages from 127.0.0.1 with a key it makes
+  itself, the app is told where it is through `NIMBLE_CATALOG_SELFTEST`, and the real backend opens the index, downloads, reviews and
+  installs one entry, and refuses the entry whose package is not the one the index describes. The requests the server saw must be exactly four
+  plain `GET`s with only `Host`, `Accept` and `User-Agent`. The release binary is checked not to contain the hook.
 
 ## Decisions taken and open questions
 

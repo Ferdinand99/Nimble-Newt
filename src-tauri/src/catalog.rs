@@ -67,6 +67,27 @@ impl Policy {
     }
 }
 
+#[cfg(feature = "test-hooks")]
+impl Policy {
+    /// CI only (a build with the `test-hooks` feature): `NIMBLE_CATALOG_SELFTEST=<file>` names a JSON file with the
+    /// `baseUrl` and `publicKey` of a catalogue on this computer, so the real app can be run against a mock server with a
+    /// throw-away key. A release build does not contain this.
+    pub fn from_selftest_env() -> Option<Self> {
+        let path = std::env::var_os("NIMBLE_CATALOG_SELFTEST")?;
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        Some(Self {
+            trust: Trust {
+                public_key: v.get("publicKey")?.as_str()?.to_owned(),
+                base_url: v.get("baseUrl")?.as_str()?.to_owned(),
+            },
+            index_timeout: Duration::from_secs(10),
+            package_timeout: Duration::from_secs(20),
+            resolve: Vec::new(),
+        })
+    }
+}
+
 /// What a failed request looked like, in the terms of [`Failure::kind`].
 fn network_failure(e: &reqwest::Error) -> Failure {
     if e.is_timeout() {
@@ -248,6 +269,12 @@ impl CatalogState {
             seen_file: data_dir.join("catalog-state.json"),
             downloads: data_dir.join("catalog-downloads"),
         }
+    }
+
+    /// Whether the policy is the one of the CI self-test (a catalogue on this computer).
+    #[cfg(feature = "test-hooks")]
+    pub fn is_selftest(&self) -> bool {
+        self.policy.trust.base_url.starts_with("http://")
     }
 
     fn client(&self) -> Result<&Client, Failure> {
