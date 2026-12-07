@@ -209,7 +209,7 @@ fn is_windows_device_name(name: &str) -> bool {
             && matches!(stem.as_bytes()[3], b'1'..=b'9'))
 }
 
-fn check_id(id: &str) -> Result<()> {
+pub(crate) fn check_id(id: &str) -> Result<()> {
     if id.chars().count() > 64 || !id_re().is_match(id) {
         return bad("id must look like \"com.example.name\" (lowercase letters, digits, dots and dashes, at most 64 characters)");
     }
@@ -223,7 +223,13 @@ fn check_id(id: &str) -> Result<()> {
     Ok(())
 }
 
-fn check_text(field: &str, s: &str, min: usize, max: usize, allow_newline: bool) -> Result<()> {
+pub(crate) fn check_text(
+    field: &str,
+    s: &str,
+    min: usize,
+    max: usize,
+    allow_newline: bool,
+) -> Result<()> {
     let n = s.chars().count();
     if n < min || n > max {
         return if min == 0 {

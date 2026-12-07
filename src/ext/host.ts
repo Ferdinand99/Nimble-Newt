@@ -2,7 +2,7 @@ import { EditorSelection } from "@codemirror/state";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { closeSidebarPanel, openSidebarPanel } from "../app/panels";
 import { workspace } from "../app/workspace";
-import { api, errorMessage, type InspectedExtension, type InstalledExtension, type ExtManifest } from "../lib/api";
+import { api, errorMessage, type InspectedExtension, type InstalledExtension, type ExtManifest, type PreparedPackage } from "../lib/api";
 import { h } from "../lib/dom";
 import { t, resolveLocale, LOCALES } from "../lib/i18n";
 import { effectiveMdView } from "../lib/mdView";
@@ -11,6 +11,7 @@ import { openSheet, promptText } from "../ui/dialog";
 import { quickPick } from "../ui/palette";
 import { toast } from "../ui/toast";
 import { BUILTIN } from "./builtin";
+import { asFailure, failureKey } from "./catalogue";
 import { ActionGate, PanelFrame, type PanelEnv } from "./panel";
 import { PANEL_BOOTSTRAP, PANEL_CSP, panelDocument } from "./panelDoc";
 import { LIMITS, PANEL_COMMAND, RateLimiter, type Permission } from "./protocol";
@@ -371,6 +372,31 @@ export async function installFrom(path: string): Promise<boolean> {
     toast(t("ext.invalid", { error: errorMessage(e) }), "error", 9000);
     return false;
   }
+  return reviewAndInstall(path, inspected);
+}
+
+/**
+ * Downloads one entry of the open catalogue (the backend checks it against the signed index and reviews it like a file) and
+ * shows the same review screen. The package is deleted afterwards, whatever the user answers.
+ */
+export async function installFromCatalogue(id: string, version: string): Promise<boolean> {
+  let prepared: PreparedPackage;
+  try {
+    prepared = await api.catalogPrepare(id, version);
+  } catch (e) {
+    const f = asFailure(e);
+    toast(t(failureKey(f.kind), { detail: f.message }), "error", 9000);
+    return false;
+  }
+  try {
+    return await reviewAndInstall(prepared.path, prepared.inspected);
+  } finally {
+    void api.catalogDiscard(prepared.path).catch(() => {});
+  }
+}
+
+/** Asks for consent for a package that was reviewed (`inspected`) and installs exactly that package. */
+async function reviewAndInstall(path: string, inspected: InspectedExtension): Promise<boolean> {
   const manifest: ExtManifest = inspected.manifest;
   const existing = records.get(manifest.id);
   if (existing?.builtin) {

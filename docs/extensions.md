@@ -10,7 +10,7 @@ an ecosystem; it is the smallest safe foundation that lets people add commands a
   file system or the network, and can only do what its manifest asked for and the user allowed.
 - **Cheap when unused.** No extension code is loaded at start-up. Manifests are read after the first paint and an
   extension's script starts the first time one of its commands runs.
-- Non-goals for v1: language servers, native plugins (DLL/dylib), access to files or processes, a store. (Side panels came with 0.5, see **Panels**; their markup is the extension's, their script is not.)
+- Non-goals for v1: language servers, native plugins (DLL/dylib), access to files or processes, an open store. (Side panels came with 0.5, see **Panels**; their markup is the extension's, their script is not. A small curated catalogue came with 0.5, see **The catalogue**.)
 
 ## Threat model
 
@@ -370,17 +370,127 @@ can do, because a click in a panel starts a **run of the extension's panel handl
   file system. Limit: the record and the
   flag live in the extensions folder, so something that can write the whole extensions folder (not just one
   extension's folder) can still rewrite both; this guards against corruption and against edits inside one extension.
-- **Updates in v1 are manual** (install the newer package over the old one; the version must be higher). Consent is asked
+- **Updates are manual** (install the newer package over the old one, from a file or with **Update** in the catalogue; the version must be higher). Consent is asked
   again when the new version requests more permissions.
 - Built-in examples ship with the app (not on disk) and use the same sandbox and API.
+
+## The catalogue
+
+**Browse catalogue…** in the Extensions sheet opens a curated list of extensions. Besides the update check and the remote images of a Markdown
+document that the user allowed, it is the app's only network access; it happens only when the user opens that list or presses Install, and it is designed so that a server (or
+anyone between the app and the server) can add nothing to what the curator signed.
+
+### What it is
+
+The catalogue is the repository `Ferdinand99/Nimble-Newt-Extensions`. Contributors add `extensions/<id>/<version>/` with the
+extension's sources (`src/`) and an `entry.json` (permissions, SHA-256 and size of the package); a pull request is reviewed by
+the curator, and CI builds the package from the sources and checks every field of `entry.json` against it (schema, hash, size
+limits, permissions against the manifest, a published version never changes). When a change reaches `main`, a workflow builds
+the packages and `index.json`, signs the index with the catalogue's own minisign key (kept in a repository secret) and
+publishes the result to the `catalog` branch of that repository. The app reads these files from there.
+
+### What the app requests, and when
+
+| When | Request (plain `GET`, HTTPS) |
+|---|---|
+| The user opens **Browse catalogue…** | `https://raw.githubusercontent.com/Ferdinand99/Nimble-Newt-Extensions/catalog/index.json` and `index.json.minisig` |
+| The user presses **Install** or **Update** on an entry | the `.nnext` file of that entry, from the same folder |
+
+Nothing else is ever requested: not at start-up, not in the background, not when the sheet is closed, and not for extensions
+that are already installed. There are no cookies, no `Referer`, no query string, no body and no account. The only headers are
+`Host`, `Accept` and a generic `User-Agent` (`Mozilla/5.0 (compatible)`: no app name, no version, no platform), so the server
+sees an IP address and the fact that the files were asked for, like for any download, and nothing the app could add. The list
+of installed extensions never leaves the computer. The host is fixed in the program (`CATALOG_BASE_URL` in
+`crates/core/src/catalog.rs`), the page cannot choose it, and the requests are made by the backend: the webview does not fetch
+anything from the catalogue, so `connect-src` in the page's policy has no entry for it (a test pins that).
+
+Why `raw.githubusercontent.com` and not GitHub Pages: the Pages site of the account is served from a custom domain, and
+`ferdinand99.github.io/...` answers with a redirect to it (over plain HTTP at the time of writing), which the app would refuse
+by design; a file of a branch has one final address on a host that belongs to GitHub, and publishing is a push of a generated
+branch, not a deployment. The branch is replaced on every publish, so it carries no history. Packages live in the same folder,
+because a release asset would be served after a redirect to another host.
+
+### How a download is checked
+
+In this order, and nothing of the index is used before the signature has been checked (`crates/core/src/catalog.rs`):
+
+1. **Sizes and time.** `index.json` at most 512 KB, `index.json.minisig` at most 2 KB, a package at most the size its entry
+   states (and 5 MB); the limits hold whether or not the server sends `Content-Length`. Each request has a time limit (15 s for the
+   index files, 60 s for a package).
+2. **No redirects, one address.** Every address is checked against the fixed one (same scheme, host and port, a path inside the
+   folder, no user name, query or fragment, written the way the URL parser would write it), and a redirect of any kind, to
+   another host or not, is an error.
+3. **Signature.** A minisign signature (the scheme of the update signatures: Ed25519 over the BLAKE2b-512 hash of the file, and a
+   second signature over the trusted comment) with the catalogue's own key, whose public half is compiled into the app
+   (`CATALOG_PUBLIC_KEY`). It is not the key that signs updates, so a leak of one does not open the other. The older non-prehashed
+   form is refused. A missing, malformed or non-verifying signature, a tampered index or another key all end here.
+4. **Version bound to the signature.** The trusted comment is `nn-catalog<TAB>index:<N><TAB>generated:<date>` and `index.json`
+   says the same `indexVersion` and `generated`, so a signature cannot be paired with another index that merely has a higher number
+   inside (the same idea as `requireSignedVersion` for updates).
+5. **Anti-rollback.** `indexVersion` is the number of seconds since 1970 at the time of the build. The app keeps the highest it has
+   verified in `catalog-state.json` in its data folder and refuses an index with a lower number, so a stale or replayed copy of
+   an older, correctly signed index (one that still lists a version that was withdrawn) cannot be served. The record is written
+   after a successful check and never lowered; if it cannot be written the catalogue is not used.
+6. **Entries.** Every entry is validated (id, version, texts, permissions, address, 64 hex digits, 1 byte to 5 MB), an id and version
+   may be listed once, at most 300 entries. A permission this version does not know, or a `minAppVersion` above the running app,
+   does not invalidate the index: the entry is shown as unavailable and cannot be installed.
+7. **The package** is downloaded only for an entry of the index that is open, named by id and version (the page never supplies an
+   address), must be exactly the size and SHA-256 of its signed entry, and is then **reviewed by the same code as a package from a
+   file** (`ext_inspect`: unpacking limits, manifest rules). Its manifest must say what the index says (id, version, permissions);
+   one that asks for more is refused. The user then sees the usual review screen with the permissions and installs through
+   `ext_install` with the review hash (NN-07), and the file is deleted afterwards. The installed files get their own record and
+   are checked when the extension starts, as for every extension.
+
+### What it does not protect against
+
+- **The curator.** Whoever holds the signing key (and the repository) decides what the catalogue contains; the review screen and
+  the sandbox are the only judgement on the extension itself. Contributions are reviewed before they are merged, but the app cannot
+  tell a good extension from a bad one.
+- **Freshness inside the window.** Anti-rollback stops an index older than one this computer has seen. A computer that has never
+  seen a newer one can be served an older genuine index (a first run, or after the data folder is wiped). The index has no expiry date.
+- **Availability.** Whoever can block the host can make the catalogue unavailable; it then says so and nothing else changes.
+- **Key loss.** If the key is lost or must be replaced, apps with the old public key can no longer use the catalogue until they are
+  updated to a version with the new one (as for the update key).
+
+### Setting up the key (maintainer)
+
+The public key in the program is a placeholder (`REPLACE_WITH_CATALOG_PUBLIC_KEY`) until the real one exists; a build with the placeholder
+says "The catalogue isn't set up in this build" and makes no request. To make it live:
+
+1. Make a key pair with a password: `minisign -G -p catalog.pub -s catalog.key`. Keep `catalog.key` and the password in a password
+   manager; never commit them.
+2. In the catalogue repository: commit `catalog.pub` and add the two Actions secrets **`CATALOG_SIGNING_KEY`** (the whole contents of
+   `catalog.key`, three lines) and **`CATALOG_SIGNING_KEY_PASSWORD`**. The workflow signs, then verifies the signature against
+   `catalog.pub`, so a wrong secret is caught there and not by users.
+3. Here: put the second line of `catalog.pub` (a string that starts with `RW`) into `CATALOG_PUBLIC_KEY` in
+   `crates/core/src/catalog.rs`, and release a version of the app with it.
+4. Run the **Publish** workflow of the catalogue repository (or push to its `main`). The first publish creates the `catalog` branch.
+
+### Tests
+
+- `crates/core/src/catalog.rs`: a valid index; a changed index; another key; a changed trusted comment; the version in the comment
+  against the one in the index; an older index; no, malformed and legacy signatures; oversize files; every kind of bad entry
+  and address (`..`, encoded dots, other host, port, scheme, query, fragment, user name); package size and hash; manifest against
+  entry; the anti-rollback record. A signature made by the real `minisign` program is accepted (CI requires the program).
+  The test key is made inside the tests (a minisign writer with BLAKE2b, checked against the RFC 7693 vector and against the real
+  program); there is no key in the repository.
+- `src-tauri/src/catalog.rs`: the whole path against a mock server on this computer (a different name, plain HTTP, resolved to
+  127.0.0.1): open, download, review and install; the exact requests and headers; a tampered index, a wrong key, an unreadable
+  or missing signature; an older index, also after a restart; oversize bodies with and without `Content-Length` and endless ones; a
+  redirect to another host, which gets no request; a package with another hash, size or manifest; entries that are not in the open
+  index; entries that need a newer app; timeouts, errors and no server; a build without a key makes no request.
+- `crates/core/tests/catalog_package.rs`: a package built by the catalogue repository's tools installs (the two sides write and read
+  the zip format independently).
+- `src/ext/catalogue.test.ts`, `src/ui/catalogue.test.ts`: what the sheet shows and does, for every failure kind.
 
 ## Decisions taken and open questions
 
 Taken, with the safest option as the default (tell me if you want any of them changed):
 
 - No network access for extensions in v1. Hosts allow-lists are a possible later permission (`net:host`).
-- No marketplace in v1; people share `.nnext` files or folders. A later store should be a plain signed index on GitHub
-  (reusing the minisign setup of the app updater), with updates verified the same way.
+- No open marketplace; people share `.nnext` files or folders, or install from the curated catalogue (see **The catalogue**: a plain
+  signed index on GitHub, checked with minisign like the updates). The catalogue does not update extensions by itself: the user
+  presses Update.
 - Extensions cannot add keyboard shortcuts silently: a manifest shortcut is only proposed; it is active when it does not
   clash with an app shortcut and the user confirms it at install time. (v1 implements the proposal, not the remapping UI.)
 

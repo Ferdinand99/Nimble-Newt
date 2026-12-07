@@ -1,6 +1,7 @@
 //! Tauri shell around `nimble-core`: commands, native menu, file associations,
 //! single-instance forwarding and the updater.
 
+mod catalog;
 mod mdfetch;
 mod menu;
 mod sandbox;
@@ -1036,6 +1037,36 @@ async fn ext_install(
     blocking(move || ext_install_path(&store, &path, allow_same, &expected).map_err(err)).await?
 }
 
+// ---- the extension catalogue (see `catalog.rs` for what the app requests and when) ---------------------------
+
+/// Opens the catalogue: fetches the signed index (the one network request the user asked for), verifies it and lists it.
+#[tauri::command]
+async fn catalog_open(
+    state: State<'_, catalog::CatalogState>,
+) -> Result<catalog::Listing, catalog::Failure> {
+    state.open(env!("CARGO_PKG_VERSION")).await
+}
+
+/// Downloads one entry of the open catalogue and reviews it like a package from a file. The page names an id and a
+/// version of the index that is open; it never supplies an address.
+#[tauri::command]
+async fn catalog_prepare(
+    state: State<'_, catalog::CatalogState>,
+    store: State<'_, nimble_core::extensions::ExtensionStore>,
+    id: String,
+    version: String,
+) -> Result<catalog::Prepared, catalog::Failure> {
+    state
+        .prepare(store.inner(), &id, &version, env!("CARGO_PKG_VERSION"))
+        .await
+}
+
+/// Deletes a package that `catalog_prepare` downloaded (installed, or the user said no).
+#[tauri::command]
+fn catalog_discard(state: State<'_, catalog::CatalogState>, path: String) {
+    state.discard(&path);
+}
+
 #[tauri::command]
 fn ext_remove(
     store: State<'_, nimble_core::extensions::ExtensionStore>,
@@ -1356,6 +1387,7 @@ pub fn run() {
             app.manage(nimble_core::extensions::ExtensionStore::new(
                 dir.join("extensions"),
             ));
+            app.manage(catalog::CatalogState::new(catalog::Policy::app(), &dir));
             app.manage(Arc::new(SpellChecker::new(dir.join("spelling"))));
             app.manage(SessionStore::new(dir).map_err(|e| e.to_string())?);
             let args = existing_files(
@@ -1452,6 +1484,9 @@ pub fn run() {
             ext_list,
             ext_inspect,
             ext_install,
+            catalog_open,
+            catalog_prepare,
+            catalog_discard,
             ext_remove,
             ext_set_enabled,
             ext_load,
