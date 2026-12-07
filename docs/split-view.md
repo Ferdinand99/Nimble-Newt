@@ -32,8 +32,12 @@ When both sides show the same tab, the second editor is a copy. The copy has no 
 - The session stores the layout (orientation, the tab of each side, which side has the focus and how much room the first side has) next to the tabs. The text of every tab with unsaved changes is stored too, whichever side it is on. After a restart both sides come back as they were. A split that no longer fits the tabs (a tab that is gone, a file that is large now) opens as one editor, and no tab or text is dropped.
 - Settings that change the editor (word wrap, whitespace, indentation) apply to both sides at once. Spell checking and the Git margin follow the tab of each side.
 
+## If the two views get out of step
+
+The second view of a tab is kept in step with the first by passing every change on. This is not known to fail, but if a change made in the second view could not be applied to the text of the tab, nothing is dropped: that text is put in a new tab called "Recovered text from <name>" and a warning says so. The tab itself is left as it was. Save the recovered tab, or copy what you need from it, and close it.
+
 ## What does not take part
 
-- **Large files** (the read-only viewer) have the whole editor area to themselves. A large tab cannot be put on a side, and showing one closes the split (the tab of the side that had the focus stays). The layout is not restored when the viewer is left again.
+- **Large files** (the large-file viewer, which can be edited line by line) have the whole editor area to themselves. A large tab cannot be put on a side, and showing one closes the split (the tab of the side that had the focus stays). The layout is not restored when the viewer is left again.
 - **The Markdown reading views** (Split and Read) need the whole area as well. A Markdown tab that is put on a side is shown as the editor, and switching a tab on a side to Split or Read closes the split.
 - **Comparison views** close the split when they open, and opening the split closes a comparison.
