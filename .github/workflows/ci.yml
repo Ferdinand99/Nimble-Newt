@@ -3,9 +3,14 @@ name: CI
 on:
   push:
     branches: [main, "next/**"]
+    paths-ignore: ["**/*.md", "site/**", "docs/**", "LICENSE"]
   pull_request:
     branches: [main, "next/**"]
+    paths-ignore: ["**/*.md", "site/**", "docs/**", "LICENSE"]
   workflow_dispatch:
+
+# A change that touches only documentation or the website (the paths above) does not run CI: nothing
+# in it is built or tested. A change that also touches anything else runs CI as before.
 
 # Pull requests are checked by the pull_request event only, so a push to a PR branch runs CI
 # once. The push event is for main and the integration branches (next/**): it checks the tree after
