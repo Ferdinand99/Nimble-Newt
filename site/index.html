@@ -10,7 +10,7 @@
     <title>Nimble Newt — a fast, modern text editor for Windows and macOS</title>
     <meta
       name="description"
-      content="Nimble Newt is a free, open-source text editor for Windows and macOS: Notepad++ simplicity with a clean, Apple-inspired design. Tabs that survive restarts, encodings, find in files, multiple cursors. Built with Rust and Tauri."
+      content="Nimble Newt is a free, open-source text editor for Windows and macOS: Notepad++ simplicity with a clean, Apple-inspired design. Tabs that survive restarts, find in files, multiple cursors, two tabs side by side, spell checking, Git changes in the margin and very large files. Built with Rust and Tauri."
     />
     <script>document.documentElement.classList.add("js");</script>
     <link rel="canonical" href="https://hedgerow.tools/Nimble-Newt/" />
@@ -354,7 +354,7 @@
             <li class="card feature reveal">
               <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#code"></use></svg></span>
               <h3>Syntax highlighting</h3>
-              <p>23 languages, picked from the file name or shebang and switchable from the status bar. Colours meet WCAG&nbsp;AA contrast.</p>
+              <p>96 languages, picked from the file name or shebang and switchable from the status bar, plus your own definitions. Colours meet WCAG&nbsp;AA contrast.</p>
             </li>
             <li class="card feature reveal d1">
               <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#pencil"></use></svg></span>
@@ -369,7 +369,7 @@
             <li class="card feature reveal">
               <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#sliders"></use></svg></span>
               <h3>A status bar you can click</h3>
-              <p>Line and column, selection, indentation, language, encoding and line endings. Click any of them to change it.</p>
+              <p>Line and column, selection, the Git branch, indentation, spelling language, language, encoding and line endings, with an EditorConfig label when a config applies. Click most of them to change them.</p>
             </li>
             <li class="card feature reveal d1">
               <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#lock"></use></svg></span>
@@ -388,18 +388,63 @@
             </li>
             <li class="card feature reveal d1">
               <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#gear"></use></svg></span>
-              <h3>Settings, in English or Norwegian</h3>
-              <p>System, light or dark theme, font size, tabs or spaces, default encoding and line ending, word wrap and whitespace. The interface speaks English and Norwegian Bokmål.</p>
+              <h3>Settings, in 26 languages</h3>
+              <p>System, light or dark theme, font size, tabs or spaces, default encoding and line ending, word wrap and whitespace. The interface comes in 26 languages, including right-to-left ones, chosen from your system or set by hand.</p>
             </li>
             <li class="card feature reveal d2">
               <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#eye"></use></svg></span>
               <h3>Accessible by default</h3>
               <p>Keyboard navigation everywhere, visible focus, and respect for reduced motion, higher contrast and reduced transparency.</p>
             </li>
+            <li class="card feature reveal">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#copy"></use></svg></span>
+              <h3>Two tabs side by side</h3>
+              <p>Show two different tabs next to each other, or one above the other, and edit both. Drag a tab to a side, or press <kbd>F6</kbd> to move between them. The layout and your unsaved text come back after a restart.</p>
+            </li>
+            <li class="card feature reveal d1">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#replace"></use></svg></span>
+              <h3>Compare with the saved version</h3>
+              <p>See what you changed since the last save without saving first: the file on disk sits next to your text, and the apply buttons copy a change back into the tab. Two tabs or files compare side by side too, with <kbd>F7</kbd> to step through the changes.</p>
+            </li>
+            <li class="card feature reveal d2">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#archive"></use></svg></span>
+              <h3>Git changes in the margin</h3>
+              <p>Inside a Git repository the status bar shows the branch, and the margin marks lines added, changed or removed since the last commit. It only reads the repository: it never runs Git and uses no network.</p>
+            </li>
+            <li class="card feature reveal">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#whitespace"></use></svg></span>
+              <h3>EditorConfig</h3>
+              <p>A <code>.editorconfig</code> sets the indentation when a file opens and trims trailing whitespace and the final newline when it saves. An existing file is never converted behind your back; a button in the status bar offers it.</p>
+            </li>
+            <li class="card feature reveal d1">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#word"></use></svg></span>
+              <h3>Spell checking</h3>
+              <p>Misspelled words in Markdown and plain text are underlined, with corrections on right-click. Dictionaries for English (US and UK) and Norwegian Bokmål are part of the app: nothing is downloaded and no text leaves your computer.</p>
+            </li>
+            <li class="card feature reveal d2">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#file"></use></svg></span>
+              <h3>Very large files, now editable</h3>
+              <p>Files over 256&nbsp;MB open instantly in a viewer that never loads the whole file. Search, follow, and edit lines in place with undo. Saving writes a new file next to the original and swaps it in, so a crash never leaves a cut-off file.</p>
+            </li>
+            <li class="card feature reveal">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#plus"></use></svg></span>
+              <h3>Sandboxed extensions</h3>
+              <p>Small add-ons with explicit permissions and no file or network access: commands, text tools and side panels. A panel shows markup the app has cleaned, and no extension script ever runs in it.</p>
+            </li>
+            <li class="card feature reveal d1">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#globe"></use></svg></span>
+              <h3>A signed extension catalogue</h3>
+              <p><strong>Browse catalogue…</strong> lists reviewed extensions from a repository signed with its own key. The list is fetched only when you open it. An install shows the permissions first and checks the package against the signed list; every entry states its licence.</p>
+            </li>
+            <li class="card feature reveal d2">
+              <span class="list-icon"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#wrap"></use></svg></span>
+              <h3>Markdown, three ways</h3>
+              <p>Show a Markdown file as Edit, Split or Read. HTML in the file is sanitised, and remote images load only after you click <strong>Show images</strong> and confirm.</p>
+            </li>
           </ul>
 
           <div class="languages">
-            <h3 class="title reveal">23 languages, highlighted.</h3>
+            <h3 class="title reveal">96 languages, highlighted.</h3>
             <p class="sub reveal">Each grammar loads only when a file needs it, so opening a file stays quick.</p>
             <ul class="chips reveal" aria-label="Highlighted languages">
               <li class="chip">Plain text</li>
@@ -425,6 +470,7 @@
               <li class="chip">INI</li>
               <li class="chip">Log</li>
               <li class="chip">Diff</li>
+              <li class="chip">and 73 more</li>
             </ul>
           </div>
         </div>
@@ -453,13 +499,13 @@
             </li>
             <li class="stat reveal d2">
               <span class="stat-label">Highlighted languages</span>
-              <span class="stat-value">23</span>
+              <span class="stat-value">96</span>
               <span class="stat-meta">Each loaded only when needed</span>
             </li>
             <li class="stat reveal d3">
               <span class="stat-label">Trackers and accounts</span>
               <span class="stat-value">0</span>
-              <span class="stat-meta">The only call home is the update check</span>
+              <span class="stat-meta">The only automatic call is the update check</span>
             </li>
           </ul>
         </div>
@@ -505,9 +551,9 @@
               </tbody>
               <tbody>
                 <tr class="group"><th colspan="3" scope="rowgroup">Beyond editing</th></tr>
-                <tr><th scope="row">Plugins</th><td data-label="Nimble Newt"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Sandboxed extensions: commands and text tools, with explicit permissions</span></td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Hundreds, through Plugins Admin</span></td></tr>
-                <tr><th scope="row">Compare two files</th><td data-label="Nimble Newt"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Built in, side by side, apply changes in either direction</span></td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>With the Compare plugin</span></td></tr>
-                <tr><th scope="row">Very large files</th><td data-label="Nimble Newt">Multi-gigabyte files open instantly in a read-only viewer with search and follow; up to 256&nbsp;MB are editable</td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Handles much larger files</span></td></tr>
+                <tr><th scope="row">Plugins</th><td data-label="Nimble Newt"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Sandboxed extensions: commands, text tools and side panels, with explicit permissions, and a small signed catalogue to browse</span></td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Hundreds, through Plugins Admin</span></td></tr>
+                <tr><th scope="row">Compare two files</th><td data-label="Nimble Newt"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Built in, side by side, apply changes in either direction, also against the saved version of a file</span></td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>With the Compare plugin</span></td></tr>
+                <tr><th scope="row">Very large files</th><td data-label="Nimble Newt">Files over 256&nbsp;MB, multi-gigabyte ones included, open instantly in a viewer with search and follow, and lines can be edited in place with an atomic save; smaller files open in the full editor</td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Handles much larger files</span></td></tr>
                 <tr><th scope="row">Automatic updates</th><td data-label="Nimble Newt"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Yes, signature-verified</span></td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Yes</span></td></tr>
                 <tr><th scope="row">Interface languages</th><td data-label="Nimble Newt">26 (English, Norwegian Bokmål and 24 more, including right-to-left languages)</td><td data-label="Notepad++"><span class="mark mark-yes"><svg class="icon" aria-hidden="true"><use href="assets/icons.svg#check"></use></svg>Dozens</span></td></tr>
               </tbody>
@@ -518,7 +564,7 @@
             <svg class="icon" aria-hidden="true"><use href="assets/icons.svg#info"></use></svg>
             <p>
               <span class="callout-title">When Notepad++ is the better fit</span>
-              If you rely on plugins or macros, open files of several hundred megabytes, or need an
+              If you rely on its large plugin ecosystem, or need an
               encoding or language beyond the ones above, Notepad++ is the better choice today. If you
               want the same quick editing on a Mac, or a calmer, modern interface on Windows, give Nimble
               Newt a try. Nimble Newt is not affiliated with Notepad++.
@@ -662,9 +708,17 @@
                 <summary>Does it collect any data?<svg class="icon" aria-hidden="true"><use href="assets/icons.svg#chevron-down"></use></svg></summary>
                 <div class="faq-body">
                   <p>
-                    No. There’s no telemetry or analytics. The only network request is the update check,
-                    which downloads a small file from GitHub at start and every six hours. You can turn it
-                    off in Settings → Updates and use <strong>Check for Updates…</strong> by hand.
+                    No. There’s no telemetry or analytics, and no account. The only request the app makes
+                    on its own is the update check, which downloads a small file from GitHub at start and
+                    every six hours. You can turn it off in Settings → Updates and use
+                    <strong>Check for Updates…</strong> by hand.
+                  </p>
+                  <p>
+                    Two more things use the network, and only when you ask. <strong>Browse catalogue…</strong>
+                    fetches a signed list of extensions when you open it (and one package when you press
+                    Install); your installed extensions are never sent. Remote images in a Markdown
+                    document load only after you click <strong>Show images</strong> and confirm. Spell
+                    checking, the Git margin and comparing work on your own files and make no requests.
                   </p>
                 </div>
               </details>
@@ -686,9 +740,28 @@
                 <summary>Can it open very large files?<svg class="icon" aria-hidden="true"><use href="assets/icons.svg#chevron-down"></use></svg></summary>
                 <div class="faq-body">
                   <p>
-                    Files up to 256&nbsp;MB open in the editor. Bigger ones are refused with a clear
-                    message for now; viewing files of 500&nbsp;MB and more, streamed in chunks, is on the
-                    <a href="https://github.com/Ferdinand99/Nimble-Newt#roadmap">roadmap</a>.
+                    Yes. Files up to 256&nbsp;MB open in the editor. Bigger ones open in a viewer that
+                    indexes in the background and never loads the whole file, with search, go to line and
+                    follow for growing logs. Once the file is indexed you can edit lines in place, delete
+                    and replace, with undo. Saving writes a new file next to the original and swaps it in,
+                    so a crash or a full disk never leaves a cut-off file. Your edits are not kept across a
+                    restart, so Nimble Newt asks about them before it quits or updates. See
+                    <a href="https://github.com/Ferdinand99/Nimble-Newt/blob/main/docs/large-files.md">Large files</a>.
+                  </p>
+                </div>
+              </details>
+            </li>
+            <li>
+              <details>
+                <summary>Are extensions safe?<svg class="icon" aria-hidden="true"><use href="assets/icons.svg#chevron-down"></use></svg></summary>
+                <div class="faq-body">
+                  <p>
+                    Extensions are data and sandboxed script, never native code. Each one runs in a worker
+                    with no access to your files or the network, and can only do what its manifest asked for
+                    and you allowed; the app shows the permissions before it installs one. A side panel shows
+                    markup that the app cleans, and no script of the extension runs in it. Extensions from the
+                    catalogue are reviewed, and the package you install must match the signed list. See
+                    <a href="https://github.com/Ferdinand99/Nimble-Newt/blob/main/docs/extensions.md">Extensions</a>.
                   </p>
                 </div>
               </details>
@@ -711,8 +784,7 @@
                 <div class="faq-body">
                   <p>
                     On the <a href="https://github.com/Ferdinand99/Nimble-Newt#roadmap">roadmap</a>:
-                    large-file viewing, comparing two files, formatting JSON, XML and SQL, a tools panel
-                    (Base64, URL encoding, hashes), and extensions.
+                    access to other files for extensions, and code signing for the Windows installer.
                   </p>
                 </div>
               </details>
