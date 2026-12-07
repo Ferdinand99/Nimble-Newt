@@ -29,9 +29,9 @@ use std::path::Path;
 use url::Url;
 
 /// The public key of the catalogue index: the second line of the `.pub` file that `minisign -G` writes (a base64 string
-/// that starts with `RW`). This is the one place to change when the real key exists. While it is the placeholder, the app
-/// says that the catalogue is not set up and fetches nothing. It is not the key that signs updates.
-pub const CATALOG_PUBLIC_KEY: &str = "REPLACE_WITH_CATALOG_PUBLIC_KEY";
+/// that starts with `RW`), key id 81AA62B95B920723. A build with an unusable key (such as the old placeholder) says that the
+/// catalogue is not set up and fetches nothing. It is not the key that signs updates.
+pub const CATALOG_PUBLIC_KEY: &str = "RWQjB5JbuWKqgZQpBcOT8xJaYmCgocDIDACK6H0Ibk8pdVbqhLXM89vT";
 
 /// Where the catalogue lives: the `catalog` branch of the catalogue repository, served by `raw.githubusercontent.com`
 /// (generated and signed there by the repository's workflow, see docs/extensions.md). Everything the app fetches is a file
@@ -1024,7 +1024,7 @@ mod tests {
     fn a_build_without_a_key_fetches_and_trusts_nothing() {
         let key = TestKey::from_seed(7);
         let (idx, sig) = signed(&key, 1000, vec![entry()]);
-        for k in [CATALOG_PUBLIC_KEY, "", "not a key"] {
+        for k in ["REPLACE_WITH_CATALOG_PUBLIC_KEY", "", "not a key"] {
             let t = Trust {
                 public_key: k.into(),
                 base_url: BASE.into(),
@@ -1033,8 +1033,18 @@ mod tests {
             assert_eq!(fails(verify_index(&t, &idx, &sig, 0)), "notConfigured");
         }
         assert!(trust(&key).is_configured());
-        // The app's own trust is the placeholder until the real key is put in.
         assert_eq!(Trust::app().base_url, CATALOG_BASE_URL);
+    }
+
+    #[test]
+    fn the_app_has_the_real_ed25519_catalogue_key() {
+        let app = Trust::app();
+        assert!(
+            app.is_configured(),
+            "the catalogue key must be a usable minisign Ed25519 public key"
+        );
+        // minisign prints this id as 81AA62B95B920723 (the bytes in the other order).
+        assert_eq!(key_id(&app.public_key).as_deref(), Some("2307925bb962aa81"));
     }
 
     #[test]

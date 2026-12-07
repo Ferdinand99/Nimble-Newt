@@ -492,11 +492,13 @@ what the program answers) against their code; when a rule changes, change both a
 
 ### Setting up the key (maintainer)
 
-The public key in the program is a placeholder (`REPLACE_WITH_CATALOG_PUBLIC_KEY`) until the real one exists; a build with the placeholder
-says "The catalogue isn't set up in this build" and makes no request. To make it live:
+The program carries the real public key (key id `81AA62B95B920723`). A build whose key is not a usable minisign Ed25519 public key
+says "The catalogue isn't set up in this build" and makes no request. To set up or replace the key:
 
-1. Make a key pair with a password: `minisign -G -p catalog.pub -s catalog.key`. Keep `catalog.key` and the password in a password
-   manager; never commit them.
+1. Make an Ed25519 key pair with a password: `minisign -G -p catalog.pub -s catalog.key` (minisign 0.x), or
+   `minisign -G -E -p catalog.pub -s catalog.key` with minisign 2.x, whose default SLH-DSA keys the app and the publish workflow do not
+   read. The second line of `catalog.pub` must start with `RW`. Keep `catalog.key` and the password in a password manager; never commit
+   them.
 2. In the catalogue repository: commit `catalog.pub`. Create the GitHub **environment `catalog-signing`** (Settings, Environments; deployment
    branches: `main` only) and add the two secrets **`CATALOG_SIGNING_KEY`** (the whole contents of `catalog.key`, three lines) and
    **`CATALOG_SIGNING_KEY_PASSWORD`** to it, as *environment* secrets, not repository secrets (a repository secret is available to every

@@ -1028,14 +1028,12 @@ mod tests {
         let mock = Mock::start();
         let dir = tempfile::tempdir().unwrap();
         let mut policy = Policy::app();
+        policy.trust.public_key = "REPLACE_WITH_CATALOG_PUBLIC_KEY".into();
         policy.resolve = vec![(
             "raw.githubusercontent.com".into(),
             SocketAddr::from(([127, 0, 0, 1], mock.port)),
         )];
-        assert!(
-            !policy.trust.is_configured(),
-            "the placeholder key must be replaced before release builds use the catalogue"
-        );
+        assert!(!policy.trust.is_configured());
         let state = CatalogState::new(policy, dir.path());
         assert_eq!(
             kind(tauri::async_runtime::block_on(state.open(APP))),
