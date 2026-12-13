@@ -313,28 +313,29 @@ jobs:
             -F draft=false -f make_latest=true
           echo "Published $TAG."
 
-  # Tells the Hedgerow catalog (hedgerow.tools) that a release is out, so that the catalog and the
-  # desktop launcher pick it up at once instead of with the next daily run of the catalog. Optional:
-  # without the secret HUB_DISPATCH_TOKEN this does nothing. The release is already published at
-  # this point, so a failure here never affects it.
+  # Starts the Pages workflow of the hub repository (hedgerow.tools), which rebuilds the Hedgerow
+  # catalog, so that the catalog and the desktop launcher pick the release up at once instead of with
+  # the next daily run. Optional: without the secret HUB_DISPATCH_TOKEN this does nothing. The token
+  # has only the permission Actions: read and write on the hub repository, so it can start workflows
+  # there and nothing else. The release is already published at this point, so a failure here never
+  # affects it.
   notify-hub:
     name: Tell the Hedgerow catalog about the release
     needs: [release-please, publish]
     if: needs.release-please.outputs.release_created == 'true'
     runs-on: ubuntu-latest
     continue-on-error: true
+    timeout-minutes: 5
     permissions: {}
     env:
       # Indirection so that the step can test whether the secret is set.
       IN_HUB_DISPATCH_TOKEN: ${{ secrets.HUB_DISPATCH_TOKEN }}
     steps:
-      - name: Send app-released to the hub repository
+      - name: Start the catalog build in the hub repository
         if: env.IN_HUB_DISPATCH_TOKEN != ''
         env:
           GH_TOKEN: ${{ env.IN_HUB_DISPATCH_TOKEN }}
-        run: |
-          gh api repos/Ferdinand99/Ferdinand99.github.io/dispatches \
-            -f event_type=app-released -f "client_payload[app]=nimble-newt"
+        run: gh workflow run pages.yml --repo Ferdinand99/Ferdinand99.github.io --ref main
       - name: No token, nothing to send
         if: env.IN_HUB_DISPATCH_TOKEN == ''
         run: echo "::notice::HUB_DISPATCH_TOKEN is not set; the Hedgerow catalog picks the release up with its next daily run."
