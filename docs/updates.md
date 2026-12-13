@@ -103,3 +103,13 @@ Automatic checks only show an error for an invalid signature; other problems are
 | “Updates aren't set up in this build.” | `plugins.updater.pubkey` is still the `REPLACE_WITH…` placeholder in this build | Follow the owner setup above and rebuild |
 | “The update information was unreadable.” | `latest.json` missing, not valid JSON, or has no entry for this platform (also happens while no non-draft release exists) | Check that the latest published release has `latest.json` with the right `platforms` keys |
 | “You're up to date (version X).” | Nothing newer is published | None |
+
+## The Hedgerow catalog
+
+The Hedgerow desktop launcher lists Nimble Newt from a signed catalog at <https://hedgerow.tools/catalog/v1/catalog.json>. The catalog is built from this app's `latest.json`, so it follows each release without a change here. The app keeps its own updates and does not depend on the launcher.
+
+After a release is published, the last job of the Release workflow (`notify-hub`) starts the Pages workflow of the hub repository (`gh workflow run pages.yml --repo Ferdinand99/Ferdinand99.github.io --ref main`), so the catalog is rebuilt at once. It needs a secret `HUB_DISPATCH_TOKEN`: a fine-grained personal access token for the Ferdinand99 account, with repository access to `Ferdinand99/Ferdinand99.github.io` only, and exactly one repository permission, **Actions: Read and write** (GitHub adds Metadata: read). Nothing else, and in particular not Contents.
+
+A run that signs and publishes can only come from `main`: the signing key is in an environment that only `main` may use. A holder of the token can start the workflow on any existing branch of the hub (it then builds without signing and publishes nothing), cancel or disable runs, or re-run an older run of `main`. Re-running an older run republishes what `main` held at that time (the site and the catalog source), signed again, which is a rollback to something that was once on `main`. They cannot add anything that was never on `main`, change a file, push, create a release, read a secret or change a setting. The worst case is a rollback to an older published state, or publishing stopped until the token is revoked.
+
+Without the secret the job does nothing, and the catalog picks the release up with its daily run. A failure of the job never affects the release. When the token expires, replace the secret.
