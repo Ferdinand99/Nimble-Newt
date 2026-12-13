@@ -103,3 +103,9 @@ Automatic checks only show an error for an invalid signature; other problems are
 | “Updates aren't set up in this build.” | `plugins.updater.pubkey` is still the `REPLACE_WITH…` placeholder in this build | Follow the owner setup above and rebuild |
 | “The update information was unreadable.” | `latest.json` missing, not valid JSON, or has no entry for this platform (also happens while no non-draft release exists) | Check that the latest published release has `latest.json` with the right `platforms` keys |
 | “You're up to date (version X).” | Nothing newer is published | None |
+
+## The Hedgerow catalog
+
+The Hedgerow desktop launcher lists Nimble Newt from a signed catalog at <https://hedgerow.tools/catalog/v1/catalog.json>. The catalog is built from this app's `latest.json`, so it follows each release without a change here. The app keeps its own updates and does not depend on the launcher.
+
+After a release is published, the last job of the Release workflow (`notify-hub`) sends an `app-released` event to the hub repository, so the catalog is rebuilt at once. It needs a secret `HUB_DISPATCH_TOKEN`: a fine-grained personal access token for the repository `Ferdinand99/Ferdinand99.github.io` only, with read and write access to contents (that is what the dispatch API asks for). Without the secret the job does nothing, and the catalog picks the release up with its daily run. A failure of the job never affects the release. When the token expires, replace the secret.
