@@ -13,7 +13,7 @@ at build time through a procedural macro may be listed.
 The npm packages are the production dependencies of the front end, which the app bundles.
 
 ==============================================================================
-Rust crates (451 packages)
+Rust crates (453 packages)
 ==============================================================================
 
 --- Apache-2.0 ---
@@ -2134,10 +2134,10 @@ Used by:
   rustix 1.1.5 (https://github.com/bytecodealliance/rustix)
   rustversion 1.0.23 (https://github.com/dtolnay/rustversion)
   semver 1.0.28 (https://github.com/dtolnay/semver)
-  serde 1.0.229 (https://github.com/serde-rs/serde)
+  serde 1.0.230 (https://github.com/serde-rs/serde)
   serde-untagged 0.1.9 (https://github.com/dtolnay/serde-untagged)
-  serde_core 1.0.229 (https://github.com/serde-rs/serde)
-  serde_derive 1.0.229 (https://github.com/serde-rs/serde)
+  serde_core 1.0.230 (https://github.com/serde-rs/serde)
+  serde_derive 1.0.230 (https://github.com/serde-rs/serde)
   serde_derive_internals 0.29.1 (https://github.com/serde-rs/serde)
   serde_json 1.0.157 (https://github.com/serde-rs/json)
   serde_repr 0.1.21 (https://github.com/dtolnay/serde-repr)
@@ -2190,7 +2190,7 @@ Used by:
   jiff-core 1.1.0 (https://github.com/BurntSushi/jiff)
   jiff-tzdb 1.0.0 (https://github.com/BurntSushi/jiff)
   jiff-tzdb-platform 1.0.0 (https://github.com/BurntSushi/jiff)
-  memchr 2.8.3 (https://github.com/BurntSushi/memchr)
+  memchr 2.8.4 (https://github.com/BurntSushi/memchr)
   walkdir 2.5.0 (https://github.com/BurntSushi/walkdir)
 
 The MIT License (MIT)
@@ -2980,7 +2980,7 @@ DEALINGS IN THE SOFTWARE.
 --- MIT ---
 
 Used by:
-  crc32fast 1.5.3 (https://github.com/srijs/rust-crc32fast)
+  crc32fast 1.5.6 (https://github.com/srijs/rust-crc32fast)
 
 MIT License
 
@@ -3676,7 +3676,7 @@ SOFTWARE.
 --- MIT ---
 
 Used by:
-  flate2 1.1.10 (https://github.com/rust-lang/flate2-rs)
+  flate2 1.1.11 (https://github.com/rust-lang/flate2-rs)
 
 Copyright (c) 2014-2026 Alex Crichton
 
@@ -6996,11 +6996,13 @@ Used by:
   windows-future 0.3.2 (https://github.com/microsoft/windows-rs)
   windows-implement 0.60.2 (https://github.com/microsoft/windows-rs)
   windows-interface 0.59.3 (https://github.com/microsoft/windows-rs)
+  windows-link 0.101.0 (https://github.com/microsoft/windows-rs)
   windows-link 0.2.1 (https://github.com/microsoft/windows-rs)
   windows-numerics 0.3.1 (https://github.com/microsoft/windows-rs)
   windows-registry 0.6.1 (https://github.com/microsoft/windows-rs)
   windows-result 0.4.1 (https://github.com/microsoft/windows-rs)
   windows-strings 0.5.1 (https://github.com/microsoft/windows-rs)
+  windows-sys 0.101.0 (https://github.com/microsoft/windows-rs)
   windows-sys 0.52.0 (https://github.com/microsoft/windows-rs)
   windows-sys 0.61.2 (https://github.com/microsoft/windows-rs)
   windows-targets 0.52.6 (https://github.com/microsoft/windows-rs)
