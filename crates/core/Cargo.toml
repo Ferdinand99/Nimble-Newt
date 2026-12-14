@@ -50,7 +50,7 @@ libc = "0.2"
 # Saving an edited large file (largeedit/sys.rs): free space on the drive, replacing the open original by handle, flushing
 # the folder and the identity of a file. Already a dependency of the app through other crates.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [features]
 testkit = ["dep:ring"]

@@ -112,9 +112,9 @@ pub struct Client {
 
 impl Client {
     pub fn new(policy: Policy) -> Result<Self, String> {
-        // reqwest is built without a crypto provider (as for the updater): use ring, like the updater.
         if rustls::crypto::CryptoProvider::get_default().is_none() {
-            let _ = rustls::crypto::ring::default_provider().install_default();
+            // Initialize the sole enabled provider (ring) before reqwest looks it up.
+            let _ = rustls::ClientConfig::builder();
         }
         let mut b = reqwest::Client::builder()
             // No cookie store (the feature is not compiled in), no Referer, no proxy, no redirects.
