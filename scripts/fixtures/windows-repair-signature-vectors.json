@@ -1,0 +1,78 @@
+{
+  "version": "1.2.3",
+  "asset": "hedgerow-repair-windows-x64-v1.hrp",
+  "maxSignatureBase64": 4096,
+  "maxPublicKeyBase64": 1024,
+  "comments": [
+    [
+      "tab-delimited",
+      "timestamp:1\tfile:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.3",
+      true
+    ],
+    [
+      "fields reversed",
+      "version:1.2.3\tfile:hedgerow-repair-windows-x64-v1.hrp",
+      true
+    ],
+    [
+      "unknown field may contain spaces",
+      "timestamp:1\tother:some words\tfile:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.3",
+      true
+    ],
+    [
+      "a space is not a delimiter",
+      "file:hedgerow-repair-windows-x64-v1.hrp version:1.2.3",
+      false
+    ],
+    [
+      "a leading space is part of the field",
+      "file:hedgerow-repair-windows-x64-v1.hrp\t version:1.2.3",
+      false
+    ],
+    [
+      "trailing whitespace in value",
+      "file:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.3 ",
+      false
+    ],
+    [
+      "duplicate name",
+      "file:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.3\tfile:hedgerow-repair-windows-x64-v1.hrp",
+      false
+    ],
+    [
+      "duplicate version",
+      "file:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.3\tversion:1.2.3",
+      false
+    ],
+    [
+      "conflicting duplicate version",
+      "file:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.3\tversion:1.2.4",
+      false
+    ],
+    [
+      "version mismatch",
+      "file:hedgerow-repair-windows-x64-v1.hrp\tversion:1.2.4",
+      false
+    ],
+    [
+      "filename mismatch",
+      "file:other.hrp\tversion:1.2.3",
+      false
+    ],
+    [
+      "filename case alias",
+      "file:HEDGEROW-REPAIR-WINDOWS-X64-V1.HRP\tversion:1.2.3",
+      false
+    ],
+    [
+      "missing filename",
+      "version:1.2.3",
+      false
+    ],
+    [
+      "missing version",
+      "file:hedgerow-repair-windows-x64-v1.hrp",
+      false
+    ]
+  ]
+}
