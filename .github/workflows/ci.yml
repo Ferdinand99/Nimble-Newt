@@ -242,6 +242,18 @@ jobs:
       # (msi and nsis; dmg; deb) and be the files of the repository.
       - name: Unpack the installers
         run: scripts/unpack-installer.sh ${{ matrix.name }} out "$RUNNER_TEMP/unpacked"
+
+      - name: Check the Windows repair inventory from the unsigned NSIS build
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          installers=(out/*_x64-setup.exe)
+          test "${#installers[@]}" -eq 1
+          test -f "${installers[0]}"
+          node scripts/windows-repair.mjs --check-installer "v$version" "${installers[0]}" target/release
+
       - name: The installers carry the licence texts
         run: node scripts/check-installer-legal.mjs ${{ matrix.name }} "$RUNNER_TEMP/unpacked"
 

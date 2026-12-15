@@ -142,6 +142,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.rust_targets }}
@@ -240,7 +241,18 @@ jobs:
         shell: bash
         env:
           TAG: ${{ needs.release-please.outputs.tag_name }}
-        run: node scripts/windows-repair.mjs "$TAG"
+          IN_APPLE_CERTIFICATE: ""
+          IN_APPLE_CERTIFICATE_PASSWORD: ""
+          IN_APPLE_SIGNING_IDENTITY: ""
+          IN_APPLE_API_ISSUER: ""
+          IN_APPLE_API_KEY: ""
+          IN_APPLE_API_KEY_CONTENT: ""
+          IN_APPLE_ID: ""
+          IN_APPLE_PASSWORD: ""
+          IN_APPLE_TEAM_ID: ""
+          IN_WINDOWS_CERTIFICATE: ""
+          IN_WINDOWS_CERTIFICATE_PASSWORD: ""
+        run: node scripts/windows-repair.mjs --produce "$TAG"
 
       - name: Sign and attach the Windows repair payload to the draft
         if: runner.os == 'Windows'
@@ -290,6 +302,22 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
+      - name: Verify the exact draft repair payload and updater signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          directory="$(mktemp -d)"
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api/$RELEASE_ID" > "$directory/release.json"
+          jq -e --arg tag "$TAG" '.draft and .tag_name == $tag' "$directory/release.json" > /dev/null
+          jq -r '.assets[].name' "$directory/release.json" > "$directory/assets.txt"
+          asset=hedgerow-repair-windows-x64-v1.hrp
+          for name in "$asset" "$asset.sig"; do
+            id="$(jq -er --arg name "$name" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else error("expected one draft asset") end' "$directory/release.json")"
+            gh api "$api/assets/$id" -H 'Accept: application/octet-stream' > "$directory/$name"
+          done
+          node scripts/windows-repair.mjs --verify-draft "$TAG" "$directory/$asset" "$directory/$asset.sig" "$directory/assets.txt"
+
       # tauri-action leaves `notes` empty when it uploads to an existing release; fill it from the
       # release body (the release-please changelog) so the in-app update dialog shows what is new.
       - name: Put the changelog into latest.json

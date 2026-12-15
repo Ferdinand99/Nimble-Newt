@@ -129,3 +129,11 @@ digests, then those files' bytes in that order. The signature binds the complete
 Existing releases without both files do not offer this repair. Normal Tauri updates still use
 their original installers and manifest. Do not rebuild this payload from a different build of
 the same version.
+
+On a disposable Windows build, validate the actual installer without credentials or a publish step:
+`node scripts/windows-repair.mjs --check-installer vX.Y.Z path/to/app_x64-setup.exe target/release`.
+The check streams only named files from NSIS and compares their bytes with the exact app build
+outputs and applicable notices. The ordinary package CI invokes this check without signing.
+Use `npm test -- scripts/windows-repair.test.mjs` for the synthetic verification fixtures.
+The release gate verifies the actual draft repair bytes and trusted filename against the app's
+configured public key, and separately requires the ordinary updater assets and their signatures.
