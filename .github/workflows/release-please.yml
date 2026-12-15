@@ -235,6 +235,27 @@ jobs:
           done
           echo "No test hooks in $BIN"
 
+      - name: Assemble Windows repair payload from the release installer
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: node scripts/windows-repair.mjs "$TAG"
+
+      - name: Sign and attach the Windows repair payload to the draft
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          asset=target/release/hedgerow-repair-windows-x64-v1.hrp
+          npx --no-install tauri signer sign --app-version "${TAG#v}" "$asset"
+          test -s "$asset.sig"
+          gh release upload "$TAG" "$asset" "$asset.sig" --repo "$GITHUB_REPOSITORY"
+
   publish:
     name: Publish release
     needs: [release-please, build-release]
@@ -248,6 +269,12 @@ jobs:
         run: |
           assets=$(gh api "repos/${{ github.repository }}/releases/$RELEASE_ID" --jq '.assets[].name')
           echo "$assets"
+          for repair in hedgerow-repair-windows-x64-v1.hrp hedgerow-repair-windows-x64-v1.hrp.sig; do
+            if ! grep -Fxq "$repair" <<< "$assets"; then
+              echo "::error::Release $TAG is missing $repair; leaving it as a draft."
+              exit 1
+            fi
+          done
           # latest.json.new is the leftover of an interrupted "Put the changelog into latest.json" run; that step finishes it.
           if ! grep -qxE 'latest\.json(\.new)?' <<< "$assets"; then
             echo "::error::Release $TAG has no latest.json asset; leaving it as a draft."
