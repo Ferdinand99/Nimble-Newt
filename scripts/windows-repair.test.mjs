@@ -2,11 +2,26 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { installerEntries, packageRepair, verifyDraft } from "./windows-repair.mjs";
+import { installerEntries, packageRepair, verifyDraft, verifyNsisEntry } from "./windows-repair.mjs";
 
 const vectors = JSON.parse(readFileSync(new URL("fixtures/windows-repair-signature-vectors.json", import.meta.url), "utf8"));
 const files = ["nimble-newt.exe","LICENSE","THIRD-PARTY-NOTICES"];
 const listing = "Header\n----------\n" + files.map(name => "Path = " + name).join("\n");
+test("reproduces only the NSIS marker from an independent build binary", () => {
+  const main = "nimble-newt.exe";
+  const unpatched = Buffer.from("\x00head__TAURI_BUNDLE_TYPE_VAR_UNK\r\n__TAURI_BUNDLE_TYPE_VAR_UNK\x00tail");
+  const patched = Buffer.from("\x00head__TAURI_BUNDLE_TYPE_VAR_NSS\r\n__TAURI_BUNDLE_TYPE_VAR_UNK\x00tail");
+  verifyNsisEntry(main, patched, unpatched);
+  assert.throws(() => verifyNsisEntry(main, unpatched, unpatched), /differs/);
+  assert.throws(() => verifyNsisEntry(main, Buffer.concat([patched, Buffer.from("\r\n")]), unpatched), /differs/);
+  const changed = Buffer.from(patched);
+  changed[1] ^= 1;
+  assert.throws(() => verifyNsisEntry(main, changed, unpatched), /differs/);
+  assert.throws(() => verifyNsisEntry(main, patched, patched.subarray(0, 6)), /missing/);
+  assert.throws(() => verifyNsisEntry("LICENSE", patched, unpatched), /differs/);
+  verifyNsisEntry("LICENSE", unpatched, unpatched);
+});
+
 test("uses only uniquely named install files", () => {
   assert.equal(installerEntries(listing, files).length, files.length);
   assert.throws(() => installerEntries(listing + "\nPath = " + files[0], files), /ambiguous/);

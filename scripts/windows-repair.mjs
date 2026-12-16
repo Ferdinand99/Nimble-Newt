@@ -3,6 +3,7 @@ import { createHash, createPublicKey, verify } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { TextDecoder } from "node:util";
 
 const LIMIT = 128 * 1024 * 1024;
 const NAME = "hedgerow-repair-windows-x64-v1.hrp";
@@ -44,7 +45,9 @@ export function packageRepair(version, files) {
 }
 
 function sevenZip(args, maxBuffer) {
-  const result = spawnSync("7z", args, { maxBuffer, windowsHide: true });
+  const result = spawnSync("7z", args, {
+    maxBuffer, windowsHide: true, encoding: "buffer", stdio: ["ignore", "pipe", "pipe"],
+  });
   if (result.error || result.status !== 0) throw new Error("could not read built NSIS payload");
   return result.stdout;
 }
@@ -82,6 +85,27 @@ function referencePath(name, release) {
   return join(release, name);
 }
 
+export function verifyNsisEntry(name, extracted, reference) {
+  let expected = reference;
+  if (name === "nimble-newt.exe") {
+    // Tauri CLI 2.13.0 patches the first bundle marker before embedding the main
+    // executable in NSIS, then restores the unpatched Cargo output on disk.
+    const marker = Buffer.from("__TAURI_BUNDLE_TYPE_VAR_UNK");
+    const offset = reference.indexOf(marker);
+    if (offset < 0) throw new Error("same-build executable is missing the Tauri bundle marker");
+    expected = Buffer.from(reference);
+    expected.write("__TAURI_BUNDLE_TYPE_VAR_NSS", offset, marker.length, "ascii");
+  }
+  if (!extracted.equals(expected)) {
+    const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+    throw new Error(
+      `NSIS file differs from the build output: ${name} ` +
+      `(expected ${expected.length} bytes, SHA-256 ${digest(expected)}; ` +
+      `extracted ${extracted.length} bytes, SHA-256 ${digest(extracted)})`
+    );
+  }
+}
+
 export function assembleInstaller(installer, release, version) {
   if (!basename(installer).endsWith("_" + version + "_x64-setup.exe") || !lstatSync(installer).isFile()) {
     throw new Error("installer is not from this release");
@@ -89,11 +113,10 @@ export function assembleInstaller(installer, release, version) {
   const entries = installerEntries(sevenZip(["l", "-slt", "-sccUTF-8", installer], 2 * 1024 * 1024).toString("utf8"));
   let remaining = LIMIT;
   const files = entries.map(({ name, path }) => {
-    const bytes = sevenZip(["e", "-so", "-spd", installer, path], Math.max(remaining, 1));
+    const bytes = sevenZip(["e", "-so", "-bsp0", "-bse2", "-spd", "--", installer, path], Math.max(remaining, 1));
     remaining -= bytes.length;
-    if (remaining < 0 || !bytes.equals(fileBytes(referencePath(name, release)))) {
-      throw new Error("NSIS file differs from the build output: " + name);
-    }
+    if (remaining < 0) throw new Error("repair payload is too large");
+    verifyNsisEntry(name, bytes, fileBytes(referencePath(name, release)));
     return { name, bytes };
   });
   return packageRepair(version, files);
