@@ -254,23 +254,93 @@ jobs:
           IN_WINDOWS_CERTIFICATE_PASSWORD: ""
         run: node scripts/windows-repair.mjs --produce "$TAG"
 
-      - name: Sign and attach the Windows repair payload to the draft
+      - name: Sign the Windows repair payload
         if: runner.os == 'Windows'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
+          set -euo pipefail
           asset=target/release/hedgerow-repair-windows-x64-v1.hrp
           npx --no-install tauri signer sign --app-version "${TAG#v}" "$asset"
           test -s "$asset.sig"
-          gh release upload "$TAG" "$asset" "$asset.sig" --repo "$GITHUB_REPOSITORY"
+
+      - name: Retain the signed Windows repair pair for this run
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-windows-repair
+          path: |
+            target/release/hedgerow-repair-windows-x64-v1.hrp
+            target/release/hedgerow-repair-windows-x64-v1.hrp.sig
+          if-no-files-found: error
+          retention-days: 7
+
+  attach-repair:
+    name: Attach Windows repair pair
+    needs: [release-please, build-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-windows-repair
+      - name: Attach missing repair assets to the exact draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          RELEASE_ID: ${{ needs.release-please.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$TAG" ]]
+          asset=hedgerow-repair-windows-x64-v1.hrp
+          names=("$asset" "$asset.sig")
+          declare -A expected
+          for name in "${names[@]}"; do
+            test -s "$name"
+            sum=$(sha256sum "$name")
+            expected[$name]=$'uploaded\tsha256:'"${sum%% *}"
+          done
+
+          api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          inspect_pair() {
+            snapshot=$(gh api "$api" --jq '([.id,.tag_name,.draft] | @tsv), (.assets[] | [.name,.state,.digest] | @tsv)')
+            if [[ "${snapshot%%$'\n'*}" != "$RELEASE_ID"$'\t'"$TAG"$'\ttrue' ]]; then
+              echo "::error::The intended release is no longer the expected draft."
+              return 1
+            fi
+            missing=()
+            for name in "${names[@]}"; do
+              actual=$(awk -F '\t' -v name="$name" 'NR > 1 && $1 == name {print $2 "\t" $3}' <<< "$snapshot")
+              if [[ -z "$actual" ]]; then
+                missing+=("$name")
+              elif [[ "$actual" != "${expected[$name]}" ]]; then
+                echo "::error::Draft asset $name does not match this run's signed pair. See docs/updates.md."
+                return 1
+              fi
+            done
+          }
+
+          for planned in "${names[@]}"; do
+            inspect_pair
+            for name in "${missing[@]}"; do
+              [[ "$name" == "$planned" ]] || continue
+              # The API rejects a duplicate name. Never replace an existing asset.
+              curl --fail --silent --show-error --max-time 900 \
+                -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+                --data-binary "@$name" "https://uploads.github.com/$api/assets?name=$name" > /dev/null
+            done
+          done
+          inspect_pair
+          [[ ${#missing[@]} -eq 0 ]]
 
   publish:
     name: Publish release
-    needs: [release-please, build-release]
+    needs: [release-please, attach-repair]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
