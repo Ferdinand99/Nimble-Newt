@@ -1173,6 +1173,27 @@ dialog {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
+.fif-preview-toggle {
+  flex: none;
+  margin-inline-start: auto;
+}
+.fif-preview-detail pre {
+  max-height: 6em;
+  margin: 2px 8px;
+  padding: 2px 4px;
+  overflow: auto;
+  font: 0.75rem/1.6 var(--mono);
+}
+.fif-preview-detail del {
+  background: var(--bad-fill);
+}
+.fif-preview-detail ins {
+  background: var(--ok-fill);
+  text-decoration: none;
+}
+.fif-empty-change {
+  font-style: italic;
+}
 .fif-match:hover,
 .fif-match:focus-visible {
   background: var(--hover);

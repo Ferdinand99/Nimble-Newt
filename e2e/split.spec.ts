@@ -334,8 +334,9 @@ test("a restart brings back both sides, the focus and the text that was not save
 test("a narrow open-tabs replacement preview shows the changed text and its distinct endings", async ({ page, app: _app }) => {
   await page.setViewportSize({ width: 420, height: 760 });
   const prefix = "W".repeat(96);
-  const original = `${prefix}oldA\n${prefix}oldB`;
-  const replacement = "W".repeat(112);
+  const source = `old${"x".repeat(512)}`;
+  const original = `${prefix}${source}A\n${prefix}${source}B`;
+  const replacement = "W".repeat(1024);
   await first(page).press(`${await mod(page)}+a`);
   await page.keyboard.insertText(original);
   await page.keyboard.press(`${await mod(page)}+Shift+F`);
@@ -343,12 +344,13 @@ test("a narrow open-tabs replacement preview shows the changed text and its dist
   await panel.getByRole("combobox", { name: "Search scope" }).selectOption("tabs");
   await panel.getByRole("button", { name: "Toggle replace" }).click();
   await panel.getByRole("button", { name: "Regular expression" }).click();
-  await panel.getByRole("textbox", { name: "Find in open tabs" }).fill("old([AB])");
+  await panel.getByRole("textbox", { name: "Find in open tabs" }).fill("oldx+([AB])");
   await panel.getByRole("textbox", { name: "Replace with" }).fill(`${replacement}$1`);
   const removed = panel.locator(".fif-tab-match mark");
   const inserted = panel.locator(".fif-tab-match ins");
-  await expect(removed).toHaveText(["oldA", "oldB"]);
-  await expect(inserted).toHaveText([`${replacement}A`, `${replacement}B`]);
+  const excerpt = (text: string) => `${text.slice(0, 48)}…${text.slice(-48)}`;
+  await expect(removed).toHaveText([excerpt(`${source}A`), excerpt(`${source}B`)]);
+  await expect(inserted).toHaveText([excerpt(`${replacement}A`), excerpt(`${replacement}B`)]);
   for (const change of [...await removed.all(), ...await inserted.all()]) {
     await change.scrollIntoViewIfNeeded();
     await expect(change).toBeInViewport();
@@ -364,11 +366,75 @@ test("a narrow open-tabs replacement preview shows the changed text and its dist
     expect(clipped).toEqual([]);
   }
 
+  const toggles = panel.getByRole("button", { name: /^Changed · a.txt:/ });
+  const details = panel.locator(".fif-preview-detail");
+  await expect(details).toHaveCount(0);
+  await toggles.nth(0).focus();
+  await page.keyboard.press("Enter");
+  await expect(toggles.nth(0)).toHaveAttribute("aria-expanded", "true");
+  await expect(details.locator("del")).toHaveText(`${source}A`);
+  await expect(details.locator("ins")).toHaveText(`${replacement}A`);
+  await page.keyboard.press("Tab");
+  await expect(details.getByLabel("Removed")).toBeFocused();
+  await toggles.nth(1).focus();
+  await page.keyboard.press("Space");
+  await expect(toggles.nth(0)).toHaveAttribute("aria-expanded", "false");
+  await expect(details).toHaveCount(1);
+  await expect(details.locator("del")).toHaveText(`${source}B`);
+  await expect(details.locator("ins")).toHaveText(`${replacement}B`);
+  await page.keyboard.press("Enter");
+  await expect(details).toHaveCount(0);
+
   await panel.getByRole("button", { name: "Replace in 1 tabs" }).click();
   await expect(first(page)).toContainText(`${prefix}${replacement}A`);
   await expect(first(page)).toContainText(`${prefix}${replacement}B`);
   await panel.getByRole("button", { name: "Close" }).click();
   await first(page).press(`${await mod(page)}+z`);
-  await expect(first(page).locator(".cm-line")).toHaveText([`${prefix}oldA`, `${prefix}oldB`]);
+  await expect(first(page).locator(".cm-line")).toHaveText(original.split("\n"));
+  expect(await calls(page, "save_file")).toEqual([]);
+});
+
+test("open-tabs replacement keeps 1,500 collapsed previews bounded", async ({ page, app: _app }) => {
+  await first(page).press(`${await mod(page)}+a`);
+  await page.keyboard.insertText("x".repeat(1500));
+  await page.keyboard.press(`${await mod(page)}+Shift+F`);
+  const panel = page.locator("#fif");
+  await panel.getByRole("combobox", { name: "Search scope" }).selectOption("tabs");
+  await panel.getByRole("button", { name: "Toggle replace" }).click();
+  const replacement = "W".repeat(65536);
+  await panel.getByRole("textbox", { name: "Replace with" }).fill(replacement);
+  await panel.getByRole("textbox", { name: "Find in open tabs" }).fill("x");
+  const changes = panel.locator(".fif-tab-match :is(mark, ins)");
+  await expect(changes).toHaveCount(3000);
+  const mountedLength = await changes.evaluateAll((elements) =>
+    elements.reduce((total, element) => total + (element.textContent?.length ?? 0), 0));
+  expect(mountedLength).toBe(1500 * (1 + 97));
+  await expect(panel.locator(".fif-preview-detail")).toHaveCount(0);
+  await panel.getByRole("button", { name: /^Changed · a.txt:/ }).first().press("Enter");
+  const full = panel.locator(".fif-preview-detail ins");
+  await expect(full).toHaveCount(1);
+  expect(await full.textContent()).toBe(replacement);
+});
+
+test("open-tabs replacement distinguishes deletion, hard space and a trailing line break", async ({ page, app: _app }) => {
+  await first(page).press(`${await mod(page)}+a`);
+  await page.keyboard.insertText("axb");
+  await page.keyboard.press(`${await mod(page)}+Shift+F`);
+  const panel = page.locator("#fif");
+  await panel.getByRole("combobox", { name: "Search scope" }).selectOption("tabs");
+  await panel.getByRole("button", { name: "Toggle replace" }).click();
+  await panel.getByRole("textbox", { name: "Find in open tabs" }).fill("x");
+  const changed = panel.locator(".fif-tab-match ins");
+  await expect(changed).toHaveText("(nothing)");
+  const replacement = panel.getByRole("textbox", { name: "Replace with" });
+  await replacement.fill("\u00a0");
+  await expect(changed).toHaveText("⍽");
+  await replacement.fill("z\\n");
+  await expect(changed).toHaveText("z↵");
+  await panel.getByRole("button", { name: "Replace in 1 tabs" }).click();
+  await expect(first(page).locator(".cm-line")).toHaveText(["az", "b"]);
+  await panel.getByRole("button", { name: "Close" }).click();
+  await first(page).press(`${await mod(page)}+z`);
+  await expect(first(page).locator(".cm-line")).toHaveText(["axb"]);
   expect(await calls(page, "save_file")).toEqual([]);
 });

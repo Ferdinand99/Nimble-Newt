@@ -11,6 +11,19 @@ import { confirmSheet } from "./dialog";
 import { toast } from "./toast";
 
 const MAX_ROWS = 1500;
+const PREVIEW_EDGE = 48;
+
+function visibleWhitespace(text: string, multiline = false): string {
+  const markers: Record<string, string> = { "\u00a0": "⍽", "\t": "⇥", "\r": "␍", "\n": multiline ? "↵\n" : "↵" };
+  return text.replace(/[\u00a0\t\r\n]/g, (character) => markers[character]);
+}
+
+function previewText(length: number, slice: (from: number, to: number) => string): string {
+  const text = length > 2 * PREVIEW_EDGE
+    ? `${slice(0, PREVIEW_EDGE)}…${slice(length - PREVIEW_EDGE, length)}`
+    : slice(0, length);
+  return visibleWhitespace(text);
+}
 
 let built = false;
 let root = "";
@@ -94,6 +107,7 @@ function renderTabs(): void {
     r.skipped ? t("fif.skippedTabs", { n: r.skipped }) : "",
     r.truncated ? t("fif.moreHidden") : "",
   ].filter(Boolean).join(" ");
+  let expanded: { button: HTMLButtonElement; content: HTMLElement } | undefined;
   for (const tab of r.tabs) {
     const { doc } = tab;
     const head = h("div", { class: "fif-file" });
@@ -110,9 +124,11 @@ function renderTabs(): void {
     const li = h("li", {}, head);
     for (const match of tab.matches) {
       const context = (text: string) => h("span", { class: "fif-context" }, text);
+      const source = (from: number, to: number) => tab.text.sliceString(match.from + from, match.from + to);
+      const length = match.to - match.from;
       const btn = h("button", { class: "fif-match fif-tab-match", type: "button", title: `${tab.path ?? tab.title}:${match.line}` },
         h("span", { class: "ln" }, String(match.line)), context(match.before),
-        h("mark", {}, tab.text.sliceString(match.from, match.to)), context(match.after));
+        h("mark", {}, previewText(length, source)), context(match.after));
       btn.addEventListener("click", async () => {
         if (!currentTab(workspace, tab)) return stalePreview();
         const mine = seq;
@@ -122,9 +138,33 @@ function renderTabs(): void {
         workspace.selectRange(match.line, match.from - tab.text.line(match.line).from, match.to - match.from);
       });
       li.append(btn);
-      if (replaceMode && match.insert !== null) {
-        li.append(h("div", { class: "fif-match fif-tab-match" }, h("span", { class: "ln" }, "→"),
-          context(match.before), h("ins", {}, match.insert || "\u00a0"), context(match.after)));
+      const insert = match.insert;
+      if (replaceMode && insert !== null) {
+        const row = h("div", { class: "fif-match fif-tab-match" }, h("span", { class: "ln" }, "→"),
+          context(match.before), h("ins", {}, insert ? previewText(insert.length, (from, to) => insert.slice(from, to)) :
+            h("span", { class: "fif-empty-change" }, t("compare.nothing"))), context(match.after));
+        li.append(row);
+        if (Math.max(length, insert.length) > 2 * PREVIEW_EDGE) {
+          const detail = h("button", { class: "btn btn-plain btn-sm fif-preview-toggle", type: "button",
+            "aria-label": `${t("compare.changed")} · ${tab.title}:${match.line}`, "aria-expanded": "false" }, "…");
+          row.append(detail);
+          detail.addEventListener("click", () => {
+            const wasOpen = expanded?.button === detail;
+            expanded?.button.setAttribute("aria-expanded", "false");
+            expanded?.content.remove();
+            expanded = undefined;
+            if (wasOpen) return;
+
+            const content = h("div", { class: "fif-preview-detail" },
+              h("pre", { tabindex: "0", "aria-label": t("compare.removed") },
+                h("del", {}, visibleWhitespace(source(0, length), true) || t("compare.nothing"))),
+              h("pre", { tabindex: "0", "aria-label": t("compare.added") },
+                h("ins", {}, visibleWhitespace(insert, true) || t("compare.nothing"))));
+            row.after(content);
+            detail.setAttribute("aria-expanded", "true");
+            expanded = { button: detail, content };
+          });
+        }
       }
     }
     results.append(li);
@@ -286,7 +326,7 @@ function build(): void {
       closeFindInFiles();
     } else if (openTabs && (e.key === "ArrowDown" || e.key === "ArrowUp") &&
         (e.target === queryIn || e.target === replaceIn ||
-          (e.target instanceof HTMLButtonElement && results.contains(e.target)))) {
+          (e.target instanceof HTMLButtonElement && e.target.matches(".fif-match") && results.contains(e.target)))) {
       const buttons = Array.from(results.querySelectorAll<HTMLButtonElement>("button.fif-match"));
       if (!buttons.length) return;
       e.preventDefault();
