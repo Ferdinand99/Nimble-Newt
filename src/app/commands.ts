@@ -12,7 +12,7 @@ import { EOLS } from "../lib/api";
 import { pickEncoding } from "../ui/encodingPick";
 import { isMac } from "../lib/dom";
 import { t } from "../lib/i18n";
-import { dirname, formatShortcut } from "../lib/logic";
+import { formatShortcut } from "../lib/logic";
 import { FONT_MAX, FONT_MIN, settings } from "../lib/settings";
 import { openFolder, togglePanel, toggleFolder } from "./panels";
 import { promptNumber } from "../ui/dialog";
@@ -28,6 +28,7 @@ import * as macros from "./macros";
 import { checkForUpdates } from "./updater";
 import { closeSplit, focusOtherSide, moveToOtherSide, showTwoTabs, toggleSplit } from "./split";
 import { workspace } from "./workspace";
+import { quickOpen } from "./quickOpen";
 import { LANGUAGES } from "../lib/languages";
 
 const view = (): EditorView => workspace.focusedView();
@@ -56,16 +57,6 @@ function trimTrailing(): void {
 
 function zoom(delta: number | null): void {
   settings.set({ fontSize: delta === null ? 14 : Math.max(FONT_MIN, Math.min(FONT_MAX, settings.value.fontSize + delta)) });
-}
-
-async function quickOpen(): Promise<void> {
-  const paths = [...new Set([...workspace.docs.map((d) => d.path).filter((p): p is string => !!p), ...workspace.recent])];
-  if (!paths.length) {
-    toast(t("palette.noRecent"), "info");
-    return;
-  }
-  const p = await quickPick(paths.map((p) => ({ label: p.split(/[\\/]/).pop() ?? p, detail: dirname(p), value: p })), t("palette.quickOpen"));
-  if (p) await workspace.openPaths([p]);
 }
 
 async function gotoLine(): Promise<void> {
