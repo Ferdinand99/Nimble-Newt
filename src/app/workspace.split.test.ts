@@ -7,7 +7,7 @@ import { undo } from "@codemirror/commands";
 import { StateEffect, Text } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { RestoredTab, SessionMeta } from "../lib/api";
 
 const toasts: string[] = [];
@@ -209,8 +209,8 @@ describe("two different tabs side by side", () => {
     const { openFindInFiles, closeFindInFiles } = await import("../ui/fif");
     openFindInFiles();
     const scope = panel.querySelector("select")!;
-    scope.value = "tabs";
-    scope.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(scope.value).toBe("tabs");
+    expect(openDialog).not.toHaveBeenCalled();
     const query = panel.querySelector<HTMLInputElement>('input[type="text"]')!;
     query.value = "needle";
     query.focus();

@@ -270,9 +270,7 @@ function build(): void {
     run();
   });
   scopeIn.addEventListener("change", () => {
-    openTabs = scopeIn.value === "tabs";
-    folderRow.hidden = ignoreBtn.hidden = openTabs;
-    queryIn.placeholder = queryIn.ariaLabel = t(openTabs ? "fif.findTabs" : "fif.find");
+    setScope(scopeIn.value === "tabs");
     run();
   });
   close.addEventListener("click", closeFindInFiles);
@@ -305,6 +303,13 @@ function build(): void {
   built = true;
 }
 
+function setScope(tabs: boolean): void {
+  openTabs = tabs;
+  scopeIn.value = tabs ? "tabs" : "folder";
+  folderRow.hidden = ignoreBtn.hidden = tabs;
+  queryIn.placeholder = queryIn.ariaLabel = t(tabs ? "fif.findTabs" : "fif.find");
+}
+
 function setRoot(path: string): void {
   root = path;
   rootBtn.lastElementChild!.textContent = path ? basename(path) : t("fif.chooseFolder");
@@ -320,7 +325,8 @@ async function chooseRoot(): Promise<void> {
 }
 
 export function openFindInFiles(withReplace = false): void {
-  if (!built) build();
+  const firstOpen = !built;
+  if (firstOpen) build();
   panel.hidden = false;
   if (!root) {
     const p = workspace.active?.path;
@@ -330,7 +336,7 @@ export function openFindInFiles(withReplace = false): void {
   const fv = workspace.focusedView();
   const sel = fv.state.sliceDoc(fv.state.selection.main.from, fv.state.selection.main.to);
   if (sel && !sel.includes("\n")) queryIn.value = sel;
-  if (!root && !openTabs) void chooseRoot();
+  if (firstOpen && !root) setScope(true);
   queryIn.focus();
   queryIn.select();
   run();
