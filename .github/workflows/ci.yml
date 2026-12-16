@@ -252,7 +252,38 @@ jobs:
           installers=(out/*_x64-setup.exe)
           test "${#installers[@]}" -eq 1
           test -f "${installers[0]}"
-          node scripts/windows-repair.mjs --check-installer "v$version" "${installers[0]}" target/release
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          fixture="$RUNNER_TEMP/windows-repair-fixture"
+          mkdir "$fixture"
+          payload="$fixture/hedgerow-repair-windows-x64-v1.hrp"
+          node scripts/windows-repair.mjs --check-installer "v$version" "${installers[0]}" target/release "$payload"
+          node --input-type=module - "$version" "${installers[0]}" "$payload" "$fixture/provenance.json" <<'JS'
+          import { createHash } from "node:crypto";
+          import { readFileSync, statSync, writeFileSync } from "node:fs";
+
+          const [version, installer, payload, output] = process.argv.slice(2);
+          const sha256 = (path) => createHash("sha256").update(readFileSync(path)).digest("hex");
+          writeFileSync(output, JSON.stringify({
+            app: "nimble-newt",
+            repository: process.env.GITHUB_REPOSITORY,
+            commit: process.env.GITHUB_SHA,
+            run_id: process.env.GITHUB_RUN_ID,
+            run_attempt: process.env.GITHUB_RUN_ATTEMPT,
+            version,
+            installer_sha256: sha256(installer),
+            payload_sha256: sha256(payload),
+            payload_bytes: statSync(payload).size,
+          }, null, 2) + "\n", { flag: "wx" });
+          JS
+
+      - name: Keep the unsigned Windows repair test fixture
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-windows-repair-fixture-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-repair-fixture/
+          if-no-files-found: error
+          retention-days: 7
 
       - name: The installers carry the licence texts
         run: node scripts/check-installer-legal.mjs ${{ matrix.name }} "$RUNNER_TEMP/unpacked"
