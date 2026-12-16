@@ -79,24 +79,29 @@ it("finds a recent file by relative path even when its basename alone does not m
 
 it("discards late results when the query or workspace changes", async () => {
   saveFolderState({ root: "/old" });
+  workspace.recent = ["/old/src/config.ts"];
   const pending: Array<(paths: string[]) => void> = [];
   vi.mocked(api.findFiles).mockImplementation(() => new Promise((resolve) => pending.push(resolve)));
   const opening = quickOpen();
   type("before");
   await vi.waitFor(() => expect(pending).toHaveLength(1));
-  type("after");
+  type("config");
+  const details = () => options().map((item) => item.querySelector(".palette-detail")?.textContent);
+  expect(details()).toEqual(["src"]);
   await vi.waitFor(() => expect(pending).toHaveLength(2));
   saveFolderState({ root: "/new" });
+  expect(details()).toEqual(["/old/src"]);
   await vi.waitFor(() => expect(pending).toHaveLength(3));
-  pending[2](["/new/after.txt"]);
-  await vi.waitFor(() => expect(labels()).toEqual(["after.txt"]));
+  pending[2](["/new/src/config.ts"]);
+  await vi.waitFor(() => expect(details()).toEqual(["/old/src", "src"]));
   pending[0](["/old/before.txt"]);
-  pending[1](["/old/after.txt"]);
-  await Promise.resolve();
-  expect(labels()).toEqual(["after.txt"]);
+  pending[1](["/old/docs/config.ts"]);
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  expect(details()).toEqual(["/old/src", "src"]);
+  key("ArrowDown");
   key("Enter");
   await opening;
-  expect(workspace.openPaths).toHaveBeenCalledWith(["/new/after.txt"]);
+  expect(workspace.openPaths).toHaveBeenCalledWith(["/new/src/config.ts"]);
 });
 
 it("preserves recent-only search and the empty message with no workspace", async () => {

@@ -146,6 +146,24 @@ describe("two different tabs side by side", () => {
     expect(saved).toHaveLength(0);
   });
 
+  it("substitutes an unmatched optional group with empty text and undoes both edits together", async () => {
+    disk["/p/groups.txt"] = { text: "b ab", mtimeMs: 1 };
+    await workspace.openPaths(["/p/groups.txt"]);
+    const doc = workspace.active!;
+    const preview = (replace: string) =>
+      searchOpenTabs(workspace, new SearchQuery({ search: "(a)?b", regexp: true, replace }), true);
+    const invalid = await preview("[$2]");
+    expect(invalid.tabs[0].matches.map(({ insert }) => insert)).toEqual(["[$2]", "[$2]"]);
+    const result = await preview("[$1]");
+    expect(result.tabs[0].matches.map(({ insert }) => insert)).toEqual(["[]", "[a]"]);
+    expect(replaceInOpenTabs(workspace, result.tabs)).toBe(true);
+    expect(text(doc.id)).toBe("[] [a]");
+    expect(workspace.runHistory(undo)).toBe(true);
+    expect(text(doc.id)).toBe("b ab");
+    expect(disk["/p/groups.txt"].text).toBe("b ab");
+    expect(saved).toHaveLength(0);
+  });
+
   it("refuses the whole selected batch after editing, closing or renaming a matching tab", async () => {
     const a = workspace.newDoc("target", false);
     const b = workspace.newDoc("target", false);

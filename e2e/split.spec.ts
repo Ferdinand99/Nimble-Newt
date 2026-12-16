@@ -330,3 +330,45 @@ test("a restart brings back both sides, the focus and the text that was not save
   await expect(page.locator(".split-pane.side-focused")).toHaveCount(1);
   await expect(lang(page)).toHaveText("JavaScript");
 });
+
+test("a narrow open-tabs replacement preview shows the changed text and its distinct endings", async ({ page, app: _app }) => {
+  await page.setViewportSize({ width: 420, height: 760 });
+  const prefix = "W".repeat(96);
+  const original = `${prefix}oldA\n${prefix}oldB`;
+  const replacement = "W".repeat(112);
+  await first(page).press(`${await mod(page)}+a`);
+  await page.keyboard.insertText(original);
+  await page.keyboard.press(`${await mod(page)}+Shift+F`);
+  const panel = page.locator("#fif");
+  await panel.getByRole("combobox", { name: "Search scope" }).selectOption("tabs");
+  await panel.getByRole("button", { name: "Toggle replace" }).click();
+  await panel.getByRole("button", { name: "Regular expression" }).click();
+  await panel.getByRole("textbox", { name: "Find in open tabs" }).fill("old([AB])");
+  await panel.getByRole("textbox", { name: "Replace with" }).fill(`${replacement}$1`);
+  const removed = panel.locator(".fif-tab-match mark");
+  const inserted = panel.locator(".fif-tab-match ins");
+  await expect(removed).toHaveText(["oldA", "oldB"]);
+  await expect(inserted).toHaveText([`${replacement}A`, `${replacement}B`]);
+  for (const change of [...await removed.all(), ...await inserted.all()]) {
+    await change.scrollIntoViewIfNeeded();
+    await expect(change).toBeInViewport();
+    const clipped = await change.evaluate((element) => {
+      const row = element.parentElement!.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rectangles = [...range.getClientRects()];
+      return rectangles.filter((rect) =>
+        rect.left < Math.max(0, row.left) - 1 || rect.right > Math.min(innerWidth, row.right) + 1)
+        .map((rect) => ({ left: rect.left, right: rect.right, rowWidth: row.width }));
+    });
+    expect(clipped).toEqual([]);
+  }
+
+  await panel.getByRole("button", { name: "Replace in 1 tabs" }).click();
+  await expect(first(page)).toContainText(`${prefix}${replacement}A`);
+  await expect(first(page)).toContainText(`${prefix}${replacement}B`);
+  await panel.getByRole("button", { name: "Close" }).click();
+  await first(page).press(`${await mod(page)}+z`);
+  await expect(first(page).locator(".cm-line")).toHaveText([`${prefix}oldA`, `${prefix}oldB`]);
+  expect(await calls(page, "save_file")).toEqual([]);
+});

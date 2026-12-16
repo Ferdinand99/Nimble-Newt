@@ -8,7 +8,6 @@ interface TabMatch {
   to: number;
   line: number;
   before: string;
-  hit: string;
   after: string;
   insert: string | null;
 }
@@ -52,7 +51,7 @@ function replacement(query: SearchQuery, groups?: RegExpExecArray): string {
     if (index === "&") return groups[0];
     for (let length = index.length; length > 0; length--) {
       const group = Number(index.slice(0, length));
-      if (group > 0 && group < groups.length) return groups[group] + index.slice(length);
+      if (group > 0 && group < groups.length) return (groups[group] ?? "") + index.slice(length);
     }
     return token;
   });
@@ -91,7 +90,6 @@ export async function searchOpenTabs(
       matches.push({
         from, to, line: line.number,
         before: text.sliceString(Math.max(line.from, from - CHARS), from),
-        hit: text.sliceString(from, Math.min(to, from + CHARS)) + (to - from > CHARS ? "…" : ""),
         after: text.sliceString(to, Math.min(end.to, to + CHARS)),
         insert: preview && precise !== false ? replacement(query, match) : null,
       });

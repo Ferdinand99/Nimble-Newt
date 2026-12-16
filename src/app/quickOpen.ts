@@ -36,6 +36,10 @@ export async function quickOpen(): Promise<void> {
           return found.map((path) => item(openOrRecent.get(pathKey(path)) ?? path, root));
         },
         subscribe: onFolderSearchChange,
+        localItems: () => {
+          const { root } = folderState();
+          return paths.map((path) => item(path, root));
+        },
         emptyHint: () => folderState().root ? t("palette.workspaceHint") : null,
       },
     } : undefined,

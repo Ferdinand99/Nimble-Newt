@@ -38,6 +38,7 @@ interface PickOptions<T> {
   search?: {
     find(query: string): Promise<PickItem<T>[]>;
     subscribe(refresh: () => void): () => void;
+    localItems?(): PickItem<T>[];
     emptyHint(): string | null;
   };
 }
@@ -58,7 +59,7 @@ export function quickPick<T>(items: PickItem<T>[], placeholder: string, opts: Pi
     const source = opts.search;
 
     const render = (keep?: PickItem<T>) => {
-      const local = fuzzyFilter(items, input.value.trim(), (i) => i.label);
+      const local = fuzzyFilter(source?.localItems?.() ?? items, input.value.trim(), (i) => i.label);
       const values = new Set(local.map(({ item }) => item.value));
       const extra = supplemental.filter((item) => !values.has(item.value));
       shown = [...local, ...extra.map((item) => ({ item, positions: [] }))].slice(0, 200);

@@ -109,8 +109,10 @@ function renderTabs(): void {
     head.append(icon("file", "icon-sm"), h("span", {}, tab.title, " ", h("span", { class: "dir" }, tab.path ? dirname(tab.path) : "")), h("span", { class: "count" }, String(tab.matches.length)));
     const li = h("li", {}, head);
     for (const match of tab.matches) {
-      const btn = h("button", { class: "fif-match", type: "button", title: `${tab.path ?? tab.title}:${match.line}` },
-        h("span", { class: "ln" }, String(match.line)), match.before, h("mark", {}, match.hit), match.after);
+      const context = (text: string) => h("span", { class: "fif-context" }, text);
+      const btn = h("button", { class: "fif-match fif-tab-match", type: "button", title: `${tab.path ?? tab.title}:${match.line}` },
+        h("span", { class: "ln" }, String(match.line)), context(match.before),
+        h("mark", {}, tab.text.sliceString(match.from, match.to)), context(match.after));
       btn.addEventListener("click", async () => {
         if (!currentTab(workspace, tab)) return stalePreview();
         const mine = seq;
@@ -121,8 +123,8 @@ function renderTabs(): void {
       });
       li.append(btn);
       if (replaceMode && match.insert !== null) {
-        li.append(h("div", { class: "fif-match" }, h("span", { class: "ln" }, "→"), match.before,
-          h("ins", {}, match.insert.slice(0, 96).replaceAll("\n", "↵") + (match.insert.length > 96 ? "…" : "")), match.after));
+        li.append(h("div", { class: "fif-match fif-tab-match" }, h("span", { class: "ln" }, "→"),
+          context(match.before), h("ins", {}, match.insert || "\u00a0"), context(match.after)));
       }
     }
     results.append(li);
