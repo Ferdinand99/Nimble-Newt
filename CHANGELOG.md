@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.5.0...v0.6.0) (2026-12-16)
+
+
+### Features
+
+* prepare verified Windows repair packages for Hedgerow ([#95](https://github.com/Ferdinand99/Nimble-Newt/issues/95)) ([d4ac142](https://github.com/Ferdinand99/Nimble-Newt/commit/d4ac142614fd8961db0efe07a5e103dd2d98c47d))
+
 ## [0.5.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.4.1...v0.5.0) (2026-12-07)
 
 
