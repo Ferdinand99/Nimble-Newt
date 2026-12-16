@@ -59,7 +59,27 @@ function checkUnchanged(expected) {
   }
 }
 
-function prepare() {
+async function uploadManifest(manifest) {
+  const token = process.env.GH_TOKEN;
+  if (!token) throw new Error("Missing authentication for the staged manifest upload");
+  let response;
+  try {
+    response = await fetch(`https://uploads.github.com/${api}/${id}/assets?name=${stagingName}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify(manifest) + "\n",
+      redirect: "error",
+      signal: AbortSignal.timeout(30_000),
+    });
+  } catch {
+    throw new Error("Could not upload the staged manifest");
+  }
+  // The draft read-back is authoritative. Never include the POST response body in errors.
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) throw new Error(`Staged manifest upload failed (HTTP ${response.status})`);
+}
+
+async function prepare() {
   let draft = readDraft();
   const old = assetOf(draft, finalName);
   let staged = assetOf(draft, stagingName);
@@ -70,10 +90,7 @@ function prepare() {
   if (!staged && isDeepStrictEqual(existing, expected)) return;
   if (!staged) {
     checkUnchanged(draft);
-    execFileSync("curl", ["-fsS", "-X", "POST", "-H", `Authorization: Bearer ${process.env.GH_TOKEN}`,
-      "-H", "Content-Type: application/json", "--data-binary", "@-",
-      `https://uploads.github.com/${api}/${id}/assets?name=${stagingName}`],
-    { input: JSON.stringify(expected) + "\n" });
+    await uploadManifest(expected);
     draft = readDraft();
     if (!isDeepStrictEqual(assetOf(draft, finalName), old)) {
       throw new Error("The current update manifest changed during staging");
@@ -102,7 +119,7 @@ try {
       !/^v\d+\.\d+\.\d+(?:[-+][\w.+-]+)?$/.test(tag ?? "") || !["--prepare", "--verify"].includes(mode)) {
     throw new Error("Expected the release repository, numeric ID, version tag and a manifest operation");
   }
-  if (mode === "--prepare") prepare();
+  if (mode === "--prepare") await prepare();
   const draft = readDraft();
   const final = readManifest(assetOf(draft, finalName));
   validate(draft, final);
