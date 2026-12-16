@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.6.0...v0.7.0) (2026-12-16)
+
+
+### Features
+
+* search open tabs and find workspace files ([#97](https://github.com/Ferdinand99/Nimble-Newt/issues/97)) ([2bd3449](https://github.com/Ferdinand99/Nimble-Newt/commit/2bd3449e4abc1dc08e8db0c49411df010eb9afef))
+
 ## [0.6.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.5.0...v0.6.0) (2026-12-16)
 
 
