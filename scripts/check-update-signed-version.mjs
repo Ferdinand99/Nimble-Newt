@@ -45,6 +45,41 @@ export function check(latest) {
   return problems;
 }
 
+// The Windows build produces NSIS and MSI; universal macOS provides both native
+// architectures and their installer-specific aliases. Linux is not in this matrix.
+export const REQUIRED = {
+  "windows-x86_64": /(?:-setup\.exe|\.msi)$/,
+  "windows-x86_64-nsis": /-setup\.exe$/,
+  "windows-x86_64-msi": /\.msi$/,
+  ...Object.fromEntries(["aarch64", "x86_64", "universal"].flatMap((arch) =>
+    ["", "-app"].map((suffix) => [`darwin-${arch}${suffix}`, /_universal\.app\.tar\.gz$/]))),
+};
+
+function missingPlatforms(latest) {
+  return Object.keys(REQUIRED).filter((platform) => !latest?.platforms?.[platform])
+    .map((platform) => `${platform} is missing from latest.json`);
+}
+
+export function problemsOf(latest, assets, version, repository) {
+  const problems = [...check(latest), ...missingPlatforms(latest)];
+  if (latest?.version !== version && latest?.version !== `v${version}`) {
+    problems.push(`latest.json says version ${latest?.version}, the release is ${version}`);
+  }
+  for (const [platform, pattern] of Object.entries(REQUIRED)) {
+    const entry = latest?.platforms?.[platform];
+    if (!entry) continue;
+    const asset = assets.find(({ id, name }) =>
+      entry.url === `https://api.github.com/repos/${repository}/releases/assets/${id}` ||
+      entry.url === `https://github.com/${repository}/releases/download/v${version}/${encodeURIComponent(name)}`);
+    if (!asset || !pattern.test(asset.name)) {
+      problems.push(`${platform} does not point to a matching asset of the release`);
+    } else if (!assets.some(({ name }) => name === `${asset.name}.sig`)) {
+      problems.push(`${asset.name} has no .sig asset next to it`);
+    }
+  }
+  return [...new Set(problems)];
+}
+
 // isMain resolves links first, so a checkout reached through a symlink still runs the check instead of exiting 0.
 if (isMain(import.meta.url)) {
   const path = process.argv[2];
@@ -52,11 +87,12 @@ if (isMain(import.meta.url)) {
     console.error("usage: check-update-signed-version.mjs latest.json");
     process.exit(2);
   }
-  const problems = check(JSON.parse(readFileSync(path, "utf8")));
+  const latest = JSON.parse(readFileSync(path, "utf8"));
+  const problems = [...check(latest), ...missingPlatforms(latest)];
   if (problems.length) {
     for (const p of problems) console.error(`::error::${p}`);
     console.error("Apps with requireSignedVersion would refuse this update. Not publishing.");
     process.exit(1);
   }
-  console.log("Every updater signature names the release version.");
+  console.log("Every required platform is listed and its updater signature names the release version.");
 }
