@@ -376,14 +376,14 @@ jobs:
       # release body (the release-please changelog) so the in-app update dialog shows what is new.
       - name: Put the changelog into latest.json
         run: node scripts/prepare-update-manifest.mjs --prepare
-      - name: Verify the exact draft repair payload and updater signatures
+      - name: Verify the exact draft assets and publish
         shell: bash
         run: |
           set -euo pipefail
           directory="$(mktemp -d)"
           api="repos/$GITHUB_REPOSITORY/releases"
           gh api "$api/$RELEASE_ID" > "$directory/release.json"
-          jq -e --arg tag "$TAG" '.draft and .tag_name == $tag' "$directory/release.json" > /dev/null
+          jq -e --arg id "$RELEASE_ID" --arg tag "$TAG"             '(.id | tostring) == $id and .draft and .tag_name == $tag' "$directory/release.json" > /dev/null
           jq -r '.assets[].name' "$directory/release.json" > "$directory/assets.txt"
           asset=hedgerow-repair-windows-x64-v1.hrp
           for name in "$asset" "$asset.sig"; do
@@ -391,10 +391,7 @@ jobs:
             gh api "$api/assets/$id" -H 'Accept: application/octet-stream' > "$directory/$name"
           done
           node scripts/windows-repair.mjs --verify-draft "$TAG" "$directory/$asset" "$directory/$asset.sig" "$directory/assets.txt"
-      - name: Verify the uploaded updater manifest and assets
-        run: node scripts/prepare-update-manifest.mjs --verify
-      - name: Publish release
-        run: |
+          node scripts/prepare-update-manifest.mjs --verify "$directory"
           gh api -X PATCH "repos/${{ github.repository }}/releases/$RELEASE_ID" \
             -F draft=false -f make_latest=true
           echo "Published $TAG."
