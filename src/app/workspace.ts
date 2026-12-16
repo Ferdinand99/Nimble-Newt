@@ -272,6 +272,16 @@ export class Workspace {
     return !st.doc.eq(doc.savedDoc);
   }
 
+  private readonly documentVersions = new WeakMap<Doc, number>();
+
+  documentVersion(doc: Doc): number {
+    return this.documentVersions.get(doc) ?? 0;
+  }
+
+  private markDocumentChanged(doc: Doc): void {
+    this.documentVersions.set(doc, this.documentVersion(doc) + 1);
+  }
+
   /** Applies a change to a tab's editor state, whether the tab is shown or not. */
   updateState(doc: Doc, spec: TransactionSpec): void {
     const view = this.liveView(doc);
@@ -279,7 +289,11 @@ export class Workspace {
       view.dispatch(spec);
       // The copy of a tab that is shown twice gets the text through the first editor; the rest (language, margin markers, ...) goes to it here.
       if (this.mirror && view === this.primary && this.secondary && spec.effects) this.secondary.dispatch({ effects: spec.effects });
-    } else if (doc.state) doc.state = doc.state.update(spec).state;
+    } else if (doc.state) {
+      const change = doc.state.update(spec);
+      doc.state = change.state;
+      if (change.docChanged) this.markDocumentChanged(doc);
+    }
   }
 
   private applyOptions(doc: Doc | null): void {
@@ -725,6 +739,7 @@ export class Workspace {
     const doc = this.docs.find((d) => d.id === this.sideDoc[side]);
     if (!doc) return;
     if (u.docChanged) {
+      this.markDocumentChanged(doc);
       doc.missing = false;
       this.emit("doc");
       this.persist();
@@ -1016,7 +1031,16 @@ export class Workspace {
     if (doc.state || doc.large) return true;
     if (!doc.path) return false;
     try {
-      if ((await api.fileMeta(doc.path)).large) return await this.openLarge(doc);
+      if ((await api.fileMeta(doc.path)).large) {
+        if (!this.docs.includes(doc)) return false;
+        const opened = await this.openLarge(doc);
+        if (opened && !this.docs.includes(doc)) {
+          this.disposeLarge(doc);
+          return false;
+        }
+        return opened;
+      }
+      if (!this.docs.includes(doc)) return false;
       const f = await this.readFile(doc.path);
       doc.editorconfig = f.editorconfig ?? null;
       this.reportEditorConfig(doc.editorconfig);
@@ -1512,6 +1536,7 @@ export class Workspace {
     // The backend asks before it overwrites the file itself (when the dialog picked it); another file was confirmed in the dialog.
     if (doc.large) return this.saveLarge(doc, path, false);
     const prev = { path: doc.path, title: doc.title, eol: doc.eol, encoding: doc.encoding, indent: doc.indent, editorconfig: doc.editorconfig };
+    if (doc.path !== path) this.markDocumentChanged(doc);
     doc.path = path;
     doc.title = basename(path);
     // An untitled tab has no file that a conversion could surprise: the config of the folder it is saved into applies in full.

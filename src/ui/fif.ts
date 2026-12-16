@@ -1,3 +1,5 @@
+import { SearchQuery } from "@codemirror/search";
+import { currentTab, replaceInOpenTabs, searchOpenTabs, type TabSearch } from "../app/openTabSearch";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { folderState } from "../app/folderState";
 import { workspace } from "../app/workspace";
@@ -14,13 +16,15 @@ let built = false;
 let root = "";
 let seq = 0;
 let report: SearchReport | null = null;
+let tabReport: TabSearch | null = null;
+let openTabs = false;
 let replaceMode = false;
 const flags = { caseSensitive: false, wholeWord: false, regex: false, gitignore: true };
 const unchecked = new Set<string>();
 
 let queryIn: HTMLInputElement, replaceIn: HTMLInputElement, includeIn: HTMLInputElement, excludeIn: HTMLInputElement;
 let rootBtn: HTMLButtonElement, summary: HTMLElement, results: HTMLElement, replaceRow: HTMLElement, replaceBtn: HTMLButtonElement;
-let panel: HTMLElement;
+let panel: HTMLElement, scopeIn: HTMLSelectElement, folderRow: HTMLElement, ignoreBtn: HTMLButtonElement;
 
 function options(): SearchOptions {
   return {
@@ -36,31 +40,95 @@ function options(): SearchOptions {
   };
 }
 
-const run = debounce(async () => {
+const search = debounce(async (mine: number) => {
   const q = queryIn.value;
-  if (!q || !root) {
-    report = null;
-    results.replaceChildren();
-    summary.textContent = root ? "" : t("fif.chooseFolder");
-    replaceBtn.disabled = true;
+  if (!q || (!root && !openTabs)) {
+    summary.textContent = !openTabs && !root ? t("fif.chooseFolder") : "";
     return;
   }
-  const mine = ++seq;
   summary.textContent = t("fif.searching");
   try {
-    const r = await api.searchFolder(options(), replaceMode ? replaceIn.value : null);
-    if (mine !== seq) return;
-    report = r;
-    unchecked.clear();
-    renderResults();
+    if (openTabs) {
+      const query = new SearchQuery({ search: q, replace: replaceIn.value, caseSensitive: flags.caseSensitive, wholeWord: flags.wholeWord, regexp: flags.regex });
+      if (!query.valid) {
+        summary.textContent = t("find.invalid");
+        return;
+      }
+      const tabs = await searchOpenTabs(workspace, query, replaceMode, () => mine === seq);
+      if (mine !== seq) return;
+      tabReport = tabs;
+      renderTabs();
+    } else {
+      const r = await api.searchFolder(options(), replaceMode ? replaceIn.value : null);
+      if (mine !== seq) return;
+      report = r;
+      renderResults();
+    }
   } catch (e) {
-    if (mine !== seq) return;
-    report = null;
-    results.replaceChildren();
-    summary.textContent = errorMessage(e);
-    replaceBtn.disabled = true;
+    if (mine === seq) summary.textContent = errorMessage(e);
   }
 }, 300);
+
+function run(): void {
+  const mine = ++seq;
+  report = null;
+  tabReport = null;
+  unchecked.clear();
+  results.replaceChildren();
+  replaceBtn.disabled = true;
+  summary.textContent = "";
+  search(mine);
+}
+
+function stalePreview(): void {
+  toast(t("fif.staleTabs"), "warning");
+  run();
+  search.flush();
+}
+
+function renderTabs(): void {
+  const r = tabReport!;
+  const count = r.tabs.reduce((n, tab) => n + tab.matches.length, 0);
+  summary.textContent = [
+    count ? t("fif.tabSummary", { matches: count, tabs: r.tabs.length }) : t("fif.noMatches"),
+    r.skipped ? t("fif.skippedTabs", { n: r.skipped }) : "",
+    r.truncated ? t("fif.moreHidden") : "",
+  ].filter(Boolean).join(" ");
+  for (const tab of r.tabs) {
+    const { doc } = tab;
+    const head = h("div", { class: "fif-file" });
+    if (replaceMode) {
+      const cb = h("input", { class: "fif-check", type: "checkbox", checked: true, "aria-label": t("fif.includeFile", { name: tab.title }) });
+      cb.addEventListener("change", () => {
+        if (cb.checked) unchecked.delete(doc.id);
+        else unchecked.add(doc.id);
+        updateReplaceButton();
+      });
+      head.append(cb);
+    }
+    head.append(icon("file", "icon-sm"), h("span", {}, tab.title, " ", h("span", { class: "dir" }, tab.path ? dirname(tab.path) : "")), h("span", { class: "count" }, String(tab.matches.length)));
+    const li = h("li", {}, head);
+    for (const match of tab.matches) {
+      const btn = h("button", { class: "fif-match", type: "button", title: `${tab.path ?? tab.title}:${match.line}` },
+        h("span", { class: "ln" }, String(match.line)), match.before, h("mark", {}, match.hit), match.after);
+      btn.addEventListener("click", async () => {
+        if (!currentTab(workspace, tab)) return stalePreview();
+        const mine = seq;
+        await workspace.activate(doc.id);
+        if (mine !== seq || workspace.active !== doc) return;
+        if (!currentTab(workspace, tab)) return stalePreview();
+        workspace.selectRange(match.line, match.from - tab.text.line(match.line).from, match.to - match.from);
+      });
+      li.append(btn);
+      if (replaceMode && match.insert !== null) {
+        li.append(h("div", { class: "fif-match" }, h("span", { class: "ln" }, "→"), match.before,
+          h("ins", {}, match.insert.slice(0, 96).replaceAll("\n", "↵") + (match.insert.length > 96 ? "…" : "")), match.after));
+      }
+    }
+    results.append(li);
+  }
+  updateReplaceButton();
+}
 
 function renderResults(): void {
   const r = report;
@@ -110,21 +178,43 @@ function selectedFiles(): { path: string; mtimeMs: number }[] {
   return (report?.files ?? []).filter((f) => !unchecked.has(f.path)).map((f) => ({ path: f.path, mtimeMs: f.mtimeMs }));
 }
 
+function selectedTabs(): TabSearch["tabs"] {
+  return (tabReport?.tabs ?? []).filter((tab) => !unchecked.has(tab.doc.id) &&
+    tab.matches.some(({ from, to, insert }) => insert !== null && tab.text.sliceString(from, to) !== insert));
+}
+
 function updateReplaceButton(): void {
+  if (openTabs) {
+    const n = selectedTabs().length;
+    replaceBtn.disabled = n === 0 || !replaceMode || tabReport?.truncated === true;
+    replaceBtn.textContent = t("fif.replaceInTabs", { n });
+    return;
+  }
   const n = selectedFiles().length;
   replaceBtn.disabled = n === 0 || !replaceMode;
   replaceBtn.textContent = t("fif.replaceIn", { n });
 }
 
 async function doReplace(): Promise<void> {
+  if (openTabs) {
+    const tabs = selectedTabs();
+    if (!tabReport || tabReport.truncated || !tabs.length) return;
+    if (!replaceInOpenTabs(workspace, tabs)) return stalePreview();
+    toast(t("fif.replacedTabs", { n: tabs.length }), "success");
+    run();
+    return;
+  }
+  const snapshot = report;
+  const searchOptions = options();
+  const replacement = replaceIn.value;
   const files = selectedFiles();
   if (!report || !files.length) return;
   const picked = new Set(files.map((f) => f.path));
   const matches = report.files.filter((f) => picked.has(f.path)).reduce((n, f) => n + f.matches.length, 0);
   const ok = await confirmSheet(t("fif.confirmTitle"), t("fif.confirmMessage", { matches, files: files.length }), t("fif.confirmOk"), true);
-  if (!ok) return;
+  if (!ok || report !== snapshot) return;
   try {
-    const r = await api.replaceInFolder(options(), replaceIn.value, files);
+    const r = await api.replaceInFolder(searchOptions, replacement, files);
     toast(t("fif.replaced", { n: r.replacements, files: r.filesChanged }), r.errors.length || r.skipped.length ? "warning" : "success");
     for (const e of r.skipped) toast(e, "warning");
     for (const e of r.errors) toast(e, "error");
@@ -160,10 +250,14 @@ function build(): void {
   replaceRow = h("div", { class: "find-row" }, replaceIn, replaceBtn);
   replaceRow.hidden = true;
 
+  scopeIn = h("select", { class: "input", "aria-label": t("fif.scope") },
+    h("option", { value: "folder" }, t("folder.title")), h("option", { value: "tabs" }, t("fif.openTabs")));
+  ignoreBtn = toggleBtn("fif.useGitignore", "eye", "gitignore");
+  folderRow = h("div", { class: "find-row" }, rootBtn, includeIn, excludeIn);
   const form = h("div", { class: "fif-form" },
-    h("div", { class: "find-row" }, modeBtn, queryIn, toggleBtn("find.matchCase", "case", "caseSensitive"), toggleBtn("find.wholeWord", "word", "wholeWord"), toggleBtn("find.regex", "regex", "regex"), toggleBtn("fif.useGitignore", "eye", "gitignore"), close),
+    h("div", { class: "find-row" }, scopeIn, modeBtn, queryIn, toggleBtn("find.matchCase", "case", "caseSensitive"), toggleBtn("find.wholeWord", "word", "wholeWord"), toggleBtn("find.regex", "regex", "regex"), ignoreBtn, close),
     replaceRow,
-    h("div", { class: "find-row" }, rootBtn, includeIn, excludeIn),
+    folderRow,
     summary,
   );
   panel.append(form, results);
@@ -175,6 +269,12 @@ function build(): void {
     if (replaceMode) replaceIn.focus();
     run();
   });
+  scopeIn.addEventListener("change", () => {
+    openTabs = scopeIn.value === "tabs";
+    folderRow.hidden = ignoreBtn.hidden = openTabs;
+    queryIn.placeholder = queryIn.ariaLabel = t(openTabs ? "fif.findTabs" : "fif.find");
+    run();
+  });
   close.addEventListener("click", closeFindInFiles);
   rootBtn.addEventListener("click", () => void chooseRoot());
   replaceBtn.addEventListener("click", () => void doReplace());
@@ -184,10 +284,22 @@ function build(): void {
     if (e.key === "Escape") {
       e.preventDefault();
       closeFindInFiles();
-    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement && e.target !== replaceIn) {
-      run.cancel();
+    } else if (openTabs && (e.key === "ArrowDown" || e.key === "ArrowUp") &&
+        (e.target === queryIn || e.target === replaceIn ||
+          (e.target instanceof HTMLButtonElement && results.contains(e.target)))) {
+      const buttons = Array.from(results.querySelectorAll<HTMLButtonElement>("button.fif-match"));
+      if (!buttons.length) return;
+      e.preventDefault();
+      const index = buttons.indexOf(e.target as HTMLButtonElement);
+      buttons[index < 0 ? 0 : Math.max(0, Math.min(buttons.length - 1, index + (e.key === "ArrowDown" ? 1 : -1)))].focus();
+    } else if (openTabs && e.key === "Enter" && e.target instanceof HTMLButtonElement && results.contains(e.target)) {
+      e.preventDefault();
+      e.target.click();
+    } else if (e.key === "Enter" && e.target instanceof HTMLInputElement &&
+        e.target.type !== "checkbox" && (openTabs || e.target !== replaceIn)) {
+      e.preventDefault();
       run();
-      run.flush();
+      search.flush();
     }
   });
   built = true;
@@ -218,14 +330,18 @@ export function openFindInFiles(withReplace = false): void {
   const fv = workspace.focusedView();
   const sel = fv.state.sliceDoc(fv.state.selection.main.from, fv.state.selection.main.to);
   if (sel && !sel.includes("\n")) queryIn.value = sel;
-  if (!root) void chooseRoot();
+  if (!root && !openTabs) void chooseRoot();
   queryIn.focus();
   queryIn.select();
-  if (queryIn.value) run();
+  run();
 }
 
 export function closeFindInFiles(): void {
   if (!built) return;
   panel.hidden = true;
+  seq++;
+  search.cancel();
+  report = null;
+  tabReport = null;
   workspace.focus();
 }
