@@ -1086,6 +1086,9 @@ dialog {
 
 .fif {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100vw;
   grid-template-rows: auto minmax(0, 1fr);
   height: min(46vh, 420px);
   border-top: 1px solid var(--line);
@@ -1096,6 +1099,9 @@ dialog {
   gap: 6px;
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);
+}
+.fif-form .find-row {
+  flex-wrap: wrap;
 }
 .fif-form .find-row > .input {
   min-width: 80px;
@@ -1144,6 +1150,49 @@ dialog {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.fif-tab-match {
+  display: flex;
+  align-items: baseline;
+  padding-inline-start: 8px;
+}
+.fif-tab-match .ln {
+  flex: none;
+}
+.fif-context {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 12ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+.fif-tab-match :is(mark, ins) {
+  flex: 0 1 auto;
+  min-width: min-content;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.fif-preview-toggle {
+  flex: none;
+  margin-inline-start: auto;
+}
+.fif-preview-detail pre {
+  max-height: 6em;
+  margin: 2px 8px;
+  padding: 2px 4px;
+  overflow: auto;
+  font: 0.75rem/1.6 var(--mono);
+}
+.fif-preview-detail del {
+  background: var(--bad-fill);
+}
+.fif-preview-detail ins {
+  background: var(--ok-fill);
+  text-decoration: none;
+}
+.fif-empty-change {
+  font-style: italic;
 }
 .fif-match:hover,
 .fif-match:focus-visible {

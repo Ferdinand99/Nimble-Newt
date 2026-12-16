@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 // Two tabs side by side, both editable: which tab is on which side, what follows the focus, one text for a tab shown twice,
 // and that no unsaved text is lost when tabs are saved, closed, reloaded or restored from the session.
+import { SearchQuery } from "@codemirror/search";
+import { searchOpenTabs, replaceInOpenTabs } from "./openTabSearch";
 import { undo } from "@codemirror/commands";
 import { StateEffect, Text } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type { RestoredTab, SessionMeta } from "../lib/api";
 
 const toasts: string[] = [];
@@ -122,6 +125,124 @@ describe("two different tabs side by side", () => {
     workspace.sideDoc = [null, null];
     workspace.focusSide = 0;
     workspace.mirror = false;
+  });
+
+  it("finds edited and untitled text, replaces selected matches once, and leaves files on disk alone", async () => {
+    disk["/p/a.txt"] = { text: "disk original", mtimeMs: 1 };
+    await workspace.openPaths(["/p/a.txt"]);
+    const file = workspace.active!;
+    type(workspace.view, 0, "fox FOX foxes ");
+    const untitled = workspace.newDoc("fox on another line\nfox", false);
+    const search = new SearchQuery({ search: "(fox)", regexp: true, wholeWord: true, replace: "[$1]" });
+    const found = await searchOpenTabs(workspace, search, true);
+    expect(found.tabs.map((tab) => [tab.doc.id, tab.matches.length])).toEqual([[file.id, 2], [untitled.id, 2]]);
+    expect(found.tabs[0].matches[1].insert).toBe("[FOX]");
+    expect(replaceInOpenTabs(workspace, [found.tabs[0]])).toBe(true);
+    expect(text(file.id)).toBe("[fox] [FOX] foxes disk original");
+    expect(text(untitled.id)).toBe("fox on another line\nfox");
+    expect(workspace.runHistory(undo)).toBe(true);
+    expect(text(file.id)).toBe("fox FOX foxes disk original");
+    expect(disk["/p/a.txt"].text).toBe("disk original");
+    expect(saved).toHaveLength(0);
+  });
+
+  it("substitutes an unmatched optional group with empty text and undoes both edits together", async () => {
+    disk["/p/groups.txt"] = { text: "b ab", mtimeMs: 1 };
+    await workspace.openPaths(["/p/groups.txt"]);
+    const doc = workspace.active!;
+    const preview = (replace: string) =>
+      searchOpenTabs(workspace, new SearchQuery({ search: "(a)?b", regexp: true, replace }), true);
+    const invalid = await preview("[$2]");
+    expect(invalid.tabs[0].matches.map(({ insert }) => insert)).toEqual(["[$2]", "[$2]"]);
+    const result = await preview("[$1]");
+    expect(result.tabs[0].matches.map(({ insert }) => insert)).toEqual(["[]", "[a]"]);
+    expect(replaceInOpenTabs(workspace, result.tabs)).toBe(true);
+    expect(text(doc.id)).toBe("[] [a]");
+    expect(workspace.runHistory(undo)).toBe(true);
+    expect(text(doc.id)).toBe("b ab");
+    expect(disk["/p/groups.txt"].text).toBe("b ab");
+    expect(saved).toHaveLength(0);
+  });
+
+  it("refuses the whole selected batch after editing, closing or renaming a matching tab", async () => {
+    const a = workspace.newDoc("target", false);
+    const b = workspace.newDoc("target", false);
+    await workspace.activate(b.id);
+    const q = new SearchQuery({ search: "target", caseSensitive: true, replace: "change" });
+    const preview = () => searchOpenTabs(workspace, q, true);
+    const edited = await preview();
+    type(workspace.view, 6, "!");
+    expect(replaceInOpenTabs(workspace, edited.tabs)).toBe(false);
+    expect(text(a.id)).toBe("target");
+
+    const renamed = await preview();
+    vi.mocked(saveDialog).mockResolvedValueOnce("/p/renamed.txt");
+    expect(await workspace.saveAs(b)).toBe(true);
+    expect(replaceInOpenTabs(workspace, renamed.tabs)).toBe(false);
+    expect(text(a.id)).toBe("target");
+
+    const closed = await preview();
+    expect(await workspace.close(b.id)).toBe(true);
+    expect(replaceInOpenTabs(workspace, closed.tabs)).toBe(false);
+    expect(text(a.id)).toBe("target");
+  });
+
+  it("replaces in a mirrored tab only once and restores both panes on one undo", async () => {
+    const doc = workspace.newDoc("one one", false);
+    await workspace.activate(doc.id);
+    await split.openSplit("right");
+    expect(workspace.mirror).toBe(true);
+    const r = await searchOpenTabs(workspace, new SearchQuery({ search: "one", replace: "two" }), true);
+    expect(r.tabs).toHaveLength(1);
+    expect(replaceInOpenTabs(workspace, r.tabs)).toBe(true);
+    expect(workspace.primary.state.doc.toString()).toBe("two two");
+    expect(workspace.secondary!.state.doc.toString()).toBe("two two");
+    expect(workspace.runHistory(undo)).toBe(true);
+    expect(workspace.secondary!.state.doc.toString()).toBe("one one");
+  });
+
+  it("searches restored tabs on demand and reports separate large and read-only searches", async () => {
+    disk["/p/lazy.txt"] = { text: "copy", mtimeMs: 1 };
+    largePaths.add("/p/big.txt");
+    await workspace.restore([
+      tab("current", "COPY"),
+      tab("lazy", "", { path: "/p/lazy.txt", dirty: false, buffer: null }),
+      tab("large", "", { path: "/p/big.txt", dirty: false, buffer: null }),
+      tab("read", "copy", { mdView: "read" }),
+    ], "current");
+    const r = await searchOpenTabs(workspace, new SearchQuery({ search: "copy", caseSensitive: true }), false);
+    expect(r.tabs.map(({ doc }) => doc.id)).toEqual(["lazy"]);
+    expect(r.skipped).toBe(2);
+    expect(workspace.activeId).toBe("current");
+    expect(saved).toHaveLength(0);
+  });
+
+  it("jumps by keyboard to the occurrence in the correct tab from the open-tabs scope", async () => {
+    const first = workspace.newDoc("needle in the first tab", false);
+    const second = workspace.newDoc("line one\nneedle in the second tab", false);
+    await workspace.activate(first.id);
+    const panel = document.createElement("section");
+    panel.id = "fif";
+    document.body.append(panel);
+    const { openFindInFiles, closeFindInFiles } = await import("../ui/fif");
+    openFindInFiles();
+    const scope = panel.querySelector("select")!;
+    expect(scope.value).toBe("tabs");
+    expect(openDialog).not.toHaveBeenCalled();
+    const query = panel.querySelector<HTMLInputElement>('input[type="text"]')!;
+    query.value = "needle";
+    query.focus();
+    const press = (key: string) => document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+    press("Enter");
+    await vi.waitFor(() => expect(panel.querySelectorAll("button.fif-match")).toHaveLength(2));
+    press("ArrowDown");
+    press("ArrowDown");
+    press("Enter");
+    await vi.waitFor(() => expect(workspace.activeId).toBe(second.id));
+    const { from, to } = workspace.view.state.selection.main;
+    expect(workspace.view.state.sliceDoc(from, to)).toBe("needle");
+    expect(workspace.view.state.doc.lineAt(from).number).toBe(2);
+    closeFindInFiles();
   });
 
   it("shows two tabs, each in its own editor, and each can be edited on its own", async () => {

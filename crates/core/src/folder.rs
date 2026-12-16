@@ -231,6 +231,36 @@ mod tests {
         assert!(hits[0].ends_with("config.toml"));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn workspace_search_respects_hidden_files_without_following_links() {
+        let d = tree();
+        let outside = tempfile::tempdir().unwrap();
+        let external = outside.path().join("outside-match.txt");
+        fs::write(&external, "").unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("linked-dir")).unwrap();
+        std::os::unix::fs::symlink(external, d.path().join("linked-file.txt")).unwrap();
+        assert!(find_files(d.path(), "outside-match", 10, 100, OPTS)
+            .unwrap()
+            .is_empty());
+        assert!(find_files(d.path(), "linked-file", 10, 100, OPTS)
+            .unwrap()
+            .is_empty());
+        assert!(find_files(d.path(), ".hidden", 10, 100, OPTS)
+            .unwrap()
+            .is_empty());
+        let visible = ListOptions {
+            show_hidden: true,
+            ..OPTS
+        };
+        assert_eq!(
+            find_files(d.path(), ".hidden", 10, 100, visible)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
     #[test]
     fn limit_and_scan_limit_apply() {
         let d = tempfile::tempdir().unwrap();
