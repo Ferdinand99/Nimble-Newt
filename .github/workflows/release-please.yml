@@ -142,6 +142,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.release-please.outputs.tag_name }}
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
           targets: ${{ matrix.rust_targets }}
@@ -235,6 +236,38 @@ jobs:
           done
           echo "No test hooks in $BIN"
 
+      - name: Assemble Windows repair payload from the release installer
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          IN_APPLE_CERTIFICATE: ""
+          IN_APPLE_CERTIFICATE_PASSWORD: ""
+          IN_APPLE_SIGNING_IDENTITY: ""
+          IN_APPLE_API_ISSUER: ""
+          IN_APPLE_API_KEY: ""
+          IN_APPLE_API_KEY_CONTENT: ""
+          IN_APPLE_ID: ""
+          IN_APPLE_PASSWORD: ""
+          IN_APPLE_TEAM_ID: ""
+          IN_WINDOWS_CERTIFICATE: ""
+          IN_WINDOWS_CERTIFICATE_PASSWORD: ""
+        run: node scripts/windows-repair.mjs --produce "$TAG"
+
+      - name: Sign and attach the Windows repair payload to the draft
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: |
+          asset=target/release/hedgerow-repair-windows-x64-v1.hrp
+          npx --no-install tauri signer sign --app-version "${TAG#v}" "$asset"
+          test -s "$asset.sig"
+          gh release upload "$TAG" "$asset" "$asset.sig" --repo "$GITHUB_REPOSITORY"
+
   publish:
     name: Publish release
     needs: [release-please, build-release]
@@ -248,6 +281,12 @@ jobs:
         run: |
           assets=$(gh api "repos/${{ github.repository }}/releases/$RELEASE_ID" --jq '.assets[].name')
           echo "$assets"
+          for repair in hedgerow-repair-windows-x64-v1.hrp hedgerow-repair-windows-x64-v1.hrp.sig; do
+            if ! grep -Fxq "$repair" <<< "$assets"; then
+              echo "::error::Release $TAG is missing $repair; leaving it as a draft."
+              exit 1
+            fi
+          done
           # latest.json.new is the leftover of an interrupted "Put the changelog into latest.json" run; that step finishes it.
           if ! grep -qxE 'latest\.json(\.new)?' <<< "$assets"; then
             echo "::error::Release $TAG has no latest.json asset; leaving it as a draft."
@@ -307,6 +346,21 @@ jobs:
       # whose signatures lack it would be offered to everyone and refused by everyone, so stop here, before publishing.
       - name: Check that the update signatures name the version
         run: node scripts/check-update-signed-version.mjs latest.json
+      - name: Verify the exact draft repair payload and updater signatures
+        shell: bash
+        run: |
+          set -euo pipefail
+          directory="$(mktemp -d)"
+          api="repos/$GITHUB_REPOSITORY/releases"
+          gh api "$api/$RELEASE_ID" > "$directory/release.json"
+          jq -e --arg tag "$TAG" '.draft and .tag_name == $tag' "$directory/release.json" > /dev/null
+          jq -r '.assets[].name' "$directory/release.json" > "$directory/assets.txt"
+          asset=hedgerow-repair-windows-x64-v1.hrp
+          for name in "$asset" "$asset.sig"; do
+            id="$(jq -er --arg name "$name" '[.assets[] | select(.name == $name) | .id] | if length == 1 then .[0] else error("expected one draft asset") end' "$directory/release.json")"
+            gh api "$api/assets/$id" -H 'Accept: application/octet-stream' > "$directory/$name"
+          done
+          node scripts/windows-repair.mjs --verify-draft "$TAG" "$directory/$asset" "$directory/$asset.sig" "$directory/assets.txt"
       - name: Publish release
         run: |
           gh api -X PATCH "repos/${{ github.repository }}/releases/$RELEASE_ID" \

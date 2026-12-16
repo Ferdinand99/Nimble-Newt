@@ -113,3 +113,29 @@ After a release is published, the last job of the Release workflow (`notify-hub`
 A run that signs and publishes can only come from `main`: the signing key is in an environment that only `main` may use. A holder of the token can start the workflow on any existing branch of the hub (it then builds without signing and publishes nothing), cancel or disable runs, or re-run an older run of `main`. Re-running an older run republishes what `main` held at that time (the site and the catalog source), signed again, which is a rollback to something that was once on `main`. They cannot add anything that was never on `main`, change a file, push, create a release, read a secret or change a setting. The worst case is a rollback to an older published state, or publishing stopped until the token is revoked.
 
 Without the secret the job does nothing, and the catalog picks the release up with its daily run. A failure of the job never affects the release. When the token expires, replace the secret.
+
+### Hedgerow Windows repair payload
+
+The x64 Windows release job reads the exact built NSIS installer to produce a separate
+`hedgerow-repair-windows-x64-v1.hrp` file and updater-key signature. It reads only the
+versioned app files enumerated in `scripts/windows-repair.mjs`. The installer is never executed
+to make this payload. The Windows binaries must have x64 PE headers and the release tag, installer
+name and app configuration must agree. The assembly step has no signing credentials. Publication
+requires both payload and signature in the draft alongside the existing update assets.
+
+The binary container starts with `HRPW1\n`, a little-endian 32-bit JSON header length, a UTF-8
+header containing the app ID, exact release version and ordered file names, sizes and SHA-256
+digests, then those files' bytes in that order. The signature binds the complete container.
+Existing releases without both files do not offer this repair. Normal Tauri updates still use
+their original installers and manifest. Do not rebuild this payload from a different build of
+the same version.
+
+On a disposable Windows build, validate the actual installer without credentials or a publish step:
+`node scripts/windows-repair.mjs --check-installer vX.Y.Z path/to/app_x64-setup.exe target/release`.
+The check streams only named files from NSIS and compares their bytes with the exact app build
+outputs and applicable notices. Pass a final, previously unused output path (for example
+`fixture.hrp`) to preserve the unsigned package for the Hedgerow reader interoperability check.
+This mode does not sign anything. The ordinary package CI invokes this check without signing.
+Use `npm test -- scripts/windows-repair.test.mjs` for the synthetic verification fixtures.
+The release gate verifies the actual draft repair bytes and trusted filename against the app's
+configured public key, and separately requires the ordinary updater assets and their signatures.
