@@ -83,6 +83,8 @@ The tag and draft release already exist, and the merged release PR is labelled `
 
 If only a build job failed (for example a flaky runner) and the preflight passed, use "Re-run failed jobs" on the workflow run instead.
 
+If **Attach Windows repair pair** fails, use **Re-run failed jobs** within seven days to reuse the signed pair from that run. The job only fills missing assets in the expected draft. An incomplete upload entry, a missing digest, or a different digest stops the job. Before any manual recovery, verify the release is still a draft and compare both repair assets with the retained pair. If the draft contains a mismatched or incomplete repair entry, review that exact entry for separately approved removal before retrying. If the artifact has expired, follow the draft recovery procedure above to start a fresh build. Keep the release in draft until all checks pass.
+
 ## Testing an update locally
 
 1. Generate a throwaway key pair as above and put its public key in `tauri.conf.json` (do not commit).

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { check, signedVersion } from "./check-update-signed-version.mjs";
+import { REQUIRED, check, problemsOf, signedVersion } from "./check-update-signed-version.mjs";
 
 /** A signature file as the Tauri CLI writes it, base64 encoded the way latest.json carries it. */
 const sig = (comment) => Buffer.from(`untrusted comment: signature from tauri secret key\nRUQabc==\ntrusted comment: ${comment}\nglobalsig==\n`).toString("base64");
@@ -63,7 +63,10 @@ describe("command line", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   };
-  const ok = (v) => ({ version: v, platforms: { p: { signature: withVersion(v) } } });
+  const ok = (v) => ({
+    version: v,
+    platforms: Object.fromEntries(Object.keys(REQUIRED).map((platform) => [platform, { signature: withVersion(v) }])),
+  });
 
   it("still runs when the checkout is reached through a link", () => {
     // process.argv[1] is the link, import.meta.url the real file: a plain comparison of the two finds no match, the
@@ -84,8 +87,46 @@ describe("command line", () => {
 
   it("exits 0 for a good manifest and 1 for a bad one, so the publish step really gates", () => {
     expect(run(ok("0.4.1")).status).toBe(0);
+    const incomplete = ok("0.4.1");
+    delete incomplete.platforms["darwin-aarch64-app"];
+    expect(run(incomplete).stderr).toContain("darwin-aarch64-app is missing from latest.json");
     const bad = run({ version: "9.0.0", platforms: { p: { signature: withVersion("0.3.0") } } });
     expect(bad.status).toBe(1);
     expect(bad.stderr).toContain("names version 0.3.0");
+  });
+});
+
+describe("release manifest", () => {
+  const repo = "example/newt";
+  const version = "0.6.0";
+  const names = ["Newt_0.6.0_x64-setup.exe", "Newt_0.6.0_x64_en-US.msi", "Newt_0.6.0_universal.app.tar.gz"];
+  const assets = names.flatMap((name, i) => [{ id: i + 1, name }, { id: i + 4, name: `${name}.sig` }]);
+  const entry = (id) => ({ signature: withVersion(version), url: `https://api.github.com/repos/${repo}/releases/assets/${id}` });
+  const platforms = {
+    "windows-x86_64": entry(1),
+    "windows-x86_64-nsis": entry(1),
+    "windows-x86_64-msi": entry(2),
+    "darwin-aarch64": entry(3),
+    "darwin-x86_64": entry(3),
+    "darwin-universal": entry(3),
+    "darwin-aarch64-app": entry(3),
+    "darwin-x86_64-app": entry(3),
+    "darwin-universal-app": entry(3),
+  };
+
+  it("accepts the Windows and universal macOS build matrix", () => {
+    expect(problemsOf({ version, platforms }, assets, version, repo)).toEqual([]);
+  });
+
+  it("requires the installer-specific platform, its file and its signature asset", () => {
+    const missing = { ...platforms };
+    delete missing["windows-x86_64-msi"];
+    expect(problemsOf({ version, platforms: missing }, assets, version, repo)).toContain("windows-x86_64-msi is missing from latest.json");
+    expect(problemsOf({ version, platforms }, assets.filter(({ id }) => id !== 2), version, repo)).toContain(
+      "windows-x86_64-msi does not point to a matching asset of the release",
+    );
+    expect(problemsOf({ version, platforms }, assets.filter(({ id }) => id !== 5), version, repo)).toContain(
+      "Newt_0.6.0_x64_en-US.msi has no .sig asset next to it",
+    );
   });
 });

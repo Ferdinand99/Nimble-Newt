@@ -254,23 +254,93 @@ jobs:
           IN_WINDOWS_CERTIFICATE_PASSWORD: ""
         run: node scripts/windows-repair.mjs --produce "$TAG"
 
-      - name: Sign and attach the Windows repair payload to the draft
+      - name: Sign the Windows repair payload
         if: runner.os == 'Windows'
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
+          set -euo pipefail
           asset=target/release/hedgerow-repair-windows-x64-v1.hrp
           npx --no-install tauri signer sign --app-version "${TAG#v}" "$asset"
           test -s "$asset.sig"
-          gh release upload "$TAG" "$asset" "$asset.sig" --repo "$GITHUB_REPOSITORY"
+
+      - name: Retain the signed Windows repair pair for this run
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-windows-repair
+          path: |
+            target/release/hedgerow-repair-windows-x64-v1.hrp
+            target/release/hedgerow-repair-windows-x64-v1.hrp.sig
+          if-no-files-found: error
+          retention-days: 7
+
+  attach-repair:
+    name: Attach Windows repair pair
+    needs: [release-please, build-release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signed-windows-repair
+      - name: Attach missing repair assets to the exact draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          RELEASE_ID: ${{ needs.release-please.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ && -n "$TAG" ]]
+          asset=hedgerow-repair-windows-x64-v1.hrp
+          names=("$asset" "$asset.sig")
+          declare -A expected
+          for name in "${names[@]}"; do
+            test -s "$name"
+            sum=$(sha256sum "$name")
+            expected[$name]=$'uploaded\tsha256:'"${sum%% *}"
+          done
+
+          api="repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID"
+          inspect_pair() {
+            snapshot=$(gh api "$api" --jq '([.id,.tag_name,.draft] | @tsv), (.assets[] | [.name,.state,.digest] | @tsv)')
+            if [[ "${snapshot%%$'\n'*}" != "$RELEASE_ID"$'\t'"$TAG"$'\ttrue' ]]; then
+              echo "::error::The intended release is no longer the expected draft."
+              return 1
+            fi
+            missing=()
+            for name in "${names[@]}"; do
+              actual=$(awk -F '\t' -v name="$name" 'NR > 1 && $1 == name {print $2 "\t" $3}' <<< "$snapshot")
+              if [[ -z "$actual" ]]; then
+                missing+=("$name")
+              elif [[ "$actual" != "${expected[$name]}" ]]; then
+                echo "::error::Draft asset $name does not match this run's signed pair. See docs/updates.md."
+                return 1
+              fi
+            done
+          }
+
+          for planned in "${names[@]}"; do
+            inspect_pair
+            for name in "${missing[@]}"; do
+              [[ "$name" == "$planned" ]] || continue
+              # The API rejects a duplicate name. Never replace an existing asset.
+              curl --fail --silent --show-error --max-time 900 \
+                -H "Authorization: Bearer $GH_TOKEN" -H 'Content-Type: application/octet-stream' \
+                --data-binary "@$name" "https://uploads.github.com/$api/assets?name=$name" > /dev/null
+            done
+          done
+          inspect_pair
+          [[ ${#missing[@]} -eq 0 ]]
 
   publish:
     name: Publish release
-    needs: [release-please, build-release]
+    needs: [release-please, attach-repair]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -305,55 +375,15 @@ jobs:
       # tauri-action leaves `notes` empty when it uploads to an existing release; fill it from the
       # release body (the release-please changelog) so the in-app update dialog shows what is new.
       - name: Put the changelog into latest.json
-        run: |
-          # Safe to run again after a failure: the new file is uploaded as latest.json.new first, so
-          # latest.json is never missing without a finished replacement next to it, and a run that finds
-          # the notes already in place does nothing.
-          set -euo pipefail
-          api="repos/${{ github.repository }}"
-          asset_id() { gh api "$api/releases/$RELEASE_ID" --jq ".assets[] | select(.name == \"$1\") | .id"; }
-          gh api "$api/releases/$RELEASE_ID" --jq '.body // ""' > release-body.md
-
-          # Finish an interrupted earlier run first.
-          leftover=$(asset_id latest.json.new)
-          if [ -n "$leftover" ]; then
-            old=$(asset_id latest.json)
-            [ -z "$old" ] || gh api -X DELETE "$api/releases/assets/$old"
-            gh api -X PATCH "$api/releases/assets/$leftover" -f name=latest.json > /dev/null
-            echo "Finished an interrupted update of latest.json."
-          fi
-
-          id=$(asset_id latest.json)
-          if [ -z "$id" ]; then
-            echo "::error::Release $TAG has no latest.json asset."
-            exit 1
-          fi
-          gh api "$api/releases/assets/$id" -H "Accept: application/octet-stream" > latest.json
-          node scripts/update-notes.mjs latest.json release-body.md latest.new.json
-          node -e 'const j=require("./latest.new.json"); if(!j.notes){console.error("::error::latest.json would still have empty notes"); process.exit(1)}'
-          if node -e 'process.exit(require("./latest.json").notes === require("./latest.new.json").notes ? 0 : 1)'; then
-            echo "latest.json already carries the changelog."
-            exit 0
-          fi
-          new_id=$(curl -fsS -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" -H "Content-Type: application/json" \
-            --data-binary @latest.new.json \
-            "https://uploads.github.com/$api/releases/$RELEASE_ID/assets?name=latest.json.new" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.parse(d).id))')
-          gh api -X DELETE "$api/releases/assets/$id"
-          gh api -X PATCH "$api/releases/assets/$new_id" -f name=latest.json > /dev/null
-          echo "latest.json now carries the changelog."
-      # The app refuses an update whose signature does not name the release version (requireSignedVersion). A release
-      # whose signatures lack it would be offered to everyone and refused by everyone, so stop here, before publishing.
-      - name: Check that the update signatures name the version
-        run: node scripts/check-update-signed-version.mjs latest.json
-      - name: Verify the exact draft repair payload and updater signatures
+        run: node scripts/prepare-update-manifest.mjs --prepare
+      - name: Verify the exact draft assets and publish
         shell: bash
         run: |
           set -euo pipefail
           directory="$(mktemp -d)"
           api="repos/$GITHUB_REPOSITORY/releases"
           gh api "$api/$RELEASE_ID" > "$directory/release.json"
-          jq -e --arg tag "$TAG" '.draft and .tag_name == $tag' "$directory/release.json" > /dev/null
+          jq -e --arg id "$RELEASE_ID" --arg tag "$TAG"             '(.id | tostring) == $id and .draft and .tag_name == $tag' "$directory/release.json" > /dev/null
           jq -r '.assets[].name' "$directory/release.json" > "$directory/assets.txt"
           asset=hedgerow-repair-windows-x64-v1.hrp
           for name in "$asset" "$asset.sig"; do
@@ -361,8 +391,7 @@ jobs:
             gh api "$api/assets/$id" -H 'Accept: application/octet-stream' > "$directory/$name"
           done
           node scripts/windows-repair.mjs --verify-draft "$TAG" "$directory/$asset" "$directory/$asset.sig" "$directory/assets.txt"
-      - name: Publish release
-        run: |
+          node scripts/prepare-update-manifest.mjs --verify "$directory"
           gh api -X PATCH "repos/${{ github.repository }}/releases/$RELEASE_ID" \
             -F draft=false -f make_latest=true
           echo "Published $TAG."
