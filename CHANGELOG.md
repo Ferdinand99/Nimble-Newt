@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.7.0...v0.7.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* **deps:** update zbus to 5.19.1 ([#105](https://github.com/Ferdinand99/Nimble-Newt/issues/105)) ([2226c65](https://github.com/Ferdinand99/Nimble-Newt/commit/2226c650d80d52f756783d796ba54e06562a6dc7))
+
 ## [0.7.0](https://github.com/Ferdinand99/Nimble-Newt/compare/v0.6.0...v0.7.0) (2026-12-16)
 
 
